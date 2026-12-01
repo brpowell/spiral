@@ -14,6 +14,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
 use std::net::IpAddr;
 use std::str::FromStr;
+use unicode_general_category::{get_general_category, GeneralCategory};
 
 /// The pairing protocol version an invite carries as `v`.
 pub const PAIRING_VERSION: u32 = 1;
@@ -290,48 +291,122 @@ impl fmt::Debug for PairResponse {
     }
 }
 
+/// The most combining marks (Unicode Mn and Me) a name keeps on one base
+/// character. More stack above and below the line, over the host's UI.
+pub const MAX_MARKS_PER_CHARACTER: usize = 2;
+
 /// A device name as a host keeps it, safe to show as plain text in host UI
-/// such as "Pair <name>?":
+/// such as "Pair <name>?". In order:
 ///
-/// - Control characters (Unicode category Cc) are dropped.
-/// - Invisible formatting characters are dropped too (see
-///   [`is_invisible_format`]): bidi embeddings, overrides and isolates,
-///   which could reorder the text around the name, zero-width characters,
-///   the BOM and similar. Emoji built with a zero-width joiner come apart
-///   into their pieces.
-/// - Surrounding whitespace is trimmed, and the result is cut to
-///   [`MAX_DEVICE_NAME_CHARS`] characters.
+/// 1. Characters in Unicode general categories Cc (controls), Cf (format:
+///    bidi embeddings, overrides and isolates, zero-width characters, the
+///    BOM and the like), Zl and Zp (line and paragraph separators) are
+///    dropped, so the name can't reorder or break the text around it.
+///    Emoji built with a zero-width joiner come apart into their pieces.
+/// 2. Characters that render as nothing are dropped: the Hangul fillers
+///    (U+115F, U+1160, U+3164, U+FFA0), the braille blank (U+2800), the
+///    combining grapheme joiner (U+034F), U+17B4 and U+17B5, and the
+///    variation selectors (U+180B to U+180F, U+FE00 to U+FE0F, U+E0100 to
+///    U+E01EF). U+FE0F is kept right after an emoji symbol (category So),
+///    where it picks the emoji's color form.
+/// 3. Surrounding whitespace is trimmed.
+/// 4. Combining marks (Mn, Me) are kept only on a base character, at most
+///    [`MAX_MARKS_PER_CHARACTER`] each, so none starts the name and none
+///    piles up.
+/// 5. The result is cut to [`MAX_DEVICE_NAME_CHARS`] characters, and
+///    trailing whitespace trimmed again.
 ///
-/// `None` when nothing is left.
+/// `None` unless something visible is left: a letter, number, symbol or
+/// punctuation character (categories L, N, S and P).
 pub fn clean_device_name(name: &str) -> Option<String> {
-    let kept: String = name
-        .chars()
-        .filter(|&c| !c.is_control() && !is_invisible_format(c))
-        .collect();
-    let cleaned: String = kept.trim().chars().take(MAX_DEVICE_NAME_CHARS).collect();
-    // Cutting can leave whitespace at the end.
+    let mut kept = String::with_capacity(name.len());
+    let mut previous = None;
+    for c in name.chars() {
+        let category = get_general_category(c);
+        let emoji_style = c == '\u{FE0F}' && previous == Some(GeneralCategory::OtherSymbol);
+        if is_invisible_category(category) || (renders_as_nothing(c) && !emoji_style) {
+            continue;
+        }
+        kept.push(c);
+        previous = Some(category);
+    }
+
+    let mut marked = String::with_capacity(kept.len());
+    // Marks on the current base character, or `None` before the first.
+    let mut marks = None;
+    for c in kept.trim().chars() {
+        if matches!(
+            get_general_category(c),
+            GeneralCategory::NonspacingMark | GeneralCategory::EnclosingMark
+        ) {
+            match &mut marks {
+                Some(count) if *count < MAX_MARKS_PER_CHARACTER => *count += 1,
+                _ => continue,
+            }
+        } else {
+            marks = Some(0);
+        }
+        marked.push(c);
+    }
+
+    let cleaned: String = marked.chars().take(MAX_DEVICE_NAME_CHARS).collect();
     let cleaned = cleaned.trim_end();
-    (!cleaned.is_empty()).then(|| cleaned.to_string())
+    cleaned
+        .chars()
+        .any(|c| is_visible_category(get_general_category(c)))
+        .then(|| cleaned.to_string())
 }
 
-/// The format characters (Unicode category Cf, plus the line and paragraph
-/// separators) that change how text around them displays without showing
-/// themselves. An explicit list, so no Unicode tables are needed.
-fn is_invisible_format(c: char) -> bool {
+/// Cc, Cf, Zl and Zp: never shown as themselves.
+fn is_invisible_category(category: GeneralCategory) -> bool {
+    matches!(
+        category,
+        GeneralCategory::Control
+            | GeneralCategory::Format
+            | GeneralCategory::LineSeparator
+            | GeneralCategory::ParagraphSeparator
+    )
+}
+
+/// Letters, numbers, symbols and punctuation.
+fn is_visible_category(category: GeneralCategory) -> bool {
+    use GeneralCategory::*;
+    matches!(
+        category,
+        UppercaseLetter
+            | LowercaseLetter
+            | TitlecaseLetter
+            | ModifierLetter
+            | OtherLetter
+            | DecimalNumber
+            | LetterNumber
+            | OtherNumber
+            | MathSymbol
+            | CurrencySymbol
+            | ModifierSymbol
+            | OtherSymbol
+            | ConnectorPunctuation
+            | DashPunctuation
+            | OpenPunctuation
+            | ClosePunctuation
+            | InitialPunctuation
+            | FinalPunctuation
+            | OtherPunctuation
+    )
+}
+
+/// Letters, symbols and marks that draw nothing on their own.
+fn renders_as_nothing(c: char) -> bool {
     matches!(
         c,
-        // Soft hyphen, Arabic letter mark, Mongolian vowel separator.
-        '\u{00AD}' | '\u{061C}' | '\u{180E}'
-        // Zero-width space and (non-)joiner, left-to-right and right-to-left marks.
-        | '\u{200B}'..='\u{200F}'
-        // Line and paragraph separators, bidi embeddings and overrides.
-        | '\u{2028}'..='\u{202E}'
-        // Word joiner, invisible operators, bidi isolates.
-        | '\u{2060}'..='\u{206F}'
-        // BOM (zero-width no-break space), interlinear annotations, tags.
-        | '\u{FEFF}'
-        | '\u{FFF9}'..='\u{FFFB}'
-        | '\u{E0000}'..='\u{E007F}'
+        // Hangul fillers, the braille blank.
+        '\u{115F}' | '\u{1160}' | '\u{3164}' | '\u{FFA0}' | '\u{2800}'
+        // Combining grapheme joiner, Khmer inherent vowels.
+        | '\u{034F}' | '\u{17B4}' | '\u{17B5}'
+        // Variation selectors.
+        | '\u{180B}'..='\u{180F}'
+        | '\u{FE00}'..='\u{FE0F}'
+        | '\u{E0100}'..='\u{E01EF}'
     )
 }
 
@@ -453,6 +528,48 @@ mod tests {
         );
     }
 
+    /// Odd but harmless forms parse; the secret and pin stay strict; huge
+    /// input is refused in linear time.
+    #[test]
+    fn invite_parser_edge_cases() {
+        let pin = URL_SAFE_NO_PAD.encode([7; 32]);
+        let ok = |extra: &str| {
+            format!("spiral://pair?v=1&host=10.0.0.1&port=7878&pin={pin}&secret={pin}{extra}")
+        };
+        assert!(PairingInvite::parse(&ok("")).is_ok());
+        // Percent-encoding is never decoded.
+        assert_eq!(
+            PairingInvite::parse(&ok("").replace("v=1", "v=%31")),
+            Err(InviteError::Invalid("v"))
+        );
+        assert_eq!(
+            PairingInvite::parse(&ok("&")),
+            Err(InviteError::Invalid("part"))
+        );
+        // An empty key is an unknown key.
+        assert!(PairingInvite::parse(&ok("&=x")).is_ok());
+        assert_eq!(
+            PairingInvite::parse(&ok("").replace("v=1", "v=01")),
+            Err(InviteError::UnsupportedVersion)
+        );
+        // Leading zeros in the port are harmless.
+        assert_eq!(
+            PairingInvite::parse(&ok("").replace("7878", "007878"))
+                .unwrap()
+                .port,
+            7878
+        );
+        // IPv4-mapped IPv6 is accepted; the pin still protects.
+        assert!(PairingInvite::parse(&ok("").replace("10.0.0.1", "::ffff:10.0.0.1")).is_ok());
+        let started = std::time::Instant::now();
+        assert!(PairingInvite::parse(&ok(&"&x=y".repeat(250_000))).is_ok());
+        assert_eq!(
+            PairingInvite::parse(&ok(&"&host=10.0.0.2".repeat(100_000))),
+            Err(InviteError::TooManyHosts)
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    }
+
     #[test]
     fn the_secret_never_shows_in_debug_output_or_errors() {
         let secret = URL_SAFE_NO_PAD.encode([9; 32]);
@@ -473,6 +590,101 @@ mod tests {
         bad.pop();
         bad.push('9');
         assert!(PairingSecret::from_base64url(&bad).is_none());
+    }
+
+    /// Every Cf character goes, not just a list of the usual ones.
+    #[test]
+    fn format_characters_are_dropped_by_category() {
+        for c in [
+            '\u{0600}',  // Arabic number sign
+            '\u{0605}',  // Arabic number mark above
+            '\u{06DD}',  // Arabic end of ayah
+            '\u{070F}',  // Syriac abbreviation mark
+            '\u{0890}',  // Arabic pound mark above
+            '\u{08E2}',  // Arabic disputed end of ayah
+            '\u{110BD}', // Kaithi number sign
+            '\u{13430}', // Egyptian hieroglyph vertical joiner
+            '\u{1BCA0}', // shorthand format letter overlap
+            '\u{1D173}', // musical symbol begin beam
+            '\u{0085}',  // next line (Cc)
+        ] {
+            assert_eq!(
+                clean_device_name(&format!("a{c}b")).as_deref(),
+                Some("ab"),
+                "U+{:04X}",
+                c as u32
+            );
+        }
+    }
+
+    /// A name that would show as "Pair ?" is no name.
+    #[test]
+    fn names_that_render_as_nothing_are_refused() {
+        for name in [
+            "\u{3164}",
+            "\u{115F}\u{1160}",
+            "\u{FFA0}",
+            "\u{2800}",
+            "\u{FE0F}",
+            "\u{034F}",
+            "\u{17B5}",
+            "\u{180B}",
+            "\u{E0100}",
+            "\u{0301}\u{0301}",
+            "\u{3164} \u{2800} \u{FE0F}",
+            "\u{3000}\u{3000}",
+        ] {
+            assert_eq!(clean_device_name(name), None, "{:?}", name.escape_unicode());
+        }
+        // Fillers around a real name go; the name stays.
+        assert_eq!(
+            clean_device_name("\u{3164}Phone\u{2800}").as_deref(),
+            Some("Phone")
+        );
+    }
+
+    #[test]
+    fn combining_marks_are_capped_per_character() {
+        let flood: String = std::iter::once('Y')
+            .chain(std::iter::repeat_n('\u{0346}', 30))
+            .chain(std::iter::repeat_n('\u{0360}', 33))
+            .collect();
+        assert_eq!(
+            clean_device_name(&flood).as_deref(),
+            Some("Y\u{0346}\u{0346}")
+        );
+        // Each base gets its own allowance; enclosing marks count too.
+        assert_eq!(
+            clean_device_name("e\u{0301}\u{0302}\u{0303}x\u{20DD}\u{20DD}\u{20DD}").as_deref(),
+            Some("e\u{0301}\u{0302}x\u{20DD}\u{20DD}")
+        );
+        // A mark with nothing to sit on, even after trimming, goes.
+        assert_eq!(
+            clean_device_name(" \u{0301}Phone").as_deref(),
+            Some("Phone")
+        );
+        // Ordinary accents and scripts that use marks are untouched.
+        for name in ["Cafe\u{0301}", "नमस्ते", "Ḱ̂"] {
+            assert_eq!(clean_device_name(name).as_deref(), Some(name));
+        }
+    }
+
+    #[test]
+    fn an_emoji_keeps_its_color_selector() {
+        assert_eq!(
+            clean_device_name("\u{2764}\u{FE0F} Phone").as_deref(),
+            Some("\u{2764}\u{FE0F} Phone")
+        );
+        // After anything but an emoji symbol, or twice, it goes.
+        assert_eq!(clean_device_name("a\u{FE0F}").as_deref(), Some("a"));
+        assert_eq!(
+            clean_device_name("\u{2764}\u{FE0F}\u{FE0F}").as_deref(),
+            Some("\u{2764}\u{FE0F}")
+        );
+        assert_eq!(
+            clean_device_name("\u{2764}\u{FE0E}").as_deref(),
+            Some("\u{2764}")
+        );
     }
 
     #[test]

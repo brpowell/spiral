@@ -76,7 +76,8 @@ pub(crate) enum ClaimError {
     Closed,
     /// Not the secret. It counts toward the cap.
     WrongSecret,
-    /// Another device presented the secret and is waiting for the user.
+    /// The secret being confirmed right now: another request with it is
+    /// waiting for the user. Only a holder of the secret learns this.
     Busy,
 }
 
@@ -87,7 +88,11 @@ enum Phase {
         expires_at: Instant,
         wrong: u32,
     },
-    Confirming,
+    /// The secret was presented; kept so a repeat of it can be told apart
+    /// from a wrong one.
+    Confirming {
+        secret: [u8; 32],
+    },
 }
 
 struct State {
@@ -174,23 +179,32 @@ impl PairingWindow {
         match state.phase {
             Phase::Closed => WindowStatus::Closed,
             Phase::Open { expires_at, .. } => WindowStatus::Open { expires_at },
-            Phase::Confirming => WindowStatus::Confirming,
+            Phase::Confirming { .. } => WindowStatus::Confirming,
         }
     }
 
     /// Checks `presented` against the secret, in constant time. The right
     /// secret is consumed at once: the window moves to confirming, and
-    /// closes when the returned [`Claim`] is finished or dropped.
+    /// closes when the returned [`Claim`] is finished or dropped. While it
+    /// confirms, the same secret again is [`ClaimError::Busy`] and any other
+    /// is [`ClaimError::Closed`], without counting toward the cap.
     pub(crate) fn claim(self: &Arc<Self>, presented: &PairingSecret) -> Result<Claim, ClaimError> {
         let mut state = self.state();
         expire(&mut state);
         let max_wrong = self.config.max_wrong_secrets;
         match &mut state.phase {
             Phase::Closed => Err(ClaimError::Closed),
-            Phase::Confirming => Err(ClaimError::Busy),
+            Phase::Confirming { secret } => {
+                if constant_time_eq::constant_time_eq_32(secret, presented.as_bytes()) {
+                    Err(ClaimError::Busy)
+                } else {
+                    Err(ClaimError::Closed)
+                }
+            }
             Phase::Open { secret, wrong, .. } => {
                 if constant_time_eq::constant_time_eq_32(secret, presented.as_bytes()) {
-                    state.phase = Phase::Confirming;
+                    let secret = *secret;
+                    state.phase = Phase::Confirming { secret };
                     Ok(Claim {
                         window: Arc::clone(self),
                         generation: state.generation,
@@ -241,7 +255,7 @@ impl Claim {
         self.finished = true;
         let mut state = self.window.state();
         let current =
-            state.generation == self.generation && matches!(state.phase, Phase::Confirming);
+            state.generation == self.generation && matches!(state.phase, Phase::Confirming { .. });
         if current {
             state.phase = Phase::Closed;
         }
@@ -356,6 +370,8 @@ mod tests {
             window.claim(&opened.secret),
             Err(ClaimError::Busy)
         ));
+        // Without the secret, confirming looks the same as closed.
+        assert!(matches!(window.claim(&wrong()), Err(ClaimError::Closed)));
         assert!(claim.finish());
         assert_eq!(window.status(), WindowStatus::Closed);
         assert!(matches!(

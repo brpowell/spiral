@@ -4,10 +4,14 @@
 //! address never counts: a request from loopback or the local network is
 //! treated like any other, so a process on the same machine or a device on
 //! the same Wi-Fi gets nothing without a token.
+//!
+//! A valid token makes its connection trusted. A request that fails on a
+//! trusted connection, such as one from a device revoked since, takes that
+//! trust back and closes the connection after its 401.
 
 use axum::extract::{Request, State};
-use axum::http::header::{AUTHORIZATION, WWW_AUTHENTICATE};
-use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::http::header::{AUTHORIZATION, CONNECTION, WWW_AUTHENTICATE};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, Version};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use std::future::Future;
@@ -104,7 +108,24 @@ pub(crate) async fn require_auth(
             request.extensions_mut().insert(device);
             next.run(request).await
         }
-        None => unauthorized(),
+        None => {
+            let mut response = unauthorized();
+            // A trusted connection that now fails, such as a revoked
+            // device's, loses its trust and closes once this answer is out.
+            // Its 401s would otherwise keep it from going idle, and trusted
+            // connections are never evicted, so it would hold its slot.
+            if let Some(trust) = request.extensions().get::<ConnectionTrust>() {
+                if trust.is_trusted() {
+                    trust.close_after_response();
+                    if request.version() <= Version::HTTP_11 {
+                        response
+                            .headers_mut()
+                            .insert(CONNECTION, HeaderValue::from_static("close"));
+                    }
+                }
+            }
+            response
+        }
     }
 }
 

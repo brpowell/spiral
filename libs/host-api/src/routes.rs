@@ -5,7 +5,7 @@ use crate::artwork::{self, ResizedBody};
 use crate::auth::{require_auth, unauthorized, Authenticator};
 use crate::library::{is_artwork_hash, ArtworkOriginal, HostLibrary, HostLibraryError};
 use crate::limits::{self, HostLimits};
-use crate::pairing::{Claim, ClaimError, Pairing, WindowStatus};
+use crate::pairing::{Claim, ClaimError, Pairing};
 use axum::body::Body;
 use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
 use axum::extract::{DefaultBodyLimit, Extension, Path as UrlPath, Query, Request, State};
@@ -139,7 +139,9 @@ pub fn router(api: HostApi) -> Router {
         // rest covers the library and store calls around it.
         let timeout = pairing.window.config().confirm_timeout + limits.response_timeout;
         let pair_route = Router::new()
-            .route("/v1/pair", post(pair).fallback(method_not_allowed))
+            // Other methods answer 401 like an unknown path, so they don't
+            // reveal that pairing is set up.
+            .route("/v1/pair", post(pair).fallback(|| async { unauthorized() }))
             .with_state(PairState {
                 pairing,
                 library: api.library,
@@ -163,53 +165,56 @@ struct PairState {
 /// `POST /v1/pair`: trades the pairing window's secret, and the user's
 /// approval on the host, for a device id and token.
 ///
-/// - 401 while the window is closed or expired, and for a wrong secret,
-///   which counts toward the window's cap. The same answer either way, so
-///   a prober learns nothing.
-/// - 400 for a malformed body or a name that is empty once cleaned (415
-///   without a JSON content type). These don't consume the secret.
-/// - 409 while another device that presented the secret waits for the
-///   user. The secret is spent, so trying again won't help: the host has
-///   to open a new window.
+/// - 401 for anything but a well-formed request with the right secret, in
+///   every window state: closed, expired, a wrong secret, a malformed body,
+///   a wrong content type or a name that is empty once cleaned. Without the
+///   secret, nothing tells the window's states apart. Only well-formed
+///   wrong secrets count toward the window's cap.
+/// - 409 for the secret that is being confirmed right now: another request
+///   with it is waiting for the user. The secret is spent, so trying again
+///   won't help: the host has to open a new window.
 /// - 403 when the user declines, doesn't answer within
 ///   [`confirm_timeout`](crate::PairingConfig::confirm_timeout), or the
 ///   host closes or reopens the window meanwhile.
 /// - 200 with a [`PairResponse`] once approved and stored.
+/// - 413 from the body size limit, as on every route.
 ///
 /// The right secret closes the window whatever happens next, and marks the
 /// connection trusted before asking the user, so the untrusted-connection
 /// timeout doesn't cut it off while they decide. If the pairing then fails
-/// for any reason, the connection loses that trust and is closed once the
-/// answer has gone out (with `Connection: close` on HTTP/1): it holds no
-/// token, so it must not keep a slot that only trusted connections get.
+/// for any reason, the connection loses the trust this gave it and is
+/// closed once the answer has gone out (with `Connection: close` on
+/// HTTP/1): it holds no token, so it must not keep a slot that only trusted
+/// connections get. A connection a valid token already trusted keeps its
+/// trust and stays open.
 async fn pair(
     State(state): State<PairState>,
     trust: Option<Extension<ConnectionTrust>>,
     version: Version,
     body: Result<Json<PairRequest>, JsonRejection>,
 ) -> Result<Response, ApiError> {
-    let window = &state.pairing.window;
-    if window.status() == WindowStatus::Closed {
-        return Ok(unauthorized());
-    }
+    // Anything but a well-formed request with the right secret is 401,
+    // whatever state the window is in, so a request without the secret
+    // can't tell closed from open from confirming. Only the body size limit
+    // (413) answers differently, and it doesn't depend on the window.
     let Json(request) = match body {
         Ok(body) => body,
-        Err(rejection) => {
-            // Keep 413 and 415; malformed JSON and wrong fields are both 400.
-            let status = match rejection.status() {
-                status @ (StatusCode::PAYLOAD_TOO_LARGE | StatusCode::UNSUPPORTED_MEDIA_TYPE) => {
-                    status
-                }
-                _ => StatusCode::BAD_REQUEST,
-            };
-            return Ok(error_response(status, &rejection.body_text()));
+        Err(rejection) if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+            return Ok(error_response(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "request body too large",
+            ));
         }
+        // Malformed bodies and empty names don't count toward the cap.
+        Err(_) => return Ok(unauthorized()),
     };
-    let name = clean_device_name(&request.device_name)
-        .ok_or_else(|| ApiError::BadRequest("device_name is empty".into()))?;
-    let claim = match window.claim(&request.secret) {
+    let Some(name) = clean_device_name(&request.device_name) else {
+        return Ok(unauthorized());
+    };
+    let claim = match state.pairing.window.claim(&request.secret) {
         Ok(claim) => claim,
         Err(ClaimError::Closed | ClaimError::WrongSecret) => return Ok(unauthorized()),
+        // Only a holder of the secret being confirmed gets here.
         Err(ClaimError::Busy) => {
             return Ok(error_response(
                 StatusCode::CONFLICT,
@@ -277,27 +282,32 @@ async fn confirm_and_issue(
 /// The trust a pairing request gave its connection on the strength of the
 /// secret. Unless [`keep`](Self::keep) is called, it is taken back and the
 /// connection closed after its response, on [`close`](Self::close) or drop.
+/// A connection that was trusted already (a paired device pairing again)
+/// was given nothing, so nothing is taken back.
 struct TrustedForPairing {
-    trust: Option<ConnectionTrust>,
+    /// The trust this granted, if any.
+    granted: Option<ConnectionTrust>,
 }
 
 impl TrustedForPairing {
     fn new(trust: Option<ConnectionTrust>) -> Self {
-        if let Some(trust) = &trust {
+        let granted = trust.filter(|trust| !trust.is_trusted());
+        if let Some(trust) = &granted {
             trust.mark_trusted();
         }
-        TrustedForPairing { trust }
+        TrustedForPairing { granted }
     }
 
     /// The device paired: the connection keeps its trust.
     fn keep(&mut self) {
-        self.trust = None;
+        self.granted = None;
     }
 
-    /// Takes the trust back now. `false` if there was none to take, as on
-    /// a transport without [`ConnectionTrust`].
+    /// Takes back the trust this granted, closing the connection after its
+    /// response. `false` if it granted none: the connection was trusted
+    /// already, or the transport has no [`ConnectionTrust`].
     fn close(&mut self) -> bool {
-        match self.trust.take() {
+        match self.granted.take() {
             Some(trust) => {
                 trust.close_after_response();
                 true

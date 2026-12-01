@@ -21,6 +21,7 @@ use ring::rand::{SecureRandom, SystemRandom};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use std::collections::HashMap;
 use std::fmt;
+use std::fs::{File, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -89,6 +90,8 @@ pub enum DeviceStoreError {
     Database(rusqlite::Error),
     /// The system has no randomness to make a token with.
     Random,
+    /// Another `DeviceStore` has the file open, in this process or another.
+    InUse { path: PathBuf },
 }
 
 impl fmt::Display for DeviceStoreError {
@@ -107,6 +110,11 @@ impl fmt::Display for DeviceStoreError {
             ),
             DeviceStoreError::Database(e) => write!(f, "paired devices database: {e}"),
             DeviceStoreError::Random => f.write_str("the system random number generator failed"),
+            DeviceStoreError::InUse { path } => write!(
+                f,
+                "{} is already open in another device store; a host keeps one and shares it",
+                path.display()
+            ),
         }
     }
 }
@@ -156,6 +164,13 @@ struct Indexed {
 /// may touch the disk, except [`device_for_token_hash`]
 /// (Self::device_for_token_hash), which reads only memory. From async code,
 /// call the others on a blocking thread.
+///
+/// A host opens one `DeviceStore` and shares it, in an `Arc`, between the
+/// server ([`DeviceAuth`], [`Pairing`](crate::Pairing)) and its UI (list and
+/// revoke). Each store keeps its own index of tokens, so two would drift
+/// apart: a token revoked through one would still work through the other.
+/// While a store is open, a second open of the same file, in this process
+/// or another, fails with [`DeviceStoreError::InUse`].
 pub struct DeviceStore {
     path: PathBuf,
     conn: Mutex<Connection>,
@@ -163,6 +178,9 @@ pub struct DeviceStore {
     /// `conn` is locked, right after the row it mirrors.
     index: Mutex<HashMap<[u8; 32], Indexed>>,
     random: SystemRandom,
+    /// The exclusive lock on [`lock_path`], held while the store is open.
+    /// Last, so the database closes before the lock is let go.
+    _lock: File,
 }
 
 impl fmt::Debug for DeviceStore {
@@ -195,6 +213,7 @@ impl DeviceStore {
         };
         create_private_dir(dir)?;
         check_folder(dir)?;
+        let lock = lock_store(path)?;
         create_private_file(path)?;
         // Checked, then opened by SQLite without following a symlink.
         open_private_file(path)?.ok_or_else(|| DeviceStoreError::Io {
@@ -227,6 +246,7 @@ impl DeviceStore {
             conn: Mutex::new(conn),
             index: Mutex::new(index),
             random: SystemRandom::new(),
+            _lock: lock,
         })
     }
 
@@ -351,6 +371,34 @@ impl DeviceStore {
 
     fn index(&self) -> MutexGuard<'_, HashMap<[u8; 32], Indexed>> {
         self.index.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// The lock file next to a store's database: `devices.db.lock`.
+fn lock_path(path: &Path) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".lock");
+    path.with_file_name(name)
+}
+
+/// Takes the store's exclusive lock, on a private lock file next to the
+/// database, or fails with [`DeviceStoreError::InUse`] without waiting.
+fn lock_store(path: &Path) -> Result<File, DeviceStoreError> {
+    let lock_path = lock_path(path);
+    create_private_file(&lock_path)?;
+    let file = open_private_file(&lock_path)?.ok_or_else(|| DeviceStoreError::Io {
+        path: lock_path.clone(),
+        source: io::ErrorKind::NotFound.into(),
+    })?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => Err(DeviceStoreError::InUse {
+            path: path.to_path_buf(),
+        }),
+        Err(TryLockError::Error(source)) => Err(DeviceStoreError::Io {
+            path: lock_path,
+            source,
+        }),
     }
 }
 
@@ -533,6 +581,7 @@ mod tests {
         store.store_last_seen(&id, 1_000_000).unwrap();
         assert_eq!(store.list().unwrap()[0].last_seen_at_ms, Some(1_060_000));
         // Reopened, the index starts from what was stored.
+        drop(store);
         let store = DeviceStore::open(dir.path()).unwrap();
         assert_eq!(store.seen(&hash, 1_070_000), Some((id, None)));
     }
@@ -604,6 +653,23 @@ mod tests {
         let err = DeviceStore::open(&linked).unwrap_err();
         assert!(err.to_string().contains("symbolic link"), "{err}");
         assert!(!elsewhere.exists(), "the link's target is never created");
+    }
+
+    /// Two stores on one file would each keep their own token index, so a
+    /// revoke through one would miss the other. The second open fails.
+    #[test]
+    fn only_one_store_opens_a_file_at_a_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = DeviceStore::open(dir.path()).unwrap();
+        let err = DeviceStore::open(dir.path()).unwrap_err();
+        assert!(matches!(err, DeviceStoreError::InUse { .. }), "{err}");
+        assert!(err.to_string().contains("shares it"), "{err}");
+        // The refused open changed nothing; the first store still works.
+        let issued = store.issue("Phone").unwrap();
+        assert!(store.revoke(&issued.device.id).unwrap());
+        // Once it is closed, the file opens again.
+        drop(store);
+        DeviceStore::open(dir.path()).unwrap();
     }
 
     #[test]

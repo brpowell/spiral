@@ -58,10 +58,15 @@ show_qr_code(&invite.to_uri());
 - **Per-device tokens.** Each paired device gets its own 256-bit token. `devices.db` keeps only
   its SHA-256, so a copy of the file can't sign in. It gets the same file checks as
   `identity.key`. A revoke holds from the device's next request.
+- **One device store.** A host opens one `DeviceStore` and shares it between the server and its
+  UI. A second open of the same file fails with `DeviceStoreError::InUse` (a lock on
+  `devices.db.lock`), since two stores would keep separate token indexes.
 - **Trusted connections.** A connection is untrusted until a request on it authenticates.
   Untrusted connections get a short life and can be closed to make room for newcomers; trusted
   ones can't. A route that checks a credential of its own, such as pairing, marks its
-  connection trusted with the `ConnectionTrust` in the request's extensions.
+  connection trusted with the `ConnectionTrust` in the request's extensions. A trusted
+  connection whose request then fails auth, such as a revoked device's, loses its trust and
+  closes after the 401.
 - **No trust by address.** A request from loopback or the LAN gets nothing without a token. The
   peer's IP is used only to limit how many untrusted connections it may open.
 
@@ -93,21 +98,26 @@ secret.
 | Answer | When |
 | --- | --- |
 | 200 | Approved. The body is a `PairResponse`: `device_id`, `token`, `library_id`, `host_name`. |
-| 400 | Malformed body, or a name that is empty once cleaned. The secret isn't spent. |
-| 401 | The window is closed or expired, or the secret is wrong. Same body either way. |
+| 401 | Anything but a well-formed request with the right secret, in any window state: closed, expired, a wrong secret, a malformed body, a wrong content type, a name with nothing visible, or another method than POST. |
 | 403 | The user declined, didn't answer within 60 s, or the host closed the window meanwhile. |
-| 409 | Another device presented the secret and is waiting for the user. |
+| 409 | The right secret, while a request with it waits for the user. |
 | 413 | Body over 4 KiB. |
+
+Without the secret, every request gets the same 401, so a prober can't tell whether the window is
+open. Only well-formed wrong secrets count toward the cap; malformed requests don't, and don't
+spend the secret.
 
 - **The secret is the proof.** It is compared in constant time and works once. When it checks
   out, the connection is marked trusted, so it outlives the 10 s untrusted limit while the user
   decides. The peer's address never counts.
-- **The user confirms.** The host's `PairingConfirm` shows "Pair <name>?". The name loses
-  control characters and invisible formatting ones (bidi overrides and isolates, zero-width
-  characters, the BOM), is trimmed and is cut to 64 characters.
+- **The user confirms.** The host's `PairingConfirm` shows "Pair <name>?". `clean_device_name`
+  drops Unicode Cc, Cf, Zl and Zp characters and ones that render as nothing (Hangul fillers,
+  the braille blank, variation selectors), keeps at most 2 combining marks per character, trims
+  it and cuts it to 64 characters. A name with no visible character left is refused.
 - **A refusal closes the connection.** When a pairing fails after its secret was accepted, the
-  connection loses its trust and closes once the answer has gone out (`Connection: close` on
-  HTTP/1, a graceful GOAWAY on HTTP/2). It holds no token, so it can't keep a slot.
+  connection loses the trust the secret gave it and closes once the answer has gone out
+  (`Connection: close` on HTTP/1, a graceful GOAWAY on HTTP/2). It holds no token, so it can't
+  keep a slot. A connection already trusted by a valid token keeps its trust.
 - **Timeouts.** The route's response timeout is the confirm timeout plus the usual 30 s.
 - **No pairing, no route.** Without `HostApi::with_pairing`, `/v1/pair` answers 401 like any
   unknown path.
@@ -174,8 +184,8 @@ Sync routes (`/v1/sync/*`) let a client mirror the catalog. Content routes serve
 
 ### Errors
 
-Errors are JSON, `{ "error": "..." }`, with status 400, 401, 403, 404, 405, 409, 413, 415, 416,
-500, 501 or 503.
+Errors are JSON, `{ "error": "..." }`, with status 400, 401, 403, 404, 405, 409, 413, 416, 500,
+501 or 503.
 
 - A library that doesn't serve files answers 501 on the file routes.
 - Audio: an unknown track, a missing file and a file outside its source folder all give the

@@ -25,7 +25,8 @@ mod records;
 pub use ids::{LibraryId, Rev};
 pub use pairing::{
     clean_device_name, InviteError, PairRequest, PairResponse, PairingInvite, PairingSecret,
-    INVITE_URI_PREFIX, MAX_DEVICE_NAME_CHARS, MAX_INVITE_HOSTS, PAIRING_VERSION,
+    INVITE_URI_PREFIX, MAX_DEVICE_NAME_CHARS, MAX_INVITE_HOSTS, MAX_MARKS_PER_CHARACTER,
+    PAIRING_VERSION,
 };
 pub use plan::{plan_sync, ResnapshotReason, SyncAction};
 pub use protocol::{Change, ChangeSet, ChangesResponse, HostState, Snapshot, SyncCursor};
