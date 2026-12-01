@@ -8,7 +8,7 @@
 		<true/>
 	</dict>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Spiral uses your local network so your paired devices can find and play your library.</string>
+	<string>Spiral uses your local network so your devices can pair and sync with your music library.</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_spiral._tcp</string>
