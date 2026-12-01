@@ -14,6 +14,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use crate::admission::ConnectionTrust;
 use crate::routes::error_response;
 
 /// A boxed future from an [`Authenticator`].
@@ -94,6 +95,11 @@ pub(crate) async fn require_auth(
     };
     match device {
         Some(device) => {
+            // A valid token makes the whole connection trusted (see
+            // `ConnectionTrust`). Absent on transports without one.
+            if let Some(trust) = request.extensions().get::<ConnectionTrust>() {
+                trust.mark_trusted();
+            }
             request.extensions_mut().insert(device);
             next.run(request).await
         }

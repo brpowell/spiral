@@ -19,7 +19,7 @@ A host wires them together like this:
 ```rust
 let identity = HostIdentity::load_or_create(&app_data.join("host"))?;
 let app = router(HostApi::new(library, auth, cache_dir));
-serve_tls(listener, identity.server_config()?, app, ServeConfig::default(), shutdown).await;
+serve_tls(listener, identity.server_config()?, app, ServeConfig::default(), shutdown).await?;
 ```
 
 ## Security
@@ -29,9 +29,17 @@ serve_tls(listener, identity.server_config()?, app, ServeConfig::default(), shut
   (mode 0600). Every start mints a fresh self-signed certificate from that key; the certificate
   is never stored. Clients pin `spki_sha256()`, the SHA-256 of the key's SubjectPublicKeyInfo.
   The certificate can change; the key can't.
+- **A key no one else controls.** On Unix the key is refused if it is a symlink, isn't owned by
+  the current user, or isn't 0600, or if its folder is owned or writable by someone else. The
+  error says how to fix it, and the key is never replaced. On Windows, keep it in a per-user
+  folder; it relies on that folder's ACL.
 - **Bearer tokens.** Every route, unknown paths included, needs `Authorization: Bearer <token>`.
+- **Trusted connections.** A connection is untrusted until a request on it authenticates.
+  Untrusted connections get a short life and can be closed to make room for newcomers; trusted
+  ones can't. A route that checks a credential of its own, such as pairing, marks its
+  connection trusted with the `ConnectionTrust` in the request's extensions.
 - **No trust by address.** A request from loopback or the LAN gets nothing without a token. The
-  peer's IP is used only to limit how many connections it may open.
+  peer's IP is used only to limit how many untrusted connections it may open.
 
 ## Connection limits
 
@@ -39,14 +47,23 @@ The defaults in `ServeConfig`:
 
 | Limit | Default | Notes |
 | --- | --- | --- |
-| Open connections | 64 | Over the limit, new connections are closed at once. |
-| Open connections per IP | 8 | Stops one device from taking every slot. |
+| Open connections | 64 | When every slot is trusted, new connections are closed at once. |
+| Untrusted connections | 16 | When full, the oldest untrusted connection is closed for the newcomer. |
+| Untrusted connections per peer | 8 | A peer is one IPv4 address or one IPv6 /64. Over it, the peer's own oldest goes. |
 | TLS handshake | 10 s | |
+| Untrusted life | 10 s | From the handshake to the first authenticated request. |
 | HTTP/1 request headers | 15 s | |
 | Idle connection | 30 s | No request in flight. A response still streaming counts as in flight. |
+| Write stall | 30 s | Something to send but no byte sent. Then the connection is dropped. |
 | HTTP/2 streams per connection | 32 | |
 | HTTP/2 ping interval | 30 s | A peer that doesn't answer is disconnected. |
-| Drain on shutdown | 10 s | Then every remaining connection is closed. |
+| Drain | 10 s | How long in-flight requests get once a connection is asked to close. |
+
+A client that stops reading a response for longer than the write-stall limit, such as a paused
+audio stream, is disconnected. It reconnects and resumes with a `Range` request.
+
+`serve_tls` rejects a config with a count of 0 or a duration outside 1 ms to 24 h. It returns
+once every connection is closed; work a handler handed to another task may still be finishing.
 
 The client picks HTTP/2 or HTTP/1.1 during the TLS handshake (ALPN). With no choice, it gets
 HTTP/1.1.
@@ -106,21 +123,24 @@ A small binary that serves a `Library.db` for development. Use a test database o
 your real library.
 
 ```bash
-SPIRAL_DEV_TOKEN=dev-secret cargo run -p spiral-host-api --features dev-host --bin dev-host -- \
-  --db /path/to/Library.db
+export SPIRAL_DEV_TOKEN="$(openssl rand -base64 32)"
+cargo run -p spiral-host-api --features dev-host --bin dev-host -- --db /path/to/Library.db
 ```
 
 | Flag | Default |
 | --- | --- |
 | `--db` | Required |
 | `--spiral-folder` | The database's folder |
-| `--cache-dir` | `spiral-dev-host-cache` in the OS temp folder |
-| `--identity-dir` | `spiral-dev-host-identity` in the OS temp folder |
+| `--cache-dir` | `cache` in the per-user data folder below |
+| `--identity-dir` | `identity` in the per-user data folder below |
 | `--addr` | `127.0.0.1:7878` |
 | `--token-file` | None. Read instead of `SPIRAL_DEV_TOKEN`. |
 
+- The per-user data folder is `spiral-dev-host` in `~/Library/Application Support` (macOS),
+  `$XDG_DATA_HOME` or `~/.local/share` (Linux) or `%LOCALAPPDATA%` (Windows). It is never the
+  shared temp folder, where another user could plant a key.
 - The token comes from `SPIRAL_DEV_TOKEN` or `--token-file`, never a command-line argument,
-  because other processes can read those.
+  because other processes can read those. It must be at least 22 characters (128 bits).
 - The cache and identity folders can't be inside the Spiral folder.
 
 On start, dev-host prints its pin, `sha256//<base64>`. Pass it to curl with `--pinnedpubkey`.
@@ -129,7 +149,7 @@ wrong pin fails.
 
 ```bash
 PIN='sha256//<printed pin>'
-AUTH="Authorization: Bearer dev-secret"
+AUTH="Authorization: Bearer $SPIRAL_DEV_TOKEN"
 
 curl -k --pinnedpubkey "$PIN" -H "$AUTH" https://127.0.0.1:7878/v1/sync/state
 curl -k --pinnedpubkey "$PIN" -H "$AUTH" https://127.0.0.1:7878/v1/sync/snapshot

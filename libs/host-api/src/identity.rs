@@ -8,6 +8,13 @@
 //!
 //! The key belongs to the install, not the library: the host keeps it outside
 //! the Spiral folder, so a copied library never gives two hosts one identity.
+//!
+//! Whoever can replace the key can impersonate the host, so on Unix the key
+//! is only loaded from a folder owned by the current user that no one else
+//! can write, from a regular file (not a symlink) owned by the current user
+//! with mode 0600. Anything else is an error, and the key is left as it is.
+//! On Windows the key relies on the folder's ACL: keep it in a per-user
+//! folder such as the app's local app data.
 
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine;
@@ -18,7 +25,7 @@ use rcgen::{
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::ServerConfig;
 use std::fmt;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -37,6 +44,9 @@ pub enum IdentityError {
     /// The key file exists but isn't a PKCS#8 P-256 key. It is left as it
     /// is: replacing it would silently unpair every client.
     InvalidKey { path: PathBuf, reason: String },
+    /// The key file or its folder could be changed by someone else, so the
+    /// key can't be trusted. Nothing was changed; `reason` says how to fix it.
+    Insecure { path: PathBuf, reason: String },
     /// Minting the certificate or building the TLS config failed.
     Tls(String),
 }
@@ -49,6 +59,11 @@ impl fmt::Display for IdentityError {
                 f,
                 "{} is not a valid host identity key ({reason}); move it aside to create a new \
                  one, which unpairs every client",
+                path.display()
+            ),
+            IdentityError::Insecure { path, reason } => write!(
+                f,
+                "refusing the host identity at {}: {reason}",
                 path.display()
             ),
             IdentityError::Tls(reason) => write!(f, "host TLS identity: {reason}"),
@@ -94,19 +109,13 @@ impl HostIdentity {
     /// into place, so `path` never holds a half-written key, and if two
     /// processes race, both end up with the key that won. On Unix the file
     /// is 0600 and a folder this creates is 0700. A file that exists but
-    /// doesn't parse is an error, never replaced.
+    /// doesn't parse, or fails the checks in the module docs, is an error,
+    /// never replaced.
     pub fn load_or_create_file(path: &Path) -> Result<Self, IdentityError> {
         let io_err = |source| IdentityError::Io {
             path: path.to_path_buf(),
             source,
         };
-        match std::fs::read(path) {
-            Ok(pem) => return Self::from_pem(path, &pem),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(io_err(e)),
-        }
-        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)
-            .map_err(|e| IdentityError::Tls(format!("generating a key: {e}")))?;
         let dir = match path.parent() {
             Some(parent) if !parent.as_os_str().is_empty() => parent,
             _ => Path::new("."),
@@ -115,6 +124,12 @@ impl HostIdentity {
             path: dir.to_path_buf(),
             source,
         })?;
+        check_folder(dir)?;
+        if let Some(pem) = read_key_file(path)? {
+            return Self::from_pem(path, &pem);
+        }
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)
+            .map_err(|e| IdentityError::Tls(format!("generating a key: {e}")))?;
         // tempfile creates the file 0600 on Unix.
         let mut tmp = tempfile::Builder::new()
             .prefix(".identity-")
@@ -135,7 +150,8 @@ impl HostIdentity {
             }
             // Another process created it first: use theirs.
             Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => {
-                let pem = std::fs::read(path).map_err(io_err)?;
+                let pem =
+                    read_key_file(path)?.ok_or_else(|| io_err(io::ErrorKind::NotFound.into()))?;
                 Self::from_pem(path, &pem)
             }
             Err(e) => Err(io_err(e.error)),
@@ -150,7 +166,6 @@ impl HostIdentity {
         let pem = std::str::from_utf8(pem).map_err(|_| invalid("not text".into()))?;
         let key = KeyPair::from_pkcs8_pem_and_sign_algo(pem, &PKCS_ECDSA_P256_SHA256)
             .map_err(|e| invalid(e.to_string()))?;
-        warn_if_readable_by_others(path);
         Self::from_key(key)
     }
 
@@ -250,21 +265,113 @@ fn sync_dir(dir: &Path) {
     let _ = dir;
 }
 
-fn warn_if_readable_by_others(path: &Path) {
+/// A key file is a few hundred bytes; anything this big isn't one.
+const MAX_KEY_FILE: u64 = 64 * 1024;
+
+/// The key file's contents, or `None` if there is no file. On Unix it must
+/// be a regular file, not a symlink, owned by the current user, mode 0600.
+fn read_key_file(path: &Path) -> Result<Option<Vec<u8>>, IdentityError> {
+    let io_err = |source| IdentityError::Io {
+        path: path.to_path_buf(),
+        source,
+    };
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NOFOLLOW);
+    let file = match options.open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        #[cfg(unix)]
+        Err(e) if e.raw_os_error() == Some(libc::ELOOP) => {
+            return Err(insecure(
+                path,
+                "it is a symbolic link; replace it with the key file itself",
+            ))
+        }
+        Err(e) => return Err(io_err(e)),
+    };
+    let meta = file.metadata().map_err(io_err)?;
+    if !meta.is_file() {
+        return Err(insecure(path, "it is not a regular file"));
+    }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        if let Ok(meta) = std::fs::metadata(path) {
-            if meta.permissions().mode() & 0o077 != 0 {
-                tracing::warn!(
-                    path = %path.display(),
-                    "the host identity key is readable by other users; it should be 0600"
-                );
-            }
+        use std::os::unix::fs::MetadataExt;
+        if meta.uid() != current_uid() {
+            return Err(insecure(
+                path,
+                "it is owned by another user; only the user running the host may own it",
+            ));
+        }
+        if meta.mode() & 0o077 != 0 {
+            return Err(insecure(
+                path,
+                &format!(
+                    "other users can read or write it (mode {:o}); run `chmod 600` on it",
+                    meta.mode() & 0o777
+                ),
+            ));
+        }
+    }
+    let mut pem = Vec::new();
+    file.take(MAX_KEY_FILE + 1)
+        .read_to_end(&mut pem)
+        .map_err(io_err)?;
+    if pem.len() as u64 > MAX_KEY_FILE {
+        return Err(IdentityError::InvalidKey {
+            path: path.to_path_buf(),
+            reason: "far too large".into(),
+        });
+    }
+    Ok(Some(pem))
+}
+
+/// On Unix, refuses a key folder that another user owns or can write, since
+/// they could swap the key.
+fn check_folder(dir: &Path) -> Result<(), IdentityError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::metadata(dir).map_err(|source| IdentityError::Io {
+            path: dir.to_path_buf(),
+            source,
+        })?;
+        if !meta.is_dir() {
+            return Err(insecure(dir, "it is not a folder"));
+        }
+        if meta.uid() != current_uid() {
+            return Err(insecure(
+                dir,
+                "the folder is owned by another user; use a folder of your own",
+            ));
+        }
+        if meta.mode() & 0o022 != 0 {
+            return Err(insecure(
+                dir,
+                &format!(
+                    "other users can write to the folder (mode {:o}); run `chmod 700` on it",
+                    meta.mode() & 0o777
+                ),
+            ));
         }
     }
     #[cfg(not(unix))]
-    let _ = path;
+    let _ = dir;
+    Ok(())
+}
+
+fn insecure(path: &Path, reason: &str) -> IdentityError {
+    IdentityError::Insecure {
+        path: path.to_path_buf(),
+        reason: reason.to_string(),
+    }
+}
+
+#[cfg(unix)]
+fn current_uid() -> u32 {
+    // SAFETY: geteuid has no preconditions and can't fail.
+    unsafe { libc::geteuid() }
 }
 
 #[cfg(test)]
@@ -302,6 +409,16 @@ mod tests {
         }
         assert_eq!(rest[0], 0x30, "SubjectPublicKeyInfo is a SEQUENCE");
         element(rest).0
+    }
+
+    /// Writes `contents` to `path` as the host would: mode 0600 on Unix.
+    fn write_private(path: &Path, contents: &[u8]) {
+        std::fs::write(path, contents).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
     }
 
     #[test]
@@ -380,7 +497,7 @@ mod tests {
             truncated,
             p384,
         ] {
-            std::fs::write(&path, &contents).unwrap();
+            write_private(&path, &contents);
             let err = HostIdentity::load_or_create(dir.path()).unwrap_err();
             assert!(matches!(err, IdentityError::InvalidKey { .. }), "{err}");
             assert_eq!(std::fs::read(&path).unwrap(), contents);
@@ -395,5 +512,58 @@ mod tests {
         let second = HostIdentity::load_or_create_file(&path).unwrap();
         assert_eq!(first.spki_sha256(), second.spki_sha256());
         first.server_config().unwrap();
+    }
+
+    /// A key someone else could have planted or can still swap is refused,
+    /// and nothing is replaced.
+    #[cfg(unix)]
+    #[test]
+    fn a_key_others_could_control_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let set_mode = |p: &Path, mode| {
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap()
+        };
+        let root = tempfile::tempdir().unwrap();
+        let planted = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)
+            .unwrap()
+            .serialize_pem();
+
+        // A symlink to a key elsewhere, even a private one.
+        let dir = root.path().join("linked");
+        std::fs::create_dir(&dir).unwrap();
+        set_mode(&dir, 0o700);
+        let elsewhere = root.path().join("attacker.pem");
+        write_private(&elsewhere, planted.as_bytes());
+        std::os::unix::fs::symlink(&elsewhere, dir.join(IDENTITY_FILE)).unwrap();
+        let err = HostIdentity::load_or_create(&dir).unwrap_err();
+        assert!(err.to_string().contains("symbolic link"), "{err}");
+        // A dangling one too: refused, not replaced.
+        std::fs::remove_file(&elsewhere).unwrap();
+        let err = HostIdentity::load_or_create(&dir).unwrap_err();
+        assert!(err.to_string().contains("symbolic link"), "{err}");
+        assert!(std::fs::symlink_metadata(dir.join(IDENTITY_FILE))
+            .unwrap()
+            .file_type()
+            .is_symlink());
+
+        // A folder other users can write.
+        let shared = root.path().join("shared");
+        std::fs::create_dir(&shared).unwrap();
+        set_mode(&shared, 0o777);
+        write_private(&shared.join(IDENTITY_FILE), planted.as_bytes());
+        let err = HostIdentity::load_or_create(&shared).unwrap_err();
+        assert!(err.to_string().contains("chmod 700"), "{err}");
+        // Empty, it is refused before a key is written there.
+        std::fs::remove_file(shared.join(IDENTITY_FILE)).unwrap();
+        HostIdentity::load_or_create(&shared).unwrap_err();
+        assert!(!shared.join(IDENTITY_FILE).exists());
+
+        // A key other users can read.
+        let readable = root.path().join("readable");
+        HostIdentity::load_or_create(&readable).unwrap();
+        set_mode(&readable.join(IDENTITY_FILE), 0o644);
+        let err = HostIdentity::load_or_create(&readable).unwrap_err();
+        assert!(err.to_string().contains("chmod 600"), "{err}");
+        assert!(matches!(err, IdentityError::Insecure { .. }));
     }
 }

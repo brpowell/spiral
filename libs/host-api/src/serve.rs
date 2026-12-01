@@ -1,5 +1,6 @@
 //! Running the router over TLS on a listener, or on a single stream.
 
+use crate::admission::{Admission, ConnectionTrust, Limits, Ticket};
 use axum::body::{Body, Bytes};
 use axum::extract::Request;
 use axum::response::Response;
@@ -9,53 +10,72 @@ use http_body::{Frame, SizeHint};
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use hyper_util::server::conn::auto;
 use hyper_util::service::TowerToHyperService;
-use std::collections::HashMap;
 use std::convert::Infallible;
 use std::error::Error;
-use std::fmt::Debug;
+use std::fmt::{self, Debug};
 use std::future::Future;
+use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
-use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::sync::{watch, OwnedSemaphorePermit, Semaphore};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::sync::watch;
 use tokio::task::JoinSet;
+use tokio::time::Instant;
 use tokio_rustls::TlsAcceptor;
 use tower::ServiceExt;
 
 /// Connection-level limits for [`serve_tls`]. Per-request limits live in the
-/// router.
+/// router. [`validate`](Self::validate) says which values are allowed.
+///
+/// A connection is *untrusted* until a request on it authenticates (see
+/// [`ConnectionTrust`]). Untrusted connections live in a small pool of their
+/// own: when a newcomer needs room, the oldest untrusted connection is
+/// closed, so a peer without a token can't hold slots against a paired
+/// device. Trusted connections are never closed to make room; when every
+/// slot is trusted, newcomers are refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServeConfig {
-    /// Open connections, handshaking ones included. A connection that
-    /// arrives over the cap is closed at once rather than queued, so a flood
-    /// fails fast instead of piling up behind slots that may never free.
+    /// Open connections, trusted or not, handshaking ones included.
     pub max_connections: usize,
-    /// Open connections from one IP address, handshaking ones included, so
-    /// one peer can't take every slot. Over it, that peer's new connections
-    /// are closed at once. This only throttles: an address is never a reason
-    /// to trust a request, and the router never sees it. A listener whose
-    /// addresses have no IP (a Unix socket) gets only `max_connections`.
-    pub max_connections_per_peer: usize,
+    /// Untrusted connections. A value over `max_connections` counts as
+    /// `max_connections`.
+    pub max_untrusted_connections: usize,
+    /// Untrusted connections from one peer: one IPv4 address, or one IPv6
+    /// /64. Over it, that peer's own oldest untrusted connection is closed.
+    /// The address only ever limits; it never grants trust, and the router
+    /// never sees it. A listener whose addresses have no IP (a Unix socket)
+    /// gets only the other limits.
+    pub max_untrusted_per_peer: usize,
     /// How long a peer gets to finish the TLS handshake.
     pub handshake_timeout: Duration,
+    /// How long a connection may stay untrusted after its handshake before
+    /// it is closed.
+    pub untrusted_timeout: Duration,
     /// HTTP/1: how long a peer gets to send a request's headers. The clock
     /// also runs while a keep-alive connection waits for its next request.
     pub header_read_timeout: Duration,
-    /// How long a connection may go with no request in flight, from the end
-    /// of the handshake on, before it is asked to close (HTTP/2 GOAWAY). A
-    /// request is in flight until its response body is done or dropped, so a
-    /// long audio stream keeps its connection open.
+    /// How long a connection may go with no request in flight before it is
+    /// asked to close (HTTP/2 GOAWAY). A request is in flight until its
+    /// response body is done or dropped, so a long audio stream keeps its
+    /// connection open while the client reads it.
     pub idle_timeout: Duration,
+    /// How long a response may go without a byte reaching the socket while
+    /// the host has something to send, before the connection is dropped.
+    /// This catches peers that stop reading, by accident (a suspended app)
+    /// or on purpose. A client that pauses an audio stream for longer must
+    /// reconnect and resume with a `Range` request.
+    pub write_stall_timeout: Duration,
     /// HTTP/2: streams one connection may have open at once.
     pub http2_max_concurrent_streams: u32,
     /// HTTP/2: how often an idle connection is pinged. A peer that doesn't
     /// answer within the same interval is disconnected.
     pub http2_keep_alive_interval: Duration,
-    /// After shutdown starts, how long in-flight requests get to finish
-    /// before every connection is closed.
+    /// How long in-flight requests get to finish once a connection is asked
+    /// to close (shutdown or idle) before it is dropped.
     pub drain_timeout: Duration,
 }
 
@@ -63,10 +83,13 @@ impl Default for ServeConfig {
     fn default() -> Self {
         ServeConfig {
             max_connections: 64,
-            max_connections_per_peer: 8,
+            max_untrusted_connections: 16,
+            max_untrusted_per_peer: 8,
             handshake_timeout: Duration::from_secs(10),
+            untrusted_timeout: Duration::from_secs(10),
             header_read_timeout: Duration::from_secs(15),
             idle_timeout: Duration::from_secs(30),
+            write_stall_timeout: Duration::from_secs(30),
             http2_max_concurrent_streams: 32,
             http2_keep_alive_interval: Duration::from_secs(30),
             drain_timeout: Duration::from_secs(10),
@@ -74,16 +97,68 @@ impl Default for ServeConfig {
     }
 }
 
+/// The longest duration [`ServeConfig`] accepts.
+const MAX_DURATION: Duration = Duration::from_secs(24 * 60 * 60);
+/// The most connections [`ServeConfig`] accepts.
+const MAX_CONNECTIONS: usize = 1 << 20;
+
+impl ServeConfig {
+    /// Checks the limits: every count from 1 to 2^20 and every duration
+    /// from 1 ms to 24 h.
+    pub fn validate(&self) -> Result<(), InvalidServeConfig> {
+        let invalid = |reason: String| Err(InvalidServeConfig(reason));
+        for (name, value) in [
+            ("max_connections", self.max_connections),
+            ("max_untrusted_connections", self.max_untrusted_connections),
+            ("max_untrusted_per_peer", self.max_untrusted_per_peer),
+        ] {
+            if !(1..=MAX_CONNECTIONS).contains(&value) {
+                return invalid(format!(
+                    "{name} must be 1 to {MAX_CONNECTIONS}, not {value}"
+                ));
+            }
+        }
+        if self.http2_max_concurrent_streams == 0 {
+            return invalid("http2_max_concurrent_streams must be at least 1".into());
+        }
+        for (name, value) in [
+            ("handshake_timeout", self.handshake_timeout),
+            ("untrusted_timeout", self.untrusted_timeout),
+            ("header_read_timeout", self.header_read_timeout),
+            ("idle_timeout", self.idle_timeout),
+            ("write_stall_timeout", self.write_stall_timeout),
+            ("http2_keep_alive_interval", self.http2_keep_alive_interval),
+            ("drain_timeout", self.drain_timeout),
+        ] {
+            if value < Duration::from_millis(1) || value > MAX_DURATION {
+                return invalid(format!("{name} must be 1 ms to 24 h, not {value:?}"));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A [`ServeConfig`] that [`ServeConfig::validate`] rejects.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InvalidServeConfig(String);
+
+impl fmt::Display for InvalidServeConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "invalid serve config: {}", self.0)
+    }
+}
+
+impl Error for InvalidServeConfig {}
+
 /// The IP address a listener's peer address carries, if any, for
-/// [`ServeConfig::max_connections_per_peer`]. It only ever throttles.
+/// [`ServeConfig::max_untrusted_per_peer`]. It only ever limits.
 pub trait PeerIp {
     fn peer_ip(&self) -> Option<IpAddr>;
 }
 
 impl PeerIp for SocketAddr {
-    /// An IPv4-mapped IPv6 address counts as its IPv4 address.
     fn peer_ip(&self) -> Option<IpAddr> {
-        Some(self.ip().to_canonical())
+        Some(self.ip())
     }
 }
 
@@ -100,33 +175,40 @@ impl PeerIp for tokio::net::unix::SocketAddr {
 /// The host opens the listener; this crate never binds an address. Each
 /// connection runs in its own task, so a slow handshake never holds up the
 /// next accept. HTTP/2 or HTTP/1.1 is picked by ALPN: HTTP/1.1 unless the
-/// client asked for `h2`. The limits are in [`ServeConfig`].
+/// client asked for `h2`. The limits are in [`ServeConfig`], and every
+/// request carries its connection's [`ConnectionTrust`] in its extensions.
 ///
 /// On shutdown it stops accepting, drops connections still handshaking,
 /// asks the rest to close after their in-flight requests (HTTP/1 stops
 /// keep-alive, HTTP/2 sends GOAWAY), and after
 /// [`drain_timeout`](ServeConfig::drain_timeout) closes whatever is left.
+/// It returns once every connection is closed. Work a handler handed to
+/// another task (such as a blocking database read) may still be finishing.
 ///
-/// The peer address is only logged and counted against the per-peer cap.
-/// The router never sees it, so no request is trusted for where it comes
-/// from.
+/// The peer address is only logged and counted. The router never sees it,
+/// so no request is trusted for where it comes from.
 pub async fn serve_tls<L>(
     mut listener: L,
     tls: Arc<rustls::ServerConfig>,
     router: Router,
     config: ServeConfig,
     shutdown: impl Future<Output = ()> + Send + 'static,
-) where
+) -> Result<(), InvalidServeConfig>
+where
     L: Listener,
     L::Addr: PeerIp + Debug,
 {
+    config.validate()?;
     let acceptor = TlsAcceptor::from(tls);
     let config = Arc::new(config);
-    let slots = Arc::new(Semaphore::new(config.max_connections));
-    let peers = PeerCounts::new(config.max_connections_per_peer);
+    let admission = Admission::new(Limits {
+        total: config.max_connections,
+        untrusted: config.max_untrusted_connections.min(config.max_connections),
+        untrusted_per_peer: config.max_untrusted_per_peer,
+    });
     let (stop, stopped) = watch::channel(false);
     let mut connections = JoinSet::new();
-    let mut at_capacity = false;
+    let mut all_trusted = false;
     tokio::pin!(shutdown);
 
     loop {
@@ -136,31 +218,18 @@ pub async fn serve_tls<L>(
             // Reap finished connections so the set doesn't grow.
             Some(_) = connections.join_next(), if !connections.is_empty() => {}
             (io, peer) = listener.accept() => {
-                let peer_slot = match peer.peer_ip() {
-                    Some(ip) => match peers.try_acquire(ip) {
-                        Some(slot) => Some(slot),
-                        None => {
-                            tracing::debug!(
-                                ?peer,
-                                "closed a connection over the per-peer limit"
-                            );
-                            continue;
-                        }
-                    },
-                    None => None,
-                };
-                let Ok(slot) = slots.clone().try_acquire_owned() else {
-                    if !at_capacity {
+                let Ok(ticket) = admission.admit(peer.peer_ip()) else {
+                    if !all_trusted {
                         tracing::warn!(
                             max = config.max_connections,
-                            "connection limit reached; closing new connections"
+                            "every connection slot is trusted; closing new connections"
                         );
-                        at_capacity = true;
+                        all_trusted = true;
                     }
                     tracing::debug!(?peer, "closed a connection over the limit");
                     continue;
                 };
-                at_capacity = false;
+                all_trusted = false;
                 connections.spawn(serve_tls_connection(
                     io,
                     format!("{peer:?}"),
@@ -168,7 +237,7 @@ pub async fn serve_tls<L>(
                     router.clone(),
                     config.clone(),
                     stopped.clone(),
-                    (slot, peer_slot),
+                    ticket,
                 ));
             }
         }
@@ -187,12 +256,20 @@ pub async fn serve_tls<L>(
         );
         connections.shutdown().await;
     }
+    Ok(())
 }
 
-/// One connection: the handshake under its timeout, then HTTP until the peer
-/// closes, the connection idles out, or shutdown asks it to finish. `_slots`
-/// free the connection's places under the caps when the task ends, however
-/// it ends.
+/// Why a connection is being closed.
+enum Close {
+    /// Finish in-flight requests first, within the drain timeout.
+    Gracefully,
+    /// Drop it now.
+    Now,
+}
+
+/// One connection: the handshake under its timeout, then HTTP until the
+/// peer closes it or one of the limits does. `ticket` frees the
+/// connection's slot when the task ends, however it ends.
 async fn serve_tls_connection<IO>(
     io: IO,
     peer: String,
@@ -200,10 +277,15 @@ async fn serve_tls_connection<IO>(
     router: Router,
     config: Arc<ServeConfig>,
     mut stopped: watch::Receiver<bool>,
-    _slots: (OwnedSemaphorePermit, Option<PeerSlot>),
+    ticket: Ticket,
 ) where
     IO: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
+    let writes = Arc::new(WriteProgress::default());
+    let io = WatchedIo {
+        inner: io,
+        progress: writes.clone(),
+    };
     let handshake = tokio::time::timeout(config.handshake_timeout, acceptor.accept(io));
     let tls = tokio::select! {
         result = handshake => match result {
@@ -217,8 +299,10 @@ async fn serve_tls_connection<IO>(
                 return;
             }
         },
+        () = ticket.evicted() => return,
         () = stopping(&mut stopped) => return,
     };
+    let untrusted_until = Instant::now() + config.untrusted_timeout;
 
     let h2 = tls.get_ref().1.alpn_protocol() == Some(b"h2");
     let mut builder = auto::Builder::new(TokioExecutor::new());
@@ -240,25 +324,48 @@ async fn serve_tls_connection<IO>(
     } else {
         builder.http1_only()
     };
-    let (in_flight, mut requests) = watch::channel(0usize);
-    let service = tracked(router, Arc::new(in_flight));
+    let activity = Arc::new(Activity::new());
+    let mut requests = activity.in_flight.subscribe();
+    let service = tracked(router, activity.clone(), ticket.trust().clone());
     let connection = builder.serve_connection(TokioIo::new(tls), TowerToHyperService::new(service));
     tokio::pin!(connection);
 
-    let result = tokio::select! {
-        result = connection.as_mut() => result,
-        () = stopping(&mut stopped) => {
-            connection.as_mut().graceful_shutdown();
-            connection.await
+    let close = tokio::select! {
+        result = connection.as_mut() => {
+            if let Err(e) = result {
+                tracing::debug!(%peer, error = %e, "connection ended with an error");
+            }
+            return;
         }
+        () = stopping(&mut stopped) => Close::Gracefully,
         () = idle(&mut requests, config.idle_timeout) => {
             tracing::debug!(%peer, "closing an idle connection");
-            connection.as_mut().graceful_shutdown();
-            connection.await
+            Close::Gracefully
+        }
+        () = still_untrusted(ticket.trust(), untrusted_until) => {
+            tracing::debug!(%peer, "closing a connection that never authenticated");
+            Close::Now
+        }
+        () = ticket.evicted() => Close::Now,
+        () = write_stalled(&writes, &activity, config.write_stall_timeout) => {
+            tracing::debug!(%peer, "closing a connection whose peer stopped reading");
+            Close::Now
         }
     };
-    if let Err(e) = result {
-        tracing::debug!(%peer, error = %e, "connection ended with an error");
+    if let Close::Gracefully = close {
+        connection.as_mut().graceful_shutdown();
+        tokio::select! {
+            result = connection.as_mut() => {
+                if let Err(e) = result {
+                    tracing::debug!(%peer, error = %e, "connection ended with an error");
+                }
+            }
+            () = tokio::time::sleep(config.drain_timeout) => {
+                tracing::debug!(%peer, "connection didn't close within the drain timeout");
+            }
+            () = ticket.evicted() => {}
+            () = write_stalled(&writes, &activity, config.write_stall_timeout) => {}
+        }
     }
 }
 
@@ -267,39 +374,99 @@ async fn stopping(stopped: &mut watch::Receiver<bool>) {
     let _ = stopped.wait_for(|stop| *stop).await;
 }
 
-/// Completes once no request has been in flight for `timeout`.
+/// Completes at `deadline` if the connection still isn't trusted by then.
+async fn still_untrusted(trust: &ConnectionTrust, deadline: Instant) {
+    tokio::time::sleep_until(deadline).await;
+    if trust.is_trusted() {
+        std::future::pending::<()>().await;
+    }
+}
+
+/// Completes once no request has been in flight for `timeout`. Any change
+/// to the count restarts the clock, so a request that starts and finishes
+/// between two looks still counts as activity.
 async fn idle(requests: &mut watch::Receiver<usize>, timeout: Duration) {
     loop {
-        if requests.wait_for(|n| *n == 0).await.is_err() {
-            return std::future::pending().await;
+        let busy = *requests.borrow_and_update() > 0;
+        let changed = if busy {
+            Ok(requests.changed().await)
+        } else {
+            tokio::time::timeout(timeout, requests.changed()).await
+        };
+        match changed {
+            Ok(Ok(())) => continue,
+            Ok(Err(_)) => return std::future::pending().await,
+            Err(_) => return,
         }
-        let busy = tokio::time::timeout(timeout, requests.wait_for(|n| *n > 0)).await;
-        if busy.is_err() {
+    }
+}
+
+/// Completes once the connection has had something to send for `timeout`
+/// without a byte reaching the socket: a response is being written, or the
+/// socket refused a write.
+async fn write_stalled(writes: &WriteProgress, activity: &Activity, timeout: Duration) {
+    let tick = (timeout / 4).clamp(Duration::from_millis(10), Duration::from_secs(1));
+    let mut ticks = tokio::time::interval(tick);
+    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut seen = writes.written.load(Ordering::Relaxed);
+    let mut stalled_since = None;
+    loop {
+        ticks.tick().await;
+        let written = writes.written.load(Ordering::Relaxed);
+        let pending = writes.blocked.load(Ordering::Relaxed)
+            || activity.responding.load(Ordering::Relaxed) > 0;
+        if !pending || written != seen {
+            seen = written;
+            stalled_since = None;
+            continue;
+        }
+        let since = *stalled_since.get_or_insert_with(Instant::now);
+        if since.elapsed() >= timeout {
             return;
         }
     }
 }
 
-/// `router` with each request counted in `in_flight` from the moment it
-/// arrives until its response body is finished or dropped.
+/// What a connection is doing, for the idle and write-stall checks.
+struct Activity {
+    /// Requests from arrival until their response body is done or dropped.
+    in_flight: watch::Sender<usize>,
+    /// Responses whose head is out and whose body is still being written.
+    responding: AtomicUsize,
+}
+
+impl Activity {
+    fn new() -> Self {
+        Activity {
+            in_flight: watch::channel(0).0,
+            responding: AtomicUsize::new(0),
+        }
+    }
+}
+
+/// `router` with each request counted in `activity`, and the connection's
+/// `trust` in its extensions.
 fn tracked(
     router: Router,
-    in_flight: Arc<watch::Sender<usize>>,
+    activity: Arc<Activity>,
+    trust: ConnectionTrust,
 ) -> impl tower::Service<
     Request<hyper::body::Incoming>,
     Response = Response,
     Error = Infallible,
     Future = impl Future<Output = Result<Response, Infallible>> + Send,
 > + Clone {
-    tower::service_fn(move |request: Request<hyper::body::Incoming>| {
-        let stream = InFlight::start(in_flight.clone());
+    tower::service_fn(move |mut request: Request<hyper::body::Incoming>| {
+        let in_flight = InFlight::start(activity.clone());
+        request.extensions_mut().insert(trust.clone());
         let response = router.clone().oneshot(request);
         async move {
             let response = response.await?;
+            let responding = Responding::start(in_flight.0.clone());
             Ok(response.map(|inner| {
                 Body::new(TrackedBody {
                     inner,
-                    _stream: stream,
+                    _counted: (in_flight, responding),
                 })
             }))
         }
@@ -307,25 +474,41 @@ fn tracked(
 }
 
 /// One request in flight; dropping it ends the count.
-struct InFlight(Arc<watch::Sender<usize>>);
+struct InFlight(Arc<Activity>);
 
 impl InFlight {
-    fn start(count: Arc<watch::Sender<usize>>) -> Self {
-        count.send_modify(|n| *n += 1);
-        InFlight(count)
+    fn start(activity: Arc<Activity>) -> Self {
+        activity.in_flight.send_modify(|n| *n += 1);
+        InFlight(activity)
     }
 }
 
 impl Drop for InFlight {
     fn drop(&mut self) {
-        self.0.send_modify(|n| *n -= 1);
+        self.0.in_flight.send_modify(|n| *n -= 1);
     }
 }
 
-/// A response body that holds its request's [`InFlight`] until it's dropped.
+/// One response being written; dropping it ends the count.
+struct Responding(Arc<Activity>);
+
+impl Responding {
+    fn start(activity: Arc<Activity>) -> Self {
+        activity.responding.fetch_add(1, Ordering::Relaxed);
+        Responding(activity)
+    }
+}
+
+impl Drop for Responding {
+    fn drop(&mut self) {
+        self.0.responding.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// A response body that keeps its request counted until it's dropped.
 struct TrackedBody {
     inner: Body,
-    _stream: InFlight,
+    _counted: (InFlight, Responding),
 }
 
 impl http_body::Body for TrackedBody {
@@ -348,56 +531,86 @@ impl http_body::Body for TrackedBody {
     }
 }
 
-/// Open connections per IP address.
-struct PeerCounts {
-    max: usize,
-    open: Arc<Mutex<HashMap<IpAddr, usize>>>,
+/// Bytes that reached the socket, and whether the socket last refused a
+/// write.
+#[derive(Default)]
+struct WriteProgress {
+    written: AtomicU64,
+    blocked: AtomicBool,
 }
 
-impl PeerCounts {
-    fn new(max: usize) -> Self {
-        PeerCounts {
-            max,
-            open: Arc::default(),
-        }
-    }
-
-    fn try_acquire(&self, ip: IpAddr) -> Option<PeerSlot> {
-        let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
-        let count = open.get(&ip).copied().unwrap_or(0);
-        if count >= self.max {
-            return None;
-        }
-        open.insert(ip, count + 1);
-        Some(PeerSlot {
-            open: self.open.clone(),
-            ip,
-        })
-    }
-}
-
-/// One connection's place under its peer's cap, given back on drop.
-struct PeerSlot {
-    open: Arc<Mutex<HashMap<IpAddr, usize>>>,
-    ip: IpAddr,
-}
-
-impl Drop for PeerSlot {
-    fn drop(&mut self) {
-        let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(count) = open.get_mut(&self.ip) {
-            *count -= 1;
-            if *count == 0 {
-                open.remove(&self.ip);
+impl WriteProgress {
+    fn record(&self, result: &Poll<io::Result<usize>>) {
+        match result {
+            Poll::Pending => self.blocked.store(true, Ordering::Relaxed),
+            Poll::Ready(Ok(n)) if *n > 0 => {
+                self.written.fetch_add(*n as u64, Ordering::Relaxed);
+                self.blocked.store(false, Ordering::Relaxed);
             }
+            Poll::Ready(_) => {}
         }
+    }
+}
+
+/// The raw connection, with its writes recorded in [`WriteProgress`].
+struct WatchedIo<IO> {
+    inner: IO,
+    progress: Arc<WriteProgress>,
+}
+
+impl<IO: AsyncRead + Unpin> AsyncRead for WatchedIo<IO> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+impl<IO: AsyncWrite + Unpin> AsyncWrite for WatchedIo<IO> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let result = Pin::new(&mut self.inner).poll_write(cx, buf);
+        self.progress.record(&result);
+        result
+    }
+
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        let result = Pin::new(&mut self.inner).poll_write_vectored(cx, bufs);
+        self.progress.record(&result);
+        result
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.inner.is_write_vectored()
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let result = Pin::new(&mut self.inner).poll_flush(cx);
+        if result.is_pending() {
+            self.progress.blocked.store(true, Ordering::Relaxed);
+        }
+        result
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
     }
 }
 
 /// Serves `router` on one stream that is already connected, HTTP/1.1 or
 /// HTTP/2, until the peer closes it. For transports where the host dials out
 /// rather than listens, such as a USB link to a device. The stream is used
-/// as it is: whatever secures it is the caller's.
+/// as it is: whatever secures it is the caller's. Requests carry no
+/// [`ConnectionTrust`], and none of [`ServeConfig`]'s limits apply.
 pub async fn serve_connection<IO>(
     io: IO,
     router: Router,
@@ -415,23 +628,82 @@ mod tests {
     use super::*;
 
     #[test]
-    fn peer_slots_are_counted_per_address_and_given_back() {
-        let peers = PeerCounts::new(2);
-        let a: IpAddr = "192.168.1.10".parse().unwrap();
-        let b: IpAddr = "192.168.1.11".parse().unwrap();
-        let first = peers.try_acquire(a).unwrap();
-        let _second = peers.try_acquire(a).unwrap();
-        assert!(peers.try_acquire(a).is_none());
-        let _other = peers.try_acquire(b).unwrap();
-        drop(first);
-        let _third = peers.try_acquire(a).unwrap();
-        assert!(peers.try_acquire(a).is_none());
+    fn the_defaults_are_valid() {
+        ServeConfig::default().validate().unwrap();
     }
 
     #[test]
-    fn a_mapped_ipv4_address_is_the_same_peer() {
-        let v4: SocketAddr = "192.168.1.10:5000".parse().unwrap();
-        let mapped: SocketAddr = "[::ffff:192.168.1.10]:6000".parse().unwrap();
-        assert_eq!(v4.peer_ip(), mapped.peer_ip());
+    fn out_of_range_limits_are_rejected() {
+        let base = ServeConfig::default();
+        for (config, field) in [
+            (
+                ServeConfig {
+                    max_connections: 0,
+                    ..base.clone()
+                },
+                "max_connections",
+            ),
+            (
+                ServeConfig {
+                    max_connections: usize::MAX,
+                    ..base.clone()
+                },
+                "max_connections",
+            ),
+            (
+                ServeConfig {
+                    max_untrusted_connections: 0,
+                    ..base.clone()
+                },
+                "max_untrusted_connections",
+            ),
+            (
+                ServeConfig {
+                    max_untrusted_per_peer: 0,
+                    ..base.clone()
+                },
+                "max_untrusted_per_peer",
+            ),
+            (
+                ServeConfig {
+                    http2_max_concurrent_streams: 0,
+                    ..base.clone()
+                },
+                "http2_max_concurrent_streams",
+            ),
+            (
+                ServeConfig {
+                    idle_timeout: Duration::ZERO,
+                    ..base.clone()
+                },
+                "idle_timeout",
+            ),
+            (
+                ServeConfig {
+                    header_read_timeout: Duration::MAX,
+                    ..base.clone()
+                },
+                "header_read_timeout",
+            ),
+        ] {
+            let err = config.validate().unwrap_err();
+            assert!(err.to_string().contains(field), "{err}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_between_two_looks_still_resets_idle() {
+        let activity = Arc::new(Activity::new());
+        let mut requests = activity.in_flight.subscribe();
+        let timeout = Duration::from_millis(300);
+        let idle = tokio::spawn(async move { idle(&mut requests, timeout).await });
+        for _ in 0..10 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            // Starts and ends without the idle task running in between.
+            drop(InFlight::start(activity.clone()));
+        }
+        assert!(!idle.is_finished());
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        assert!(idle.is_finished());
     }
 }

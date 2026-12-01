@@ -9,8 +9,8 @@ use rustls::crypto::CryptoProvider;
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{CertificateError, ClientConfig, DigitallySignedStruct, SignatureScheme};
 use spiral_host_api::{
-    router, serve_tls, DevTokenAuth, HostApi, HostFuture, HostIdentity, HostLibrary,
-    HostLibraryError, ServeConfig,
+    router, serve_tls, ConnectionTrust, DevTokenAuth, HostApi, HostFuture, HostIdentity,
+    HostLibrary, HostLibraryError, ServeConfig,
 };
 use spiral_sync::{ChangesResponse, HostState, LibraryId, Rev, Snapshot, SyncCursor};
 use std::future::Future;
@@ -127,15 +127,14 @@ async fn start(app: Router, config: ServeConfig) -> Server {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let (stop, stopped) = oneshot::channel::<()>();
-    let task = tokio::spawn(serve_tls(
-        listener,
-        identity.server_config().unwrap(),
-        app,
-        config,
-        async {
+    let tls = identity.server_config().unwrap();
+    let task = tokio::spawn(async move {
+        serve_tls(listener, tls, app, config, async {
             let _ = stopped.await;
-        },
-    ));
+        })
+        .await
+        .unwrap()
+    });
     Server {
         addr,
         pin: identity.spki_sha256(),
@@ -286,6 +285,41 @@ fn status_line(response: &str) -> &str {
     response.lines().next().unwrap_or("")
 }
 
+/// Sends one keep-alive HTTP/1.1 request.
+async fn send(io: &mut (impl AsyncWriteExt + Unpin), path: &str, token: Option<&str>) {
+    let auth = token
+        .map(|t| format!("Authorization: Bearer {t}\r\n"))
+        .unwrap_or_default();
+    io.write_all(format!("GET {path} HTTP/1.1\r\nHost: spiral\r\n{auth}\r\n").as_bytes())
+        .await
+        .unwrap();
+}
+
+/// Reads one HTTP/1.1 response with a Content-Length body: its status
+/// line, or `None` if the connection closed first.
+async fn read_response(io: &mut (impl AsyncRead + Unpin)) -> Option<String> {
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        match io.read(&mut byte).await {
+            Ok(1) => head.push(byte[0]),
+            _ => return None,
+        }
+    }
+    let head = String::from_utf8(head).unwrap();
+    let length: usize = head
+        .lines()
+        .find_map(|line| {
+            let line = line.to_ascii_lowercase();
+            line.strip_prefix("content-length:")
+                .map(|v| v.trim().parse().unwrap())
+        })
+        .unwrap_or(0);
+    let mut body = vec![0u8; length];
+    io.read_exact(&mut body).await.ok()?;
+    Some(status_line(&head).to_string())
+}
+
 #[tokio::test]
 async fn a_pinned_client_connects_and_still_needs_a_token() {
     let server = start(api(), ServeConfig::default()).await;
@@ -424,7 +458,34 @@ async fn a_stalled_handshake_is_dropped_without_blocking_anyone() {
 }
 
 #[tokio::test]
-async fn connections_over_the_cap_are_closed_at_once() {
+async fn a_newcomer_evicts_the_oldest_untrusted_connection() {
+    let server = start(
+        api(),
+        ServeConfig {
+            max_connections: 2,
+            max_untrusted_connections: 2,
+            ..ServeConfig::default()
+        },
+    )
+    .await;
+
+    // Two peers take both slots by never finishing their handshakes.
+    let mut first = TcpStream::connect(server.addr).await.unwrap();
+    let _second = TcpStream::connect(server.addr).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    // A third still gets in, and the oldest staller is closed for it.
+    let response = request(connect(&server).await.unwrap(), "/v1/sync/state", None).await;
+    assert_eq!(status_line(&response), "HTTP/1.1 401 Unauthorized");
+    let waited = time_until_closed(&mut first, Duration::from_secs(2)).await;
+    assert!(waited < Duration::from_secs(1), "{waited:?}");
+
+    server.stop.send(()).unwrap();
+    server.task.await.unwrap();
+}
+
+#[tokio::test]
+async fn trusted_connections_are_never_evicted() {
     let server = start(
         api(),
         ServeConfig {
@@ -433,22 +494,131 @@ async fn connections_over_the_cap_are_closed_at_once() {
         },
     )
     .await;
+    let mut trusted = Vec::new();
+    for _ in 0..2 {
+        let mut io = connect(&server).await.unwrap();
+        send(&mut io, "/v1/sync/state", Some(TOKEN)).await;
+        assert_eq!(read_response(&mut io).await.unwrap(), "HTTP/1.1 200 OK");
+        trusted.push(io);
+    }
 
-    // Two peers hold both slots by never finishing their handshakes.
-    let first = TcpStream::connect(server.addr).await.unwrap();
-    let _second = TcpStream::connect(server.addr).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(100)).await;
-
-    let mut third = TcpStream::connect(server.addr).await.unwrap();
-    let waited = time_until_closed(&mut third, Duration::from_secs(2)).await;
+    // Every slot is trusted, so a newcomer is closed at once.
+    let mut newcomer = TcpStream::connect(server.addr).await.unwrap();
+    let waited = time_until_closed(&mut newcomer, Duration::from_secs(2)).await;
     assert!(waited < Duration::from_secs(1), "{waited:?}");
-    assert!(connect(&server).await.is_err());
+    for io in &mut trusted {
+        send(io, "/v1/sync/state", Some(TOKEN)).await;
+        assert_eq!(read_response(io).await.unwrap(), "HTTP/1.1 200 OK");
+    }
 
-    // A slot frees as soon as its connection ends.
-    drop(first);
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    let response = request(connect(&server).await.unwrap(), "/v1/sync/state", None).await;
-    assert_eq!(status_line(&response), "HTTP/1.1 401 Unauthorized");
+    server.stop.send(()).unwrap();
+    server.task.await.unwrap();
+}
+
+#[tokio::test]
+async fn an_untrusted_connection_is_closed_but_a_trusted_one_stays() {
+    let untrusted_timeout = Duration::from_millis(300);
+    let server = start(
+        api(),
+        ServeConfig {
+            untrusted_timeout,
+            ..ServeConfig::default()
+        },
+    )
+    .await;
+
+    let mut untrusted = connect(&server).await.unwrap();
+    let mut trusted = connect(&server).await.unwrap();
+    let started = Instant::now();
+    send(&mut untrusted, "/v1/sync/state", None).await;
+    assert_eq!(
+        read_response(&mut untrusted).await.unwrap(),
+        "HTTP/1.1 401 Unauthorized"
+    );
+    send(&mut trusted, "/v1/sync/state", Some(TOKEN)).await;
+    assert_eq!(
+        read_response(&mut trusted).await.unwrap(),
+        "HTTP/1.1 200 OK"
+    );
+
+    time_until_closed(&mut untrusted, Duration::from_secs(2)).await;
+    assert!(started.elapsed() >= untrusted_timeout / 2);
+    tokio::time::sleep(untrusted_timeout).await;
+    send(&mut trusted, "/v1/sync/state", Some(TOKEN)).await;
+    assert_eq!(
+        read_response(&mut trusted).await.unwrap(),
+        "HTTP/1.1 200 OK"
+    );
+
+    server.stop.send(()).unwrap();
+    server.task.await.unwrap();
+}
+
+/// A route that checks a credential of its own (as pairing will) marks its
+/// connection trusted, so a long wait isn't cut off as untrusted.
+#[tokio::test]
+async fn a_route_can_mark_its_connection_trusted() {
+    let untrusted_timeout = Duration::from_millis(300);
+    let wait = move || tokio::time::sleep(untrusted_timeout * 2);
+    let app = Router::new()
+        .route(
+            "/pair",
+            get(
+                move |axum::Extension(trust): axum::Extension<ConnectionTrust>| async move {
+                    trust.mark_trusted();
+                    wait().await;
+                    "paired"
+                },
+            ),
+        )
+        .route(
+            "/wait",
+            get(move || async move {
+                wait().await;
+                "waited"
+            }),
+        );
+    let server = start(
+        app,
+        ServeConfig {
+            untrusted_timeout,
+            ..ServeConfig::default()
+        },
+    )
+    .await;
+
+    let response = request(connect(&server).await.unwrap(), "/pair", None).await;
+    assert!(response.ends_with("paired"), "{response}");
+    let response = request(connect(&server).await.unwrap(), "/wait", None).await;
+    assert_eq!(response, "", "an untrusted connection is closed mid-wait");
+
+    server.stop.send(()).unwrap();
+    server.task.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_busy_http1_connection_is_not_closed_as_idle() {
+    let idle_timeout = Duration::from_millis(300);
+    let server = start(
+        api(),
+        ServeConfig {
+            idle_timeout,
+            ..ServeConfig::default()
+        },
+    )
+    .await;
+    let mut io = connect(&server).await.unwrap();
+    let started = Instant::now();
+    while started.elapsed() < idle_timeout * 4 {
+        send(&mut io, "/v1/sync/state", Some(TOKEN)).await;
+        assert_eq!(
+            read_response(&mut io).await.as_deref(),
+            Some("HTTP/1.1 200 OK"),
+            "closed after {:?}",
+            started.elapsed()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 
     server.stop.send(()).unwrap();
     server.task.await.unwrap();
@@ -681,53 +851,240 @@ fn dial(
     client
 }
 
-#[tokio::test]
-async fn one_peer_cannot_take_every_slot() {
+struct ScriptedServer {
+    incoming: mpsc::UnboundedSender<(tokio::io::DuplexStream, SocketAddr)>,
+    pin: [u8; 32],
+    stop: oneshot::Sender<()>,
+    task: JoinHandle<()>,
+}
+
+fn start_scripted(config: ServeConfig) -> ScriptedServer {
     let identity_dir = tempfile::tempdir().unwrap();
     let identity = HostIdentity::load_or_create(identity_dir.path()).unwrap();
-    let pin = identity.spki_sha256();
     let (incoming, accepted) = mpsc::unbounded_channel();
     let (stop, stopped) = oneshot::channel::<()>();
-    let task = tokio::spawn(serve_tls(
-        ScriptedListener { incoming: accepted },
-        identity.server_config().unwrap(),
-        api(),
-        ServeConfig {
-            max_connections: 10,
-            max_connections_per_peer: 2,
-            ..ServeConfig::default()
-        },
-        async {
-            let _ = stopped.await;
-        },
-    ));
-    let tls = |io| async move {
-        connector(pin, &[b"http/1.1"])
+    let tls = identity.server_config().unwrap();
+    let task = tokio::spawn(async move {
+        serve_tls(
+            ScriptedListener { incoming: accepted },
+            tls,
+            api(),
+            config,
+            async {
+                let _ = stopped.await;
+            },
+        )
+        .await
+        .unwrap()
+    });
+    ScriptedServer {
+        incoming,
+        pin: identity.spki_sha256(),
+        stop,
+        task,
+    }
+}
+
+impl ScriptedServer {
+    /// A TLS session over a new stream from `ip`.
+    async fn connect(
+        &self,
+        ip: &str,
+        alpn: &[&[u8]],
+        buffer: usize,
+    ) -> std::io::Result<TlsStream<tokio::io::DuplexStream>> {
+        let io = dial_with_buffer(&self.incoming, ip, buffer);
+        connector(self.pin, alpn)
             .connect(ServerName::try_from("spiral-host").unwrap(), io)
             .await
-    };
+    }
 
-    // One peer stalls two handshakes, then tries a third, as mapped IPv6.
-    let first = dial(&incoming, "192.168.1.20");
-    let _second = dial(&incoming, "192.168.1.20");
-    let mut third = dial(&incoming, "::ffff:192.168.1.20");
-    let waited = time_until_closed(&mut third, Duration::from_secs(2)).await;
+    async fn stop(self) {
+        self.stop.send(()).unwrap();
+        self.task.await.unwrap();
+    }
+}
+
+fn dial_with_buffer(
+    incoming: &mpsc::UnboundedSender<(tokio::io::DuplexStream, SocketAddr)>,
+    ip: &str,
+    buffer: usize,
+) -> tokio::io::DuplexStream {
+    let (client, host) = tokio::io::duplex(buffer);
+    let ip: IpAddr = ip.parse().unwrap();
+    incoming.send((host, SocketAddr::new(ip, 50000))).unwrap();
+    client
+}
+
+/// Whether `io` stays open for `within`, with nothing sent.
+async fn stays_open(io: &mut (impl AsyncRead + Unpin), within: Duration) -> bool {
+    let mut buf = [0u8; 16];
+    tokio::time::timeout(within, io.read(&mut buf))
+        .await
+        .is_err()
+}
+
+#[tokio::test]
+async fn a_peer_over_its_limit_loses_only_its_own_oldest_connection() {
+    let server = start_scripted(ServeConfig {
+        max_untrusted_per_peer: 2,
+        ..ServeConfig::default()
+    });
+
+    // All stall their handshakes.
+    let mut other = dial(&server.incoming, "192.168.1.21");
+    let mut first = dial(&server.incoming, "192.168.1.20");
+    let mut second = dial(&server.incoming, "192.168.1.20");
+    // Same peer, as an IPv4-mapped IPv6 address.
+    let mut third = dial(&server.incoming, "::ffff:192.168.1.20");
+    let waited = time_until_closed(&mut first, Duration::from_secs(2)).await;
     assert!(waited < Duration::from_secs(1), "{waited:?}");
+    assert!(stays_open(&mut second, Duration::from_millis(200)).await);
+    assert!(stays_open(&mut third, Duration::from_millis(10)).await);
+    assert!(stays_open(&mut other, Duration::from_millis(10)).await);
 
-    // Another peer is unaffected.
-    let mut other = tls(dial(&incoming, "192.168.1.21")).await.unwrap();
-    other
-        .write_all(b"GET /v1/sync/state HTTP/1.1\r\nHost: spiral\r\nConnection: close\r\n\r\n")
+    server.stop().await;
+}
+
+/// The reviewer's lockout: many token-less HTTP/2 connections that never
+/// let a response out, from several IPv4 addresses and from rotating
+/// addresses in one IPv6 /64. A paired client still gets in.
+#[tokio::test]
+async fn tokenless_peers_cannot_lock_out_a_paired_client() {
+    // Default limits; a short drain so stopping doesn't wait on the stalls.
+    let config = ServeConfig {
+        drain_timeout: Duration::from_millis(200),
+        ..ServeConfig::default()
+    };
+    let server = start_scripted(config.clone());
+    let mut held = Vec::new();
+    let mut v6_drivers = Vec::new();
+    let peers = (0..6)
+        .flat_map(|peer| std::iter::repeat_n(format!("192.168.1.{}", 100 + peer), 8))
+        .chain((0..16).map(|n| format!("fd00::{:x}", 0x100 + n)));
+    for ip in peers {
+        let tls = server.connect(&ip, &[b"h2"], 64 * 1024).await.unwrap();
+        let (mut client, connection) = h2::client::Builder::new()
+            .initial_window_size(0)
+            .handshake::<_, Bytes>(tls)
+            .await
+            .unwrap();
+        let driver = tokio::spawn(connection);
+        let request = axum::http::Request::get("https://spiral-host/v1/sync/state")
+            .body(())
+            .unwrap();
+        let (response, _) = client.send_request(request, true).unwrap();
+        let response = response.await.unwrap();
+        assert_eq!(response.status(), 401);
+        if ip.starts_with("fd00") {
+            v6_drivers.push(driver);
+            held.push((client, response.into_body(), None));
+        } else {
+            held.push((client, response.into_body(), Some(driver)));
+        }
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let alive = held
+        .iter()
+        .filter_map(|(_, _, driver)| driver.as_ref())
+        .chain(&v6_drivers)
+        .filter(|driver| !driver.is_finished())
+        .count();
+    assert!(alive <= config.max_untrusted_connections, "{alive} alive");
+    let v6_alive = v6_drivers.iter().filter(|d| !d.is_finished()).count();
+    assert!(
+        v6_alive <= config.max_untrusted_per_peer,
+        "{v6_alive} in one /64"
+    );
+
+    let mut paired = server
+        .connect("192.168.1.50", &[b"http/1.1"], 64 * 1024)
         .await
         .unwrap();
-    let response = String::from_utf8(read_until_closed(&mut other).await).unwrap();
-    assert_eq!(status_line(&response), "HTTP/1.1 401 Unauthorized");
+    send(&mut paired, "/v1/sync/state", Some(TOKEN)).await;
+    assert_eq!(read_response(&mut paired).await.unwrap(), "HTTP/1.1 200 OK");
 
-    // The first peer gets its slot back when one of its connections ends.
-    drop(first);
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    tls(dial(&incoming, "192.168.1.20")).await.unwrap();
+    server.stop().await;
+}
 
-    stop.send(()).unwrap();
-    task.await.unwrap();
+/// HTTP/2 peers that open a zero window and so never let a response out are
+/// dropped once writes stall, with a token or without.
+#[tokio::test]
+async fn a_zero_window_http2_stream_is_dropped_when_writes_stall() {
+    let write_stall_timeout = Duration::from_millis(300);
+    let server = start(
+        api(),
+        ServeConfig {
+            write_stall_timeout,
+            ..ServeConfig::default()
+        },
+    )
+    .await;
+    for (token, status) in [(Some(TOKEN), 200), (None, 401)] {
+        let tls = connect_with(server.addr, server.pin, &[b"h2"])
+            .await
+            .unwrap();
+        let (mut client, connection) = h2::client::Builder::new()
+            .initial_window_size(0)
+            .handshake::<_, Bytes>(tls)
+            .await
+            .unwrap();
+        let driver = tokio::spawn(connection);
+        let mut request = axum::http::Request::get("https://spiral-host/v1/sync/state");
+        if let Some(token) = token {
+            request = request.header("authorization", format!("Bearer {token}"));
+        }
+        let (response, _) = client
+            .send_request(request.body(()).unwrap(), true)
+            .unwrap();
+        let response = response.await.unwrap();
+        assert_eq!(response.status(), status);
+        let _unread = response.into_body();
+
+        let started = Instant::now();
+        tokio::time::timeout(Duration::from_secs(3), driver)
+            .await
+            .expect("the host should drop a connection whose writes stall")
+            .unwrap()
+            .ok();
+        assert!(started.elapsed() >= write_stall_timeout / 2, "{token:?}");
+    }
+
+    server.stop.send(()).unwrap();
+    server.task.await.unwrap();
+}
+
+/// A trusted HTTP/1 peer that pipelines requests and never reads is
+/// dropped once the host's writes stall, which frees its slot.
+#[tokio::test]
+async fn unread_pipelined_http1_responses_free_their_slot() {
+    let server = start_scripted(ServeConfig {
+        max_connections: 1,
+        max_untrusted_connections: 1,
+        write_stall_timeout: Duration::from_millis(300),
+        ..ServeConfig::default()
+    });
+    let tls = server
+        .connect("192.168.1.60", &[b"http/1.1"], 8 * 1024)
+        .await
+        .unwrap();
+    let (_unread, mut writer) = tokio::io::split(tls);
+    let request =
+        format!("GET /v1/sync/state HTTP/1.1\r\nHost: h\r\nAuthorization: Bearer {TOKEN}\r\n\r\n")
+            .repeat(64);
+    let flood =
+        tokio::spawn(async move { while writer.write_all(request.as_bytes()).await.is_ok() {} });
+
+    tokio::time::timeout(Duration::from_secs(3), flood)
+        .await
+        .expect("the host should drop the connection")
+        .unwrap();
+    let mut next = server
+        .connect("192.168.1.61", &[b"http/1.1"], 64 * 1024)
+        .await
+        .unwrap();
+    send(&mut next, "/v1/sync/state", Some(TOKEN)).await;
+    assert_eq!(read_response(&mut next).await.unwrap(), "HTTP/1.1 200 OK");
+
+    server.stop().await;
 }

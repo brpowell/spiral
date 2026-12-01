@@ -6,12 +6,13 @@
 //! ```
 //!
 //! The token comes from `--token-file` or else `SPIRAL_DEV_TOKEN`, never from
-//! the command line, where other processes could read it; there is no
-//! default. The TLS key lives in `--identity-dir`, by default
-//! `spiral-dev-host-identity` in the OS temp dir, and resized artwork goes to
-//! `--cache-dir`, by default `spiral-dev-host-cache` there too. Both are
-//! refused inside the Spiral folder. On start it prints the key's pin for
-//! `curl --pinnedpubkey`.
+//! the command line, where other processes could read it. There is no
+//! default, and it must be at least 22 characters (128 bits as base64).
+//! The TLS key lives in `--identity-dir` and resized artwork goes to
+//! `--cache-dir`, by default `identity` and `cache` in a per-user
+//! `spiral-dev-host` data folder (never the shared temp folder, where
+//! another user could plant a key). Both are refused inside the Spiral
+//! folder. On start it prints the key's pin for `curl --pinnedpubkey`.
 
 use spiral_host_api::{
     router, serve_tls, DevTokenAuth, HostApi, HostIdentity, ServeConfig, SqliteHostLibrary,
@@ -28,6 +29,9 @@ const USAGE: &str = "usage: dev-host --db <Library.db> [--spiral-folder <dir>] \
 
 const TOKEN_ENV: &str = "SPIRAL_DEV_TOKEN";
 
+/// 22 base64 characters carry 128 bits.
+const MIN_TOKEN_LEN: usize = 22;
+
 #[derive(Debug, PartialEq, Eq)]
 struct Args {
     db: PathBuf,
@@ -38,9 +42,13 @@ struct Args {
     token_file: Option<PathBuf>,
 }
 
-/// Parses the arguments after the program name. `temp_dir` is where the
-/// default cache and identity folders go.
-fn parse_args(args: impl IntoIterator<Item = OsString>, temp_dir: &Path) -> Result<Args, String> {
+/// Parses the arguments after the program name. `state_dir` is where the
+/// default cache and identity folders go: a per-user folder, if the OS has
+/// one.
+fn parse_args(
+    args: impl IntoIterator<Item = OsString>,
+    state_dir: Option<&Path>,
+) -> Result<Args, String> {
     let mut db = None;
     let mut spiral_folder = None;
     let mut cache_dir = None;
@@ -85,16 +93,48 @@ fn parse_args(args: impl IntoIterator<Item = OsString>, temp_dir: &Path) -> Resu
     Ok(Args {
         db,
         spiral_folder,
-        cache_dir: cache_dir.unwrap_or_else(|| temp_dir.join("spiral-dev-host-cache")),
-        identity_dir: identity_dir.unwrap_or_else(|| temp_dir.join("spiral-dev-host-identity")),
+        cache_dir: default_in(cache_dir, state_dir, "cache", "--cache-dir")?,
+        identity_dir: default_in(identity_dir, state_dir, "identity", "--identity-dir")?,
         addr,
         token_file,
     })
 }
 
+/// `given`, or `name` in `state_dir`.
+fn default_in(
+    given: Option<PathBuf>,
+    state_dir: Option<&Path>,
+    name: &str,
+    flag: &str,
+) -> Result<PathBuf, String> {
+    match (given, state_dir) {
+        (Some(dir), _) => Ok(dir),
+        (None, Some(state)) => Ok(state.join(name)),
+        (None, None) => Err(format!("no per-user data folder found; pass {flag}")),
+    }
+}
+
+/// The per-user folder for dev-host's state: `spiral-dev-host` in the OS's
+/// app data folder for the current user.
+fn default_state_dir() -> Option<PathBuf> {
+    let env = |name| {
+        std::env::var_os(name)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
+    let base = if cfg!(windows) {
+        env("LOCALAPPDATA")
+    } else if cfg!(target_os = "macos") {
+        env("HOME").map(|home| home.join("Library/Application Support"))
+    } else {
+        env("XDG_DATA_HOME").or_else(|| env("HOME").map(|home| home.join(".local/share")))
+    };
+    base.map(|base| base.join("spiral-dev-host"))
+}
+
 /// The token: the first line of `token_file` when one is given, else the
-/// value of `SPIRAL_DEV_TOKEN` (`env`). Surrounding whitespace is dropped
-/// and an empty token is refused.
+/// value of `SPIRAL_DEV_TOKEN` (`env`). Surrounding whitespace is dropped,
+/// and a token shorter than [`MIN_TOKEN_LEN`] is refused.
 fn load_token(token_file: Option<&Path>, env: Option<OsString>) -> Result<String, String> {
     let token = match token_file {
         Some(path) => std::fs::read_to_string(path)
@@ -114,7 +154,14 @@ fn load_token(token_file: Option<&Path>, env: Option<OsString>) -> Result<String
     let token = token.trim();
     if token.is_empty() {
         return Err(format!(
-            "refusing to start without a token: set {TOKEN_ENV} or pass --token-file"
+            "refusing to start without a token: set {TOKEN_ENV} or pass --token-file. \
+             Make one with `openssl rand -base64 32`."
+        ));
+    }
+    if token.chars().count() < MIN_TOKEN_LEN {
+        return Err(format!(
+            "the token is too short to resist guessing: use at least {MIN_TOKEN_LEN} \
+             characters, such as `openssl rand -base64 32`"
         ));
     }
     Ok(token.to_string())
@@ -176,7 +223,8 @@ async fn main() -> ExitCode {
         )
         .init();
 
-    let args = match parse_args(std::env::args_os().skip(1), &std::env::temp_dir()) {
+    let state_dir = default_state_dir();
+    let args = match parse_args(std::env::args_os().skip(1), state_dir.as_deref()) {
         Ok(args) => args,
         Err(message) => {
             eprintln!("{message}");
@@ -235,8 +283,13 @@ async fn main() -> ExitCode {
         let _ = tokio::signal::ctrl_c().await;
         tracing::info!("shutting down");
     };
-    serve_tls(listener, tls, app, ServeConfig::default(), shutdown).await;
-    ExitCode::SUCCESS
+    match serve_tls(listener, tls, app, ServeConfig::default(), shutdown).await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 #[cfg(test)]
@@ -244,19 +297,19 @@ mod tests {
     use super::*;
 
     fn parse(args: &[&str]) -> Result<Args, String> {
-        parse_args(args.iter().map(OsString::from), Path::new("/tmp-dir"))
+        parse_args(args.iter().map(OsString::from), Some(Path::new("/state")))
     }
 
     #[test]
-    fn defaults_come_from_the_database_and_the_temp_dir() {
+    fn defaults_come_from_the_database_and_the_state_folder() {
         let args = parse(&["--db", "/lib/Library.db"]).unwrap();
         assert_eq!(
             args,
             Args {
                 db: "/lib/Library.db".into(),
                 spiral_folder: "/lib".into(),
-                cache_dir: "/tmp-dir/spiral-dev-host-cache".into(),
-                identity_dir: "/tmp-dir/spiral-dev-host-identity".into(),
+                cache_dir: "/state/cache".into(),
+                identity_dir: "/state/identity".into(),
                 addr: "127.0.0.1:7878".parse().unwrap(),
                 token_file: None,
             }
@@ -317,16 +370,18 @@ mod tests {
 
     #[test]
     fn the_token_comes_from_the_file_first_then_the_environment() {
+        const FILE_TOKEN: &str = "file-0123456789abcdefghij";
+        const ENV_TOKEN: &str = "env-0123456789abcdefghijk";
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("token");
-        std::fs::write(&file, "from-file\n").unwrap();
+        std::fs::write(&file, format!("{FILE_TOKEN}\n")).unwrap();
         assert_eq!(
-            load_token(Some(&file), Some("from-env".into())).unwrap(),
-            "from-file"
+            load_token(Some(&file), Some(ENV_TOKEN.into())).unwrap(),
+            FILE_TOKEN
         );
         assert_eq!(
-            load_token(None, Some(" from-env ".into())).unwrap(),
-            "from-env"
+            load_token(None, Some(format!(" {ENV_TOKEN} ").into())).unwrap(),
+            ENV_TOKEN
         );
 
         std::fs::write(&file, "\n").unwrap();
@@ -334,11 +389,30 @@ mod tests {
         for (file, env) in [
             (None, None),
             (None, Some(OsString::from(""))),
-            (Some(file.as_path()), Some("ignored".into())),
+            (Some(file.as_path()), Some(ENV_TOKEN.into())),
             (Some(missing.as_path()), None),
         ] {
             assert!(load_token(file, env).is_err());
         }
+    }
+
+    #[test]
+    fn a_short_token_is_refused() {
+        let err = load_token(None, Some("dev-secret".into())).unwrap_err();
+        assert!(err.contains("openssl rand -base64 32"), "{err}");
+        // 21 characters is one short; 22 is enough.
+        assert!(load_token(None, Some("a".repeat(21).into())).is_err());
+        load_token(None, Some("a".repeat(22).into())).unwrap();
+    }
+
+    #[test]
+    fn without_a_per_user_folder_the_folders_must_be_given() {
+        let parse = |args: &[&str]| parse_args(args.iter().map(OsString::from), None);
+        let err = parse(&["--db", "a.db"]).unwrap_err();
+        assert!(err.contains("--cache-dir"), "{err}");
+        let err = parse(&["--db", "a.db", "--cache-dir", "/c"]).unwrap_err();
+        assert!(err.contains("--identity-dir"), "{err}");
+        parse(&["--db", "a.db", "--cache-dir", "/c", "--identity-dir", "/i"]).unwrap();
     }
 
     #[test]

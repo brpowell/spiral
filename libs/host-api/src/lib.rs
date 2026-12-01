@@ -25,6 +25,7 @@
 //! [`HostLimits`] bounds how long a request may take to answer, how many run
 //! at once and how large a request body may be.
 
+mod admission;
 mod artwork;
 mod auth;
 mod identity;
@@ -34,10 +35,11 @@ mod routes;
 mod serve;
 mod sqlite;
 
+pub use admission::ConnectionTrust;
 pub use auth::{AuthFuture, AuthedDevice, Authenticator, DevTokenAuth};
 pub use identity::{HostIdentity, IdentityError, IDENTITY_FILE};
 pub use library::{is_artwork_hash, ArtworkOriginal, HostFuture, HostLibrary, HostLibraryError};
 pub use limits::HostLimits;
 pub use routes::{router, HostApi};
-pub use serve::{serve_connection, serve_tls, PeerIp, ServeConfig};
+pub use serve::{serve_connection, serve_tls, InvalidServeConfig, PeerIp, ServeConfig};
 pub use sqlite::SqliteHostLibrary;
