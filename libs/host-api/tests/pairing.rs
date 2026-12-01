@@ -7,8 +7,8 @@ use axum::Router;
 use rustls::pki_types::ServerName;
 use serde_json::{json, Value};
 use spiral_host_api::{
-    router, serve_tls, ApproveEveryDevice, ConfirmFuture, DeviceAuth, DeviceStore, HostApi,
-    HostFuture, HostIdentity, HostLibrary, HostLibraryError, Pairing, PairingConfig,
+    router, serve_tls, ApproveEveryDevice, CloseReason, ConfirmFuture, DeviceAuth, DeviceStore,
+    HostApi, HostFuture, HostIdentity, HostLibrary, HostLibraryError, Pairing, PairingConfig,
     PairingConfirm, PairingWindow, ServeConfig, WindowStatus, DEVICES_FILE,
 };
 use spiral_sync::{
@@ -480,6 +480,11 @@ async fn the_right_secret_pairs_and_the_token_works() {
     assert_eq!(devices[0].id, paired.device_id);
     assert_eq!(devices[0].name, "Bryan's iPhone");
     assert_eq!(host.window.status(), WindowStatus::Closed);
+    assert_eq!(close_reason(&host), Some(CloseReason::Paired));
+}
+
+fn close_reason(host: &Host) -> Option<CloseReason> {
+    host.window.subscribe().borrow().close_reason
 }
 
 #[tokio::test]
@@ -506,6 +511,7 @@ async fn an_expired_window_answers_401() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(pair(&host, &invite.secret, "Phone").await.status, 401);
     assert!(host.devices.list().unwrap().is_empty());
+    assert_eq!(close_reason(&host), Some(CloseReason::Expired));
 }
 
 #[tokio::test]
@@ -518,6 +524,7 @@ async fn too_many_wrong_secrets_close_the_window() {
         assert_eq!(reply.status, 401, "attempt {attempt}: {}", reply.body);
     }
     assert_eq!(host.window.status(), WindowStatus::Closed);
+    assert_eq!(close_reason(&host), Some(CloseReason::TooManyWrongSecrets));
     assert_eq!(pair(&host, &invite.secret, "Phone").await.status, 401);
 
     // Opening the window again replaces the secret and resets the count.
@@ -567,6 +574,7 @@ async fn a_decline_is_403_and_closes_the_window() {
     assert_eq!(reply.status, 403, "{}", reply.body);
 
     assert_eq!(host.window.status(), WindowStatus::Closed);
+    assert_eq!(close_reason(&host), Some(CloseReason::Declined));
     assert_eq!(pair(&host, &invite.secret, "Phone").await.status, 401);
     assert!(host.devices.list().unwrap().is_empty());
 }
@@ -590,6 +598,7 @@ async fn no_answer_in_time_is_a_decline() {
     let _unanswered = host.next_ask().await;
     assert_eq!(pairing.await.unwrap().status, 403);
     assert_eq!(host.window.status(), WindowStatus::Closed);
+    assert_eq!(close_reason(&host), Some(CloseReason::NotConfirmed));
 }
 
 #[tokio::test]

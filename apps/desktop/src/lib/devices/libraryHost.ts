@@ -1,12 +1,14 @@
 import { t } from "@/lib/i18n/i18n";
 import { getIntlLocale } from "@/lib/i18n/appLocale";
-import type { LibraryHostError } from "@/types/libraryHost";
+import type { LibraryHostError, PairingCloseReason } from "@/types/libraryHost";
 
 const HOST_ERROR_KINDS = new Set<LibraryHostError["kind"]>([
   "insecureFolder",
   "devicesInUse",
   "portInUse",
   "libraryMissing",
+  "notRunning",
+  "noAddresses",
   "other",
 ]);
 
@@ -34,6 +36,10 @@ export function describeLibraryHostError(error: LibraryHostError): string {
       return t("preferences:devices.errors.libraryMissing", {
         path: error.path,
       });
+    case "notRunning":
+      return t("preferences:devices.errors.notRunning");
+    case "noAddresses":
+      return t("preferences:devices.errors.noAddresses");
     case "other":
       return t("preferences:devices.errors.other", { message: error.message });
   }
@@ -57,4 +63,46 @@ export function formatDeviceTime(
     dateStyle: "medium",
     timeStyle: "short",
   });
+}
+
+/**
+ * Why the pairing window closed, in plain words. `closed` means the host
+ * closed it while the dialog was still open: the host stopped.
+ */
+export function describePairingCloseReason(
+  reason: Exclude<PairingCloseReason, "paired">,
+): string {
+  switch (reason) {
+    case "expired":
+      return t("preferences:devices.add.closed.expired");
+    case "tooManyWrongCodes":
+      return t("preferences:devices.add.closed.tooManyWrongCodes");
+    case "declined":
+      return t("preferences:devices.add.closed.declined");
+    case "notConfirmed":
+      return t("preferences:devices.add.closed.notConfirmed");
+    case "deviceLeft":
+      return t("preferences:devices.add.closed.deviceLeft");
+    case "failed":
+      return t("preferences:devices.add.closed.failed");
+    case "closed":
+      return t("preferences:devices.add.closed.hostStopped");
+  }
+}
+
+/**
+ * Whether two device names would look the same in the list: equal after
+ * Unicode compatibility folding, ignoring case and surrounding space.
+ */
+export function sameDeviceName(a: string, b: string): boolean {
+  const fold = (name: string) => name.normalize("NFKC").trim().toLowerCase();
+  return fold(a) === fold(b);
+}
+
+/** Time left as m:ss, never below 0:00. */
+export function formatCountdown(ms: number): string {
+  const total = Math.max(0, Math.ceil(ms / 1000));
+  const minutes = Math.floor(total / 60);
+  const seconds = total % 60;
+  return `${minutes}:${String(seconds).padStart(2, "0")}`;
 }

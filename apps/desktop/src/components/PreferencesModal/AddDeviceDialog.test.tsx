@@ -1,0 +1,319 @@
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type {
+  PairedDevice,
+  PairingCloseReason,
+  PairingInvite,
+  PairingRequestEvent,
+  PairingWindowEvent,
+} from "@/types/libraryHost";
+import { AddDeviceDialog } from "./AddDeviceDialog";
+
+const tauri = vi.hoisted(() => ({
+  openPairingWindow: vi.fn(),
+  closePairingWindow: vi.fn(),
+  answerPairingRequest: vi.fn(),
+  listPairedDevices: vi.fn(),
+  PAIRING_WINDOW_EVENT: "library-host://pairing",
+  PAIRING_REQUEST_EVENT: "library-host://pairing-request",
+}));
+
+const events = vi.hoisted(() => ({
+  handlers: new Map<string, (event: { payload: unknown }) => void>(),
+}));
+
+vi.mock("@/lib/tauri", () => tauri);
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(
+    (name: string, handler: (event: { payload: unknown }) => void) => {
+      events.handlers.set(name, handler);
+      return Promise.resolve(() => events.handlers.delete(name));
+    },
+  ),
+}));
+
+const SECRET = "c2VjcmV0LXNlY3JldC1zZWNyZXQtc2VjcmV0LXNlY3I";
+
+function invite(generation = 3): PairingInvite {
+  return {
+    generation,
+    uri: `spiral://pair?v=1&host=192.168.1.20&port=47474&pin=cGlu&secret=${SECRET}`,
+    // A 21-module code with only the corners dark, enough to draw.
+    qr: {
+      size: 21,
+      modules: Array.from({ length: 21 * 21 }, (_, i) => i === 0 || i === 440),
+    },
+    expiresInMs: 120_000,
+  };
+}
+
+function emitWindow(event: PairingWindowEvent) {
+  const handler = events.handlers.get("library-host://pairing");
+  if (!handler) throw new Error("not listening for the window");
+  act(() => handler({ payload: event }));
+}
+
+function closeWindow(reason: PairingCloseReason, generation = 3) {
+  emitWindow({ generation, state: "closed", reason });
+}
+
+function emitRequest(event: PairingRequestEvent) {
+  const handler = events.handlers.get("library-host://pairing-request");
+  if (!handler) throw new Error("not listening for requests");
+  act(() => handler({ payload: event }));
+}
+
+const phone: PairedDevice = {
+  id: "dev-1",
+  name: "Bryan's iPhone",
+  pairedAtMs: 0,
+  lastSeenAtMs: null,
+};
+
+async function renderDialog() {
+  const onClose = vi.fn();
+  const onDevicesChanged = vi.fn();
+  const view = render(
+    <AddDeviceDialog
+      open
+      onClose={onClose}
+      onDevicesChanged={onDevicesChanged}
+    />,
+  );
+  await screen.findByRole("img", { name: "Pairing code" });
+  await waitFor(() => expect(events.handlers.size).toBe(2));
+  return { ...view, onClose, onDevicesChanged };
+}
+
+describe("AddDeviceDialog", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    events.handlers.clear();
+    tauri.openPairingWindow.mockResolvedValue(invite());
+    tauri.closePairingWindow.mockResolvedValue(true);
+    tauri.answerPairingRequest.mockResolvedValue(true);
+    tauri.listPairedDevices.mockResolvedValue([phone]);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("opens the window and shows its QR code", async () => {
+    await renderDialog();
+    expect(tauri.openPairingWindow).toHaveBeenCalledTimes(1);
+    const qr = screen.getByRole("img", { name: "Pairing code" });
+    // Quiet zone of 4 on each side.
+    expect(qr.getAttribute("viewBox")).toBe("0 0 29 29");
+    expect(qr.querySelector("path")?.getAttribute("d")).toBe(
+      "M4 4h1v1h-1zM24 24h1v1h-1z",
+    );
+    expect(screen.getByText("Code expires in 2:00")).toBeInTheDocument();
+  });
+
+  it("counts down to expiry", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await renderDialog();
+    act(() => {
+      vi.advanceTimersByTime(65_000);
+    });
+    expect(screen.getByText("Code expires in 0:55")).toBeInTheDocument();
+  });
+
+  it("closes its window when the dialog closes", async () => {
+    const { onClose, rerender, onDevicesChanged } = await renderDialog();
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(onClose).toHaveBeenCalled();
+    expect(tauri.closePairingWindow).toHaveBeenCalledWith(3);
+
+    rerender(
+      <AddDeviceDialog
+        open={false}
+        onClose={onClose}
+        onDevicesChanged={onDevicesChanged}
+      />,
+    );
+    // Closed once: the unmount finds nothing left to close.
+    expect(tauri.closePairingWindow).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes its window when it goes away without the button", async () => {
+    const { unmount } = await renderDialog();
+    unmount();
+    expect(tauri.closePairingWindow).toHaveBeenCalledWith(3);
+  });
+
+  it("closes a window that opens after the dialog closed", async () => {
+    let resolve: (value: PairingInvite) => void = () => {};
+    tauri.openPairingWindow.mockReturnValue(
+      new Promise<PairingInvite>((r) => (resolve = r)),
+    );
+    const { unmount } = render(
+      <AddDeviceDialog open onClose={vi.fn()} onDevicesChanged={vi.fn()} />,
+    );
+    unmount();
+    await act(async () => resolve(invite(9)));
+    expect(tauri.closePairingWindow).toHaveBeenCalledWith(9);
+  });
+
+  it.each<[Exclude<PairingCloseReason, "paired">, string]>([
+    ["expired", "The code expired before a device used it."],
+    [
+      "tooManyWrongCodes",
+      "The code stopped working because too many wrong codes were tried.",
+    ],
+    ["declined", "You declined the device."],
+    [
+      "notConfirmed",
+      "The device wasn't paired because nobody answered in time.",
+    ],
+    ["deviceLeft", "The device stopped waiting before it was paired."],
+    ["failed", "Spiral couldn't save the device. Try again."],
+    [
+      "closed",
+      "The code stopped working because devices can no longer connect.",
+    ],
+  ])("says why the window closed: %s", async (reason, message) => {
+    const { onDevicesChanged } = await renderDialog();
+    closeWindow(reason);
+    expect(screen.getByRole("status")).toHaveTextContent(message);
+    expect(
+      screen.queryByRole("img", { name: "Pairing code" }),
+    ).not.toBeInTheDocument();
+    expect(onDevicesChanged).toHaveBeenCalled();
+    // A new code is a click away.
+    tauri.openPairingWindow.mockResolvedValue(invite(4));
+    fireEvent.click(screen.getByRole("button", { name: "Show a new code" }));
+    expect(
+      await screen.findByRole("img", { name: "Pairing code" }),
+    ).toBeInTheDocument();
+  });
+
+  it("ignores another generation's events", async () => {
+    await renderDialog();
+    closeWindow("expired", 2);
+    emitWindow({ generation: 3, state: "confirming", reason: null });
+    expect(
+      screen.getByRole("img", { name: "Pairing code" }),
+    ).toBeInTheDocument();
+  });
+
+  it("shows why the window couldn't open", async () => {
+    tauri.openPairingWindow.mockRejectedValue({ kind: "noAddresses" });
+    render(
+      <AddDeviceDialog open onClose={vi.fn()} onDevicesChanged={vi.fn()} />,
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "This computer has no network connection a device could reach.",
+    );
+  });
+
+  describe("the prompt", () => {
+    it("approves, then says the device is paired", async () => {
+      tauri.listPairedDevices.mockResolvedValue([]);
+      const { onDevicesChanged } = await renderDialog();
+      emitRequest({ kind: "ask", id: 11, name: "Kitchen iPad" });
+      expect(screen.getByRole("alert")).toHaveTextContent("Pair Kitchen iPad?");
+      // The countdown and code give way to the question.
+      expect(
+        screen.queryByRole("img", { name: "Pairing code" }),
+      ).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      expect(tauri.answerPairingRequest).toHaveBeenCalledWith(11, true);
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+      closeWindow("paired");
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "Kitchen iPad is paired.",
+      );
+      expect(onDevicesChanged).toHaveBeenCalled();
+    });
+
+    it("declines", async () => {
+      await renderDialog();
+      emitRequest({ kind: "ask", id: 12, name: "Phone" });
+      fireEvent.click(screen.getByRole("button", { name: "Decline" }));
+      expect(tauri.answerPairingRequest).toHaveBeenCalledWith(12, false);
+      closeWindow("declined");
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "You declined the device.",
+      );
+    });
+
+    it("isolates and truncates the name, as plain text", async () => {
+      await renderDialog();
+      const name = "‮enohp <b>x</b>" + "Ｗ".repeat(50);
+      emitRequest({ kind: "ask", id: 13, name });
+      const shown = screen.getByTestId("device-name");
+      expect(shown.tagName).toBe("BDI");
+      expect(shown).toHaveClass("add-device__name");
+      expect(shown.textContent).toBe(name);
+      expect(shown.querySelector("b")).toBeNull();
+      expect(shown).toHaveAttribute("title", name);
+    });
+
+    it("warns when a paired device has the same name", async () => {
+      await renderDialog();
+      emitRequest({ kind: "ask", id: 14, name: "bryan's iphone " });
+      expect(
+        await screen.findByText(/A paired device already has this name/),
+      ).toBeInTheDocument();
+    });
+
+    it("doesn't warn for a new name", async () => {
+      await renderDialog();
+      emitRequest({ kind: "ask", id: 15, name: "Kitchen iPad" });
+      await waitFor(() => expect(tauri.listPairedDevices).toHaveBeenCalled());
+      await act(async () => {});
+      expect(
+        screen.queryByText(/A paired device already has this name/),
+      ).not.toBeInTheDocument();
+    });
+
+    it("is dismissed when the device stops waiting", async () => {
+      await renderDialog();
+      emitRequest({ kind: "ask", id: 16, name: "Phone" });
+      // Another request's dismissal changes nothing.
+      emitRequest({ kind: "dismiss", id: 99 });
+      expect(screen.getByRole("alert")).toHaveTextContent("Pair Phone?");
+      emitRequest({ kind: "dismiss", id: 16 });
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      expect(tauri.answerPairingRequest).not.toHaveBeenCalled();
+      closeWindow("deviceLeft");
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "The device stopped waiting before it was paired.",
+      );
+    });
+
+    it("declines a waiting device when the dialog goes away", async () => {
+      const { unmount } = await renderDialog();
+      emitRequest({ kind: "ask", id: 17, name: "Phone" });
+      unmount();
+      expect(tauri.answerPairingRequest).toHaveBeenCalledWith(17, false);
+      expect(tauri.closePairingWindow).toHaveBeenCalledWith(3);
+    });
+  });
+
+  it("never shows the secret outside the development link", async () => {
+    await renderDialog();
+    const text = document.body.textContent ?? "";
+    if (import.meta.env.DEV) {
+      // Vitest runs as a development build: the link is in a closed
+      // disclosure, and only there.
+      const dev = screen.getByText(/Pairing link/).closest("details");
+      expect(dev).not.toBeNull();
+      expect(dev).not.toHaveAttribute("open");
+      expect(text.split(SECRET)).toHaveLength(2);
+      expect(dev?.textContent).toContain(SECRET);
+    } else {
+      expect(text).not.toContain(SECRET);
+    }
+  });
+});

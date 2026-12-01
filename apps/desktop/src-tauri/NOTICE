@@ -5,7 +5,7 @@ each distinct license text once, with the packages that use it and their
 copyright notices. The same information is shown in the app under
 About Spiral -> Licenses.
 
-Generated: 2026-12-01T19:39:00.609Z
+Generated: 2026-12-01T20:08:54.115Z
 
 Source code
 -----------
@@ -220,7 +220,7 @@ whatwg-url@5.0.0 — MIT
 zustand@5.0.13 — MIT
 zwitch@2.0.4 — MIT
 
-=== Cargo (670) ===
+=== Cargo (671) ===
 
 adler2@2.0.1 — 0BSD OR MIT OR Apache-2.0
 ahash@0.8.12 — MIT OR Apache-2.0
@@ -583,6 +583,7 @@ proc-macro-error@1.0.4 — MIT OR Apache-2.0
 proc-macro-error-attr@1.0.4 — MIT OR Apache-2.0
 proc-macro2@1.0.107 — MIT OR Apache-2.0
 pxfm@0.1.30 — BSD-3-Clause OR Apache-2.0
+qrcode@0.15.0 — MIT OR Apache-2.0
 quick-error@2.0.1 — MIT/Apache-2.0
 quick-xml@0.41.0 — MIT
 quote@1.0.47 — MIT OR Apache-2.0
@@ -897,7 +898,7 @@ License texts
 -------------
 
 ==============================================================================
-MIT License — used by 779 packages
+MIT License — used by 780 packages
 ==============================================================================
 
 adler2@2.0.1 (cargo)
@@ -1567,6 +1568,8 @@ proc-macro-error-attr@1.0.4 (cargo)
     Copyright (c) 2019-2020 CreepySkeleton
 proc-macro2@1.0.107 (cargo)
     Authors (from package metadata): David Tolnay, Alex Crichton
+qrcode@0.15.0 (cargo)
+    Copyright (c) 2016 kennytm
 quick-error@2.0.1 (cargo)
     Copyright (c) 2015 The quick-error Developers
 quick-xml@0.41.0 (cargo)
@@ -2524,7 +2527,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-Apache License 2.0 — used by 397 packages
+Apache License 2.0 — used by 398 packages
 ==============================================================================
 
 adler2@2.0.1 (cargo)
@@ -2948,6 +2951,8 @@ proc-macro2@1.0.107 (cargo)
 pxfm@0.1.30 (cargo)
     (c) You must retain, in the Source form of any Derivative Works
     Copyright 2024 Radzivon Bartoshyk
+qrcode@0.15.0 (cargo)
+    (c) You must retain, in the Source form of any Derivative Works
 quick-error@2.0.1 (cargo)
     (c) You must retain, in the Source form of any Derivative Works
 quote@1.0.47 (cargo)

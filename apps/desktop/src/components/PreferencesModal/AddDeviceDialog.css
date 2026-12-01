@@ -1,0 +1,76 @@
+/* Settings › Devices › Add device: the QR code, the countdown, the prompt. */
+.add-device {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.85rem;
+}
+
+.add-device p {
+  margin: 0;
+}
+
+.add-device__instructions {
+  font-size: 0.85rem;
+}
+
+.add-device__qr {
+  display: block;
+  align-self: center;
+  width: min(15rem, 100%);
+  height: auto;
+  aspect-ratio: 1;
+  border-radius: var(--radius-sm, 4px);
+}
+
+.add-device__countdown {
+  align-self: center;
+  font-size: 0.85rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-secondary);
+}
+
+.add-device__dev {
+  font-size: 0.75rem;
+}
+
+.add-device__dev code {
+  display: block;
+  margin-top: 0.35rem;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.add-device__prompt {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.add-device__question,
+.add-device__result {
+  display: flex;
+  align-items: baseline;
+  min-width: 0;
+  font-size: 0.95rem;
+  white-space: pre;
+}
+
+.add-device__question {
+  font-weight: var(--weight-medium);
+}
+
+/*
+ * A device's name: plain text, isolated from the sentence around it, cut
+ * with an ellipsis because the length check allows 64 very wide characters.
+ */
+.add-device__name {
+  unicode-bidi: isolate;
+  display: inline-block;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
