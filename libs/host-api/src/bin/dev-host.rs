@@ -1,39 +1,63 @@
-//! Serves a `Library.db` over the host API for development.
+//! Serves a `Library.db` over the host API, over TLS, for development.
 //!
 //! ```text
 //! dev-host --db <Library.db> [--spiral-folder <dir>] [--cache-dir <dir>]
-//!          [--addr 127.0.0.1:7878] [--token <t>]
+//!          [--identity-dir <dir>] [--addr 127.0.0.1:7878] [--token-file <file>]
 //! ```
 //!
-//! The token comes from `--token` or `SPIRAL_DEV_TOKEN`; there is no default.
-//! Resized artwork goes to `--cache-dir`, by default `spiral-dev-host-cache`
-//! in the OS temp dir. It is refused inside the Spiral folder.
+//! The token comes from `--token-file` or else `SPIRAL_DEV_TOKEN`, never from
+//! the command line, where other processes could read it. There is no
+//! default, and it must be at least 22 characters (128 bits as base64).
+//! The TLS key lives in `--identity-dir` and resized artwork goes to
+//! `--cache-dir`, by default `identity` and `cache` in a per-user
+//! `spiral-dev-host` data folder (never the shared temp folder, where
+//! another user could plant a key). Both are refused inside the Spiral
+//! folder. On start it prints the key's pin for `curl --pinnedpubkey`.
 
-use spiral_host_api::{router, serve, DevTokenAuth, HostApi, SqliteHostLibrary};
+use spiral_host_api::{
+    router, serve_tls, DevTokenAuth, HostApi, HostIdentity, ServeConfig, SqliteHostLibrary,
+};
+use std::ffi::OsString;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const USAGE: &str = "usage: dev-host --db <Library.db> [--spiral-folder <dir>] \
-                     [--cache-dir <dir>] [--addr <ip:port>] [--token <token>]\n\
-                     The token can also come from SPIRAL_DEV_TOKEN.";
+                     [--cache-dir <dir>] [--identity-dir <dir>] [--addr <ip:port>] \
+                     [--token-file <file>]\n\
+                     The token comes from --token-file or SPIRAL_DEV_TOKEN.";
 
+const TOKEN_ENV: &str = "SPIRAL_DEV_TOKEN";
+
+/// 22 base64 characters carry 128 bits.
+const MIN_TOKEN_LEN: usize = 22;
+
+#[derive(Debug, PartialEq, Eq)]
 struct Args {
     db: PathBuf,
     spiral_folder: PathBuf,
     cache_dir: PathBuf,
+    identity_dir: PathBuf,
     addr: SocketAddr,
-    token: String,
+    token_file: Option<PathBuf>,
 }
 
-fn parse_args() -> Result<Args, String> {
+/// Parses the arguments after the program name. `state_dir` is where the
+/// default cache and identity folders go: a per-user folder, if the OS has
+/// one.
+fn parse_args(
+    args: impl IntoIterator<Item = OsString>,
+    state_dir: Option<&Path>,
+) -> Result<Args, String> {
     let mut db = None;
     let mut spiral_folder = None;
     let mut cache_dir = None;
+    let mut identity_dir = None;
     let mut addr: SocketAddr = "127.0.0.1:7878".parse().unwrap();
-    let mut token = None;
-    let mut args = std::env::args().skip(1);
+    let mut token_file = None;
+    let mut args = args.into_iter();
     while let Some(flag) = args.next() {
+        let flag = flag.to_string_lossy().into_owned();
         if flag == "-h" || flag == "--help" {
             return Err(USAGE.into());
         }
@@ -42,11 +66,19 @@ fn parse_args() -> Result<Args, String> {
             "--db" => db = Some(PathBuf::from(value()?)),
             "--spiral-folder" => spiral_folder = Some(PathBuf::from(value()?)),
             "--cache-dir" => cache_dir = Some(PathBuf::from(value()?)),
+            "--identity-dir" => identity_dir = Some(PathBuf::from(value()?)),
             "--addr" => {
                 let v = value()?;
+                let v = v.to_string_lossy();
                 addr = v.parse().map_err(|e| format!("--addr {v}: {e}"))?;
             }
-            "--token" => token = Some(value()?),
+            "--token-file" => token_file = Some(PathBuf::from(value()?)),
+            "--token" => {
+                return Err(format!(
+                    "--token is gone: a token on the command line shows in `ps`. \
+                     Set {TOKEN_ENV} or pass --token-file."
+                ))
+            }
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
     }
@@ -58,36 +90,96 @@ fn parse_args() -> Result<Args, String> {
             _ => PathBuf::from("."),
         },
     };
-    let token = token
-        .or_else(|| std::env::var("SPIRAL_DEV_TOKEN").ok())
-        .filter(|t| !t.is_empty())
-        .ok_or("refusing to start without a token: pass --token or set SPIRAL_DEV_TOKEN")?;
-    let cache_dir = cache_dir.unwrap_or_else(|| std::env::temp_dir().join("spiral-dev-host-cache"));
     Ok(Args {
         db,
         spiral_folder,
-        cache_dir,
+        cache_dir: default_in(cache_dir, state_dir, "cache", "--cache-dir")?,
+        identity_dir: default_in(identity_dir, state_dir, "identity", "--identity-dir")?,
         addr,
-        token,
+        token_file,
     })
 }
 
-/// Refuses `cache_dir` inside the Spiral folder, whose `Artwork/` the
-/// desktop app owns, then creates it. Checked first, so a refused folder is
-/// never created.
-fn check_cache_dir(cache_dir: &Path, spiral_folder: &Path) -> Result<(), String> {
-    let cache =
-        resolve(cache_dir).map_err(|e| format!("--cache-dir {}: {e}", cache_dir.display()))?;
+/// `given`, or `name` in `state_dir`.
+fn default_in(
+    given: Option<PathBuf>,
+    state_dir: Option<&Path>,
+    name: &str,
+    flag: &str,
+) -> Result<PathBuf, String> {
+    match (given, state_dir) {
+        (Some(dir), _) => Ok(dir),
+        (None, Some(state)) => Ok(state.join(name)),
+        (None, None) => Err(format!("no per-user data folder found; pass {flag}")),
+    }
+}
+
+/// The per-user folder for dev-host's state: `spiral-dev-host` in the OS's
+/// app data folder for the current user.
+fn default_state_dir() -> Option<PathBuf> {
+    let env = |name| {
+        std::env::var_os(name)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
+    let base = if cfg!(windows) {
+        env("LOCALAPPDATA")
+    } else if cfg!(target_os = "macos") {
+        env("HOME").map(|home| home.join("Library/Application Support"))
+    } else {
+        env("XDG_DATA_HOME").or_else(|| env("HOME").map(|home| home.join(".local/share")))
+    };
+    base.map(|base| base.join("spiral-dev-host"))
+}
+
+/// The token: the first line of `token_file` when one is given, else the
+/// value of `SPIRAL_DEV_TOKEN` (`env`). Surrounding whitespace is dropped,
+/// and a token shorter than [`MIN_TOKEN_LEN`] is refused.
+fn load_token(token_file: Option<&Path>, env: Option<OsString>) -> Result<String, String> {
+    let token = match token_file {
+        Some(path) => std::fs::read_to_string(path)
+            .map_err(|e| format!("--token-file {}: {e}", path.display()))?
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .to_string(),
+        None => env
+            .map(|v| {
+                v.into_string()
+                    .map_err(|_| format!("{TOKEN_ENV} is not valid UTF-8"))
+            })
+            .transpose()?
+            .unwrap_or_default(),
+    };
+    let token = token.trim();
+    if token.is_empty() {
+        return Err(format!(
+            "refusing to start without a token: set {TOKEN_ENV} or pass --token-file. \
+             Make one with `openssl rand -base64 32`."
+        ));
+    }
+    if token.chars().count() < MIN_TOKEN_LEN {
+        return Err(format!(
+            "the token is too short to resist guessing: use at least {MIN_TOKEN_LEN} \
+             characters, such as `openssl rand -base64 32`"
+        ));
+    }
+    Ok(token.to_string())
+}
+
+/// Refuses `dir` inside the Spiral folder, which belongs to the library and
+/// is copied with it. Nothing is created here.
+fn check_outside_spiral_folder(flag: &str, dir: &Path, spiral_folder: &Path) -> Result<(), String> {
+    let resolved = resolve(dir).map_err(|e| format!("{flag} {}: {e}", dir.display()))?;
     if let Ok(spiral) = std::fs::canonicalize(spiral_folder) {
-        if cache.starts_with(&spiral) {
+        if resolved.starts_with(&spiral) {
             return Err(format!(
-                "--cache-dir {} is inside the Spiral folder; pick a folder outside it",
-                cache_dir.display()
+                "{flag} {} is inside the Spiral folder; pick a folder outside it",
+                dir.display()
             ));
         }
     }
-    std::fs::create_dir_all(cache_dir)
-        .map_err(|e| format!("can't create --cache-dir {}: {e}", cache_dir.display()))
+    Ok(())
 }
 
 /// `path` with symlinks resolved, though its last parts may not exist yet:
@@ -110,6 +202,19 @@ fn resolve(path: &Path) -> std::io::Result<PathBuf> {
     }
 }
 
+/// Everything that can fail before serving, as the message to print.
+fn prepare(args: &Args) -> Result<(String, HostIdentity), String> {
+    let token = load_token(args.token_file.as_deref(), std::env::var_os(TOKEN_ENV))?;
+    // The cache holds resized artwork; the desktop app owns the Spiral
+    // folder's `Artwork/`. The key must never travel with a copied library.
+    check_outside_spiral_folder("--cache-dir", &args.cache_dir, &args.spiral_folder)?;
+    check_outside_spiral_folder("--identity-dir", &args.identity_dir, &args.spiral_folder)?;
+    std::fs::create_dir_all(&args.cache_dir)
+        .map_err(|e| format!("can't create --cache-dir {}: {e}", args.cache_dir.display()))?;
+    let identity = HostIdentity::load_or_create(&args.identity_dir).map_err(|e| e.to_string())?;
+    Ok((token, identity))
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     tracing_subscriber::fmt()
@@ -118,17 +223,28 @@ async fn main() -> ExitCode {
         )
         .init();
 
-    let args = match parse_args() {
+    let state_dir = default_state_dir();
+    let args = match parse_args(std::env::args_os().skip(1), state_dir.as_deref()) {
         Ok(args) => args,
         Err(message) => {
             eprintln!("{message}");
             return ExitCode::from(2);
         }
     };
-    if let Err(message) = check_cache_dir(&args.cache_dir, &args.spiral_folder) {
-        eprintln!("{message}");
-        return ExitCode::from(2);
-    }
+    let (token, identity) = match prepare(&args) {
+        Ok(ready) => ready,
+        Err(message) => {
+            eprintln!("{message}");
+            return ExitCode::from(2);
+        }
+    };
+    let tls = match identity.server_config() {
+        Ok(tls) => tls,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::FAILURE;
+        }
+    };
     let library = match SqliteHostLibrary::open(&args.db, &args.spiral_folder).await {
         Ok(library) => library,
         Err(e) => {
@@ -144,26 +260,171 @@ async fn main() -> ExitCode {
         }
     };
     tracing::info!(
-        addr = %args.addr,
         db = %args.db.display(),
         spiral_folder = %args.spiral_folder.display(),
         cache_dir = %args.cache_dir.display(),
-        "dev-host listening"
+        identity_dir = %args.identity_dir.display(),
+        "dev-host ready"
+    );
+    let pin = identity.curl_pin();
+    println!("dev-host listening on https://{}", args.addr);
+    println!("pin: {pin}");
+    println!(
+        "try: curl -k --pinnedpubkey '{pin}' -H \"Authorization: Bearer ${TOKEN_ENV}\" \
+         https://{}/v1/sync/state",
+        args.addr
     );
     let app = router(HostApi::new(
         library,
-        DevTokenAuth::new(args.token),
+        DevTokenAuth::new(token),
         args.cache_dir,
     ));
     let shutdown = async {
         let _ = tokio::signal::ctrl_c().await;
         tracing::info!("shutting down");
     };
-    match serve(listener, app, shutdown).await {
+    match serve_tls(listener, tls, app, ServeConfig::default(), shutdown).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("server error: {e}");
+            eprintln!("{e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<Args, String> {
+        parse_args(args.iter().map(OsString::from), Some(Path::new("/state")))
+    }
+
+    #[test]
+    fn defaults_come_from_the_database_and_the_state_folder() {
+        let args = parse(&["--db", "/lib/Library.db"]).unwrap();
+        assert_eq!(
+            args,
+            Args {
+                db: "/lib/Library.db".into(),
+                spiral_folder: "/lib".into(),
+                cache_dir: "/state/cache".into(),
+                identity_dir: "/state/identity".into(),
+                addr: "127.0.0.1:7878".parse().unwrap(),
+                token_file: None,
+            }
+        );
+        // A bare file name lives in the current folder.
+        assert_eq!(
+            parse(&["--db", "Library.db"]).unwrap().spiral_folder,
+            Path::new(".")
+        );
+    }
+
+    #[test]
+    fn every_flag_is_read() {
+        let args = parse(&[
+            "--addr",
+            "0.0.0.0:9000",
+            "--db",
+            "a.db",
+            "--spiral-folder",
+            "/spiral",
+            "--cache-dir",
+            "/cache",
+            "--identity-dir",
+            "/identity",
+            "--token-file",
+            "/secret",
+        ])
+        .unwrap();
+        assert_eq!(args.addr, "0.0.0.0:9000".parse().unwrap());
+        assert_eq!(args.db, Path::new("a.db"));
+        assert_eq!(args.spiral_folder, Path::new("/spiral"));
+        assert_eq!(args.cache_dir, Path::new("/cache"));
+        assert_eq!(args.identity_dir, Path::new("/identity"));
+        assert_eq!(args.token_file.as_deref(), Some(Path::new("/secret")));
+    }
+
+    #[test]
+    fn bad_arguments_are_errors() {
+        for (args, expected) in [
+            (&[][..], "--db is required"),
+            (&["--db"][..], "--db needs a value"),
+            (&["--db", "a.db", "--addr", "nope"][..], "--addr nope"),
+            (
+                &["--db", "a.db", "--port", "1"][..],
+                "unknown argument --port",
+            ),
+            (
+                &["--db", "a.db", "--token", "secret"][..],
+                "--token is gone",
+            ),
+            (&["--help"][..], "usage:"),
+        ] {
+            let err = parse(args).unwrap_err();
+            assert!(err.contains(expected), "{args:?}: {err}");
+            assert!(!err.contains("secret"), "{args:?}: {err}");
+        }
+    }
+
+    #[test]
+    fn the_token_comes_from_the_file_first_then_the_environment() {
+        const FILE_TOKEN: &str = "file-0123456789abcdefghij";
+        const ENV_TOKEN: &str = "env-0123456789abcdefghijk";
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("token");
+        std::fs::write(&file, format!("{FILE_TOKEN}\n")).unwrap();
+        assert_eq!(
+            load_token(Some(&file), Some(ENV_TOKEN.into())).unwrap(),
+            FILE_TOKEN
+        );
+        assert_eq!(
+            load_token(None, Some(format!(" {ENV_TOKEN} ").into())).unwrap(),
+            ENV_TOKEN
+        );
+
+        std::fs::write(&file, "\n").unwrap();
+        let missing = dir.path().join("missing");
+        for (file, env) in [
+            (None, None),
+            (None, Some(OsString::from(""))),
+            (Some(file.as_path()), Some(ENV_TOKEN.into())),
+            (Some(missing.as_path()), None),
+        ] {
+            assert!(load_token(file, env).is_err());
+        }
+    }
+
+    #[test]
+    fn a_short_token_is_refused() {
+        let err = load_token(None, Some("dev-secret".into())).unwrap_err();
+        assert!(err.contains("openssl rand -base64 32"), "{err}");
+        // 21 characters is one short; 22 is enough.
+        assert!(load_token(None, Some("a".repeat(21).into())).is_err());
+        load_token(None, Some("a".repeat(22).into())).unwrap();
+    }
+
+    #[test]
+    fn without_a_per_user_folder_the_folders_must_be_given() {
+        let parse = |args: &[&str]| parse_args(args.iter().map(OsString::from), None);
+        let err = parse(&["--db", "a.db"]).unwrap_err();
+        assert!(err.contains("--cache-dir"), "{err}");
+        let err = parse(&["--db", "a.db", "--cache-dir", "/c"]).unwrap_err();
+        assert!(err.contains("--identity-dir"), "{err}");
+        parse(&["--db", "a.db", "--cache-dir", "/c", "--identity-dir", "/i"]).unwrap();
+    }
+
+    #[test]
+    fn state_folders_are_refused_inside_the_spiral_folder() {
+        let spiral = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let inside = spiral.path().join("host").join("keys");
+        let err =
+            check_outside_spiral_folder("--identity-dir", &inside, spiral.path()).unwrap_err();
+        assert!(err.contains("inside the Spiral folder"), "{err}");
+        assert!(!inside.exists(), "a refused folder is never created");
+        check_outside_spiral_folder("--identity-dir", &outside.path().join("id"), spiral.path())
+            .unwrap();
     }
 }
