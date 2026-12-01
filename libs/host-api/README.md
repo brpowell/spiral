@@ -175,17 +175,24 @@ device). It is a `ReconnectCode` (in `spiral-sync`): the invite's keys without `
 spiral://reconnect?v=1&host=192.168.1.20&host=fd00::20&port=7878&pin=<base64url>&mdns=Studio-Mac.local
 ```
 
-The rule, which `ScannedCode::addresses_for` applies on the client:
+The rule, on the client (`ScannedCode::addresses_for` does the pin check):
 
-- **Same pin: update, don't pair.** If the code's pin is the one the device saved, it keeps its
-  token and device id and replaces only its saved addresses, port and `mdns` hint. It never
-  calls `/v1/pair`, so the host lists no second device.
+- **Same pin: try, then save; never pair.** If the code's pin is the one the device saved, it
+  tries the code's addresses and port with its saved pin and token. It replaces its saved
+  addresses, port and `mdns` hint only after a pinned TLS handshake to one of them succeeds,
+  better still an authenticated request with its token. If none works, it keeps the old ones
+  and says it couldn't reach the host at the new addresses. It keeps its token and device id
+  and never calls `/v1/pair`, so the host lists no second device.
+- **Why try first.** The pin is public: any TLS handshake shows the key. Anyone can make a
+  reconnect code with the real pin and their own addresses. That breaches no trust, since the
+  pinned handshake fails there, but a client that saved the addresses on sight would be
+  stranded. Trying first makes such a code a no-op.
 - **Trust is unchanged.** The new addresses are hints like the old ones. The device still trusts
   only a TLS key that matches the saved pin.
 - **Different pin: another host.** That needs a normal pairing with an invite. A reconnect code
   can't start one.
-- **A fresh invite works too.** If its pin matches, the device takes its addresses and ignores
-  its secret.
+- **A fresh invite works too.** If its pin matches, the device treats its addresses the same
+  way and ignores its secret.
 
 The code holds no secret and opens no pairing window, so showing it grants nothing: anyone who
 sees it learns the host's addresses and public key pin, which any connection to the host shows

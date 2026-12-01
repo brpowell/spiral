@@ -10,7 +10,8 @@
 //! A host also shows a [`ReconnectCode`] any time it runs: its addresses
 //! and pin, no secret. A paired client that lost the host (its addresses
 //! changed) scans it, or a fresh invite, and [`ScannedCode::addresses_for`]
-//! gives it the new addresses if the pin is the one it saved.
+//! gives it addresses to try if the pin is the one it saved. It saves them
+//! only once it has reached its host there.
 
 use crate::ids::LibraryId;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -140,10 +141,17 @@ impl fmt::Debug for PairingInvite {
 ///
 /// A client already paired with the host scans it after the host's
 /// addresses changed (another network, a new DHCP lease). If the pin is the
-/// one it saved, it keeps its token and replaces only its saved addresses,
-/// port and `mdns` hint. It never pairs again, so the host lists no second
+/// one it saved, it tries the code's addresses and port with its saved pin
+/// and token. Only once that works (a pinned TLS handshake at least, better
+/// an authenticated request) does it replace its saved addresses, port and
+/// `mdns` hint; otherwise it keeps the old ones and says it couldn't reach
+/// the host there. It never pairs again, so the host lists no second
 /// device. A different pin is a different host: that needs a normal
-/// pairing. [`ScannedCode::addresses_for`] applies the rule.
+/// pairing. [`ScannedCode::addresses_for`] applies the pin check.
+///
+/// The pin is public, so anyone can make a code with the right pin and
+/// wrong addresses. Saving before trying would let such a code strand the
+/// client; trying first leaves it where it was.
 ///
 /// ```text
 /// spiral://reconnect?v=1&host=192.168.1.20&host=fd00::20&port=7878&pin=<base64url>&mdns=Studio-Mac.local
@@ -294,10 +302,13 @@ impl ScannedCode {
     }
 
     /// For a client already paired with the host whose key it pinned as
-    /// `saved_pin`: where that host is now, if this code is from it. The
-    /// client keeps its token and replaces its saved addresses, port and
-    /// hint with these. It doesn't call `/v1/pair`, and an invite's secret
-    /// is ignored.
+    /// `saved_pin`: where the code says that host is now, if the code names
+    /// that host's pin. These are candidates, not facts: the pin is public,
+    /// so anyone can make a code with it. The client tries them with its
+    /// saved pin and token, and replaces its saved addresses, port and hint
+    /// only after a pinned TLS handshake (better, an authenticated request)
+    /// succeeds at one of them. If none answers, it keeps the old ones. It
+    /// doesn't call `/v1/pair`, and an invite's secret is ignored.
     ///
     /// `None` when the pins differ: another host, which needs a normal
     /// pairing (a reconnect code can't start one).
