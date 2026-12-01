@@ -1,0 +1,76 @@
+/* Preferences → Devices: the switch, the host's status, then the devices. */
+.devices-section {
+  display: flex;
+  flex-direction: column;
+  gap: 1.2rem;
+}
+
+.devices-section .field {
+  margin-bottom: 0;
+}
+
+.devices-section__status {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.devices-section__state {
+  margin: 0;
+  font-size: 0.85rem;
+  font-weight: var(--weight-medium);
+}
+
+.devices-section__state--on {
+  color: var(--color-alert-success);
+}
+
+.devices-section__list {
+  list-style: none;
+  margin: 0.35rem 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.devices-section__item {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.85rem 0.9rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-button);
+  background: var(--color-surface-raised, var(--color-surface));
+}
+
+.devices-section__icon {
+  flex-shrink: 0;
+  display: inline-flex;
+  color: var(--color-text-secondary);
+}
+
+.devices-section__icon svg {
+  width: 20px;
+  height: 20px;
+}
+
+.devices-section__body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.devices-section__name {
+  font-weight: var(--weight-medium);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.devices-section__meta {
+  font-size: 0.78rem;
+  color: var(--color-text-secondary);
+}

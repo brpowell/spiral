@@ -1,0 +1,57 @@
+import { describe, expect, it } from "vitest";
+import {
+  describeDevicesCommandError,
+  describeLibraryHostError,
+  formatDeviceTime,
+  isLibraryHostError,
+} from "./libraryHost";
+
+describe("describeLibraryHostError", () => {
+  it("says what went wrong for each kind", () => {
+    expect(describeLibraryHostError({ kind: "portInUse", port: 47474 })).toBe(
+      "Port 47474 is in use by another app. Quit that app, then turn this off and on again.",
+    );
+    expect(
+      describeLibraryHostError({ kind: "devicesInUse", path: "/x/devices.db" }),
+    ).toMatch(/Another program has Spiral's paired devices open/);
+    expect(
+      describeLibraryHostError({
+        kind: "libraryMissing",
+        path: "/Music/Spiral/Library.db",
+      }),
+    ).toBe(
+      "Spiral can't find the library database at /Music/Spiral/Library.db.",
+    );
+    expect(
+      describeLibraryHostError({
+        kind: "insecureFolder",
+        path: "/x/host",
+        reason: "Run chmod 700 /x/host.",
+      }),
+    ).toMatch(/another user could change it\. Run chmod 700 \/x\/host\.$/);
+    expect(describeLibraryHostError({ kind: "other", message: "boom" })).toBe(
+      "Spiral couldn't start: boom",
+    );
+  });
+});
+
+describe("describeDevicesCommandError", () => {
+  it("describes host errors, errors and anything else", () => {
+    expect(isLibraryHostError({ kind: "portInUse", port: 1 })).toBe(true);
+    expect(isLibraryHostError({ kind: "nope" })).toBe(false);
+    expect(isLibraryHostError("portInUse")).toBe(false);
+    expect(describeDevicesCommandError({ kind: "portInUse", port: 9 })).toMatch(
+      /^Port 9 /,
+    );
+    expect(describeDevicesCommandError(new Error("bad"))).toBe("bad");
+    expect(describeDevicesCommandError("worse")).toBe("worse");
+  });
+});
+
+describe("formatDeviceTime", () => {
+  it("formats a date and time, or a dash for nonsense", () => {
+    const when = Date.UTC(2026, 2, 3, 12, 0);
+    expect(formatDeviceTime(when, "en-US")).toMatch(/Mar 3, 2026/);
+    expect(formatDeviceTime(Number.NaN, "en-US")).toBe("—");
+  });
+});

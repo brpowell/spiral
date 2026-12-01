@@ -24,6 +24,7 @@ import type {
   RegistrySource,
   RegistryVersionDetail,
 } from "@/types/itemRegistry";
+import type { LibraryHostStatus, PairedDevice } from "@/types/libraryHost";
 import type {
   LibraryDestinationInfo,
   LibraryRelocateMode,
@@ -1670,6 +1671,30 @@ export async function relocateLibrary(
   mode: LibraryRelocateMode,
 ): Promise<LibrarySettings> {
   return invoke<LibrarySettings>("relocate_library", { newRoot, mode });
+}
+
+/** Emitted with the new {@link LibraryHostStatus} whenever it changes. */
+export const LIBRARY_HOST_STATUS_EVENT = "library-host://status";
+
+export async function getLibraryHostStatus(): Promise<LibraryHostStatus> {
+  return invoke<LibraryHostStatus>("get_library_host_status");
+}
+
+/** Saves the Settings › Devices switch and starts or stops the host. */
+export async function setLibraryHostEnabled(
+  enabled: boolean,
+): Promise<LibraryHostStatus> {
+  return invoke<LibraryHostStatus>("set_library_host_enabled", { enabled });
+}
+
+/** Paired devices, oldest first. Rejects with a `LibraryHostError`. */
+export async function listPairedDevices(): Promise<PairedDevice[]> {
+  return invoke<PairedDevice[]>("list_paired_devices");
+}
+
+/** False when the device was already gone. Rejects with a `LibraryHostError`. */
+export async function revokePairedDevice(deviceId: string): Promise<boolean> {
+  return invoke<boolean>("revoke_paired_device", { deviceId });
 }
 
 function normalizePlaybackSession(
