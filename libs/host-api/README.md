@@ -7,7 +7,11 @@ The HTTP API a Spiral library host serves to its clients, such as the iOS app.
 | Item | What it does |
 | --- | --- |
 | `HostLibrary` | Where the data comes from. `SqliteHostLibrary` reads a `Library.db`, read-only. |
-| `Authenticator` | Decides which bearer tokens are valid. |
+| `Authenticator` | Decides which bearer tokens are valid. `DeviceAuth` accepts paired devices' tokens. |
+| `DeviceStore` | The paired devices, in `devices.db`. Add, list, revoke. |
+| `PairingWindow` | The closed-by-default window during which a device may pair. |
+| `PairingConfirm` | The host's "Pair <name>?" prompt. |
+| `Pairing` | The window, store and prompt, set with `HostApi::with_pairing`. |
 | `router(HostApi)` | Builds the API from a library and an authenticator. |
 | `HostLimits` | Per-request limits, set with `HostApi::with_limits`. |
 | `HostIdentity` | The host's TLS key and certificate. |
@@ -17,9 +21,25 @@ The HTTP API a Spiral library host serves to its clients, such as the iOS app.
 A host wires them together like this:
 
 ```rust
-let identity = HostIdentity::load_or_create(&app_data.join("host"))?;
-let app = router(HostApi::new(library, auth, cache_dir));
+let host_dir = app_data.join("host");
+let identity = HostIdentity::load_or_create(&host_dir)?;
+let devices = Arc::new(DeviceStore::open(&host_dir)?);
+let window = Arc::new(PairingWindow::default());
+let pairing = Pairing::new(window.clone(), devices.clone(), confirm, "Studio Mac");
+let app = router(
+    HostApi::new(library, DeviceAuth::new(devices.clone()), cache_dir).with_pairing(pairing),
+);
 serve_tls(listener, identity.server_config()?, app, ServeConfig::default(), shutdown).await?;
+
+// Later, when the user opens "Add device":
+let opened = window.open()?;
+let invite = PairingInvite {
+    hosts,
+    port,
+    spki_sha256: identity.spki_sha256(),
+    secret: opened.secret,
+};
+show_qr_code(&invite.to_uri());
 ```
 
 ## Security
@@ -33,13 +53,74 @@ serve_tls(listener, identity.server_config()?, app, ServeConfig::default(), shut
   the current user, or isn't 0600, or if its folder is owned or writable by someone else. The
   error says how to fix it, and the key is never replaced. On Windows, keep it in a per-user
   folder; it relies on that folder's ACL.
-- **Bearer tokens.** Every route, unknown paths included, needs `Authorization: Bearer <token>`.
+- **Bearer tokens.** Every route but `POST /v1/pair`, unknown paths included, needs
+  `Authorization: Bearer <token>`.
+- **Per-device tokens.** Each paired device gets its own 256-bit token. `devices.db` keeps only
+  its SHA-256, so a copy of the file can't sign in. It gets the same file checks as
+  `identity.key`. A revoke holds from the device's next request.
+- **One device store.** A host opens one `DeviceStore` and shares it between the server and its
+  UI. A second open of the same file fails with `DeviceStoreError::InUse` (a lock on
+  `devices.db.lock`), since two stores would keep separate token indexes.
 - **Trusted connections.** A connection is untrusted until a request on it authenticates.
   Untrusted connections get a short life and can be closed to make room for newcomers; trusted
   ones can't. A route that checks a credential of its own, such as pairing, marks its
-  connection trusted with the `ConnectionTrust` in the request's extensions.
+  connection trusted with the `ConnectionTrust` in the request's extensions. A trusted
+  connection whose request then fails auth, such as a revoked device's, loses its trust and
+  closes after the 401.
 - **No trust by address.** A request from loopback or the LAN gets nothing without a token. The
   peer's IP is used only to limit how many untrusted connections it may open.
+
+## Pairing
+
+A device pairs by scanning a QR code on the host. The code is a `PairingInvite` (in
+`spiral-sync`) as a URI:
+
+```text
+spiral://pair?v=1&host=192.168.1.20&host=fd00::20&port=7878&pin=<base64url>&secret=<base64url>
+```
+
+| Key | Value |
+| --- | --- |
+| `v` | Protocol version, `1`. Others are refused. |
+| `host` | An IP address to try. 1 to 8 of them, IPv6 without brackets. |
+| `port` | The TCP port. |
+| `pin` | SHA-256 of the host key's SPKI, unpadded base64url. |
+| `secret` | The window's one-time secret, 256 bits, unpadded base64url. |
+
+The client connects trusting only the pin, then sends
+`POST /v1/pair` with `{ "secret": "...", "device_name": "..." }`.
+
+The window is closed by default. `PairingWindow::open()` makes a new secret and opens it for
+2 minutes. It closes when it expires, after 5 wrong secrets, when the host closes it, or once a
+device presents the right secret, whatever the user then decides. Opening it again replaces the
+secret.
+
+| Answer | When |
+| --- | --- |
+| 200 | Approved. The body is a `PairResponse`: `device_id`, `token`, `library_id`, `host_name`. |
+| 401 | Anything but a well-formed request with the right secret, in any window state: closed, expired, a wrong secret, a malformed body, a wrong content type, a name with nothing visible, or another method than POST. |
+| 403 | The user declined, didn't answer within 60 s, or the host closed the window meanwhile. |
+| 409 | The right secret, while a request with it waits for the user. |
+| 413 | Body over 4 KiB. |
+
+Without the secret, every request gets the same 401, so a prober can't tell whether the window is
+open. Only well-formed wrong secrets count toward the cap; malformed requests don't, and don't
+spend the secret.
+
+- **The secret is the proof.** It is compared in constant time and works once. When it checks
+  out, the connection is marked trusted, so it outlives the 10 s untrusted limit while the user
+  decides. The peer's address never counts.
+- **The user confirms.** The host's `PairingConfirm` shows "Pair <name>?". `clean_device_name`
+  drops Unicode Cc, Cf, Zl and Zp characters and ones that render as nothing (Hangul fillers,
+  the braille blank, variation selectors), keeps at most 2 combining marks per character, trims
+  it and cuts it to 64 characters. A name with no visible character left is refused.
+- **A refusal closes the connection.** When a pairing fails after its secret was accepted, the
+  connection loses the trust the secret gave it and closes once the answer has gone out
+  (`Connection: close` on HTTP/1, a graceful GOAWAY on HTTP/2). It holds no token, so it can't
+  keep a slot. A connection already trusted by a valid token keeps its trust.
+- **Timeouts.** The route's response timeout is the confirm timeout plus the usual 30 s.
+- **No pairing, no route.** Without `HostApi::with_pairing`, `/v1/pair` answers 401 like any
+  unknown path.
 
 ## Connection limits
 
@@ -94,6 +175,7 @@ Sync routes (`/v1/sync/*`) let a client mirror the catalog. Content routes serve
 
 | Route | Returns |
 | --- | --- |
+| `POST /v1/pair` | A device id and token (see Pairing). No bearer token. |
 | `GET /v1/sync/state` | Library id and current rev |
 | `GET /v1/sync/snapshot` | The whole catalog |
 | `GET /v1/sync/changes?library_id=&since=` | Changes since `since`, or a resnapshot |
@@ -102,8 +184,8 @@ Sync routes (`/v1/sync/*`) let a client mirror the catalog. Content routes serve
 
 ### Errors
 
-Errors are JSON, `{ "error": "..." }`, with status 400, 401, 404, 405, 413, 416, 500, 501 or
-503.
+Errors are JSON, `{ "error": "..." }`, with status 400, 401, 403, 404, 405, 409, 413, 416, 500,
+501 or 503.
 
 - A library that doesn't serve files answers 501 on the file routes.
 - Audio: an unknown track, a missing file and a file outside its source folder all give the
@@ -140,12 +222,14 @@ cargo run -p spiral-host-api --features dev-host --bin dev-host -- --db /path/to
 | `--identity-dir` | `identity` in the per-user data folder below |
 | `--addr` | `127.0.0.1:7878` |
 | `--token-file` | None. Read instead of `SPIRAL_DEV_TOKEN`. |
+| `--pair` | Off. Lets devices pair (see below). |
 
 - The per-user data folder is `spiral-dev-host` in `~/Library/Application Support` (macOS),
   `$XDG_DATA_HOME` or `~/.local/share` (Linux) or `%LOCALAPPDATA%` (Windows). It is never the
   shared temp folder, where another user could plant a key.
 - The token comes from `SPIRAL_DEV_TOKEN` or `--token-file`, never a command-line argument,
-  because other processes can read those. It must be at least 22 characters (128 bits).
+  because other processes can read those. It must be at least 22 characters (128 bits). With
+  `--pair` it is optional.
 - The cache and identity folders can't be inside the Spiral folder.
 
 On start, dev-host prints its pin, `sha256//<base64>`. Pass it to curl with `--pinnedpubkey`.
@@ -172,4 +256,24 @@ curl -k --pinnedpubkey "$PIN" -i -H "$AUTH" -o cover \
   https://127.0.0.1:7878/v1/artwork/<hash>
 curl -k --pinnedpubkey "$PIN" -i -H "$AUTH" -o cover-300.jpg \
   "https://127.0.0.1:7878/v1/artwork/<hash>?max=300"
+```
+
+### Pairing with dev-host
+
+With `--pair`, dev-host keeps paired devices in `devices.db` in its identity folder, opens a
+pairing window at start-up and prints its invite URI and a curl command. Each request is
+confirmed on the terminal: `Pair "<name>"? [y/N]`. Restart dev-host to pair another device.
+
+Both kinds of token work: a paired device's, and the dev token if one is set. Device tokens are
+tried first.
+
+```bash
+cargo run -p spiral-host-api --features dev-host --bin dev-host -- --db /path/to/Library.db --pair
+
+# In another terminal, with the secret it printed. Answer y in the first one.
+curl -k --pinnedpubkey "$PIN" -H 'Content-Type: application/json' \
+  -d '{"secret":"<secret>","device_name":"curl"}' https://127.0.0.1:7878/v1/pair
+
+curl -k --pinnedpubkey "$PIN" -H "Authorization: Bearer <token>" \
+  https://127.0.0.1:7878/v1/sync/state
 ```

@@ -124,6 +124,7 @@ impl Admission {
                     trusted: AtomicBool::new(false),
                     state: self.state.clone(),
                     id,
+                    close: Notify::new(),
                 }),
             },
             evict,
@@ -188,6 +189,12 @@ impl Ticket {
         &self.trust
     }
 
+    /// Completes once something on the connection asked for it to close
+    /// (see [`ConnectionTrust::close_after_response`]).
+    pub async fn close_requested(&self) {
+        self.trust.inner.close.notified().await;
+    }
+
     /// Records that the connection finished its TLS handshake, so it is
     /// evicted after connections still handshaking.
     pub fn handshaken(&self) {
@@ -227,6 +234,8 @@ struct TrustInner {
     trusted: AtomicBool,
     state: Arc<Mutex<State>>,
     id: u64,
+    /// Asks the connection's task to close it gracefully.
+    close: Notify,
 }
 
 impl ConnectionTrust {
@@ -246,6 +255,24 @@ impl ConnectionTrust {
 
     pub fn is_trusted(&self) -> bool {
         self.inner.trusted.load(Ordering::Acquire)
+    }
+
+    /// Takes the connection's trust back and closes it once the responses
+    /// in flight have gone out: on HTTP/1 after the current response, on
+    /// HTTP/2 after a GOAWAY lets open streams finish. It stops counting
+    /// against any limit at once, as an evicted connection does.
+    ///
+    /// For a route that marked its connection trusted on a credential that
+    /// then led nowhere, such as a pairing the user declined: the connection
+    /// has no token, so it must not keep a slot no newcomer can take.
+    pub(crate) fn close_after_response(&self) {
+        self.inner.trusted.store(false, Ordering::Release);
+        let mut state = lock(&self.inner.state);
+        if let Some(open) = state.open.remove(&self.inner.id) {
+            state.forget_untrusted(self.inner.id, open.peer);
+        }
+        drop(state);
+        self.inner.close.notify_one();
     }
 }
 
@@ -293,6 +320,42 @@ mod tests {
         let mut cx = Context::from_waker(Waker::noop());
         let evicted = std::pin::pin!(ticket.evicted());
         matches!(evicted.poll(&mut cx), Poll::Ready(()))
+    }
+
+    fn close_was_requested(ticket: &Ticket) -> bool {
+        let mut cx = Context::from_waker(Waker::noop());
+        let requested = std::pin::pin!(ticket.close_requested());
+        matches!(requested.poll(&mut cx), Poll::Ready(()))
+    }
+
+    #[test]
+    fn closing_takes_trust_back_and_frees_the_slot() {
+        let admission = admission(1, 1, 1);
+        let ticket = admission.admit(ip("10.0.0.1")).unwrap();
+        ticket.trust().mark_trusted();
+        assert_eq!(admission.counts(), (1, 0));
+        // Every slot is trusted: a newcomer is refused.
+        assert_eq!(
+            admission.admit(ip("10.0.0.2")).err(),
+            Some(Refused::AllTrusted)
+        );
+        assert!(!close_was_requested(&ticket));
+
+        ticket.trust().close_after_response();
+        assert!(!ticket.trust().is_trusted());
+        assert_eq!(admission.counts(), (0, 0));
+        assert!(close_was_requested(&ticket));
+        assert!(!was_evicted(&ticket), "a graceful close, not an eviction");
+        // The slot is free for the next connection.
+        let next = admission.admit(ip("10.0.0.2")).unwrap();
+        assert_eq!(admission.counts(), (1, 1));
+        drop(ticket);
+        assert_eq!(
+            admission.counts(),
+            (1, 1),
+            "the old ticket frees nothing twice"
+        );
+        drop(next);
     }
 
     #[test]
