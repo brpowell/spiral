@@ -420,6 +420,53 @@ async fn a_client_pinning_another_key_never_gets_a_session() {
     server.task.await.unwrap();
 }
 
+/// A server holding the pinned certificate but not its key can't pass as
+/// the host: the pin covers the key, and the handshake signature proves it.
+/// (Also proves the test verifier checks that signature, so the other tests
+/// aren't passing on the pin alone.)
+#[tokio::test]
+async fn a_copy_of_the_certificate_without_the_key_is_refused() {
+    use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
+    use rustls::server::{ClientHello, ResolvesServerCert};
+    use rustls::sign::CertifiedKey;
+
+    #[derive(Debug)]
+    struct Impostor(Arc<CertifiedKey>);
+    impl ResolvesServerCert for Impostor {
+        fn resolve(&self, _: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+            Some(self.0.clone())
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let host = HostIdentity::load_or_create(dir.path()).unwrap();
+    let other = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+    let other_key = rustls::crypto::ring::sign::any_ecdsa_type(&PrivateKeyDer::Pkcs8(
+        PrivatePkcs8KeyDer::from(other.serialize_der()),
+    ))
+    .unwrap();
+    let stolen = CertifiedKey::new(vec![host.certificate_der().clone()], other_key);
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_protocol_versions(&[&rustls::version::TLS13])
+    .unwrap()
+    .with_no_client_auth()
+    .with_cert_resolver(Arc::new(Impostor(Arc::new(stolen))));
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let _ = acceptor.accept(tcp).await;
+    });
+
+    let err = connect_with(addr, host.spki_sha256(), &[b"http/1.1"])
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("BadSignature"), "{err}");
+}
+
 #[tokio::test]
 async fn a_stalled_handshake_is_dropped_without_blocking_anyone() {
     let handshake_timeout = Duration::from_secs(2);
@@ -765,6 +812,9 @@ async fn a_streaming_body_keeps_its_http2_connection_open() {
         slow_router(),
         ServeConfig {
             idle_timeout,
+            // Shorter than the body's gaps: time spent producing the next
+            // chunk is not the peer's stall.
+            write_stall_timeout: AUDIO_GAP * 4 / 5,
             ..ServeConfig::default()
         },
     )
@@ -933,15 +983,24 @@ async fn a_peer_over_its_limit_loses_only_its_own_oldest_connection() {
 
     // All stall their handshakes.
     let mut other = dial(&server.incoming, "192.168.1.21");
+    // A phone on the same home /64 as the attacker below.
+    let mut phone = dial(&server.incoming, "fd00::1");
     let mut first = dial(&server.incoming, "192.168.1.20");
     let mut second = dial(&server.incoming, "192.168.1.20");
     // Same peer, as an IPv4-mapped IPv6 address.
     let mut third = dial(&server.incoming, "::ffff:192.168.1.20");
     let waited = time_until_closed(&mut first, Duration::from_secs(2)).await;
     assert!(waited < Duration::from_secs(1), "{waited:?}");
+    let mut v6 = Vec::new();
+    for _ in 0..3 {
+        v6.push(dial(&server.incoming, "fd00::bad"));
+    }
+    let waited = time_until_closed(&mut v6[0], Duration::from_secs(2)).await;
+    assert!(waited < Duration::from_secs(1), "{waited:?}");
     assert!(stays_open(&mut second, Duration::from_millis(200)).await);
     assert!(stays_open(&mut third, Duration::from_millis(10)).await);
     assert!(stays_open(&mut other, Duration::from_millis(10)).await);
+    assert!(stays_open(&mut phone, Duration::from_millis(10)).await);
 
     server.stop().await;
 }
@@ -991,11 +1050,6 @@ async fn tokenless_peers_cannot_lock_out_a_paired_client() {
         .filter(|driver| !driver.is_finished())
         .count();
     assert!(alive <= config.max_untrusted_connections, "{alive} alive");
-    let v6_alive = v6_drivers.iter().filter(|d| !d.is_finished()).count();
-    assert!(
-        v6_alive <= config.max_untrusted_per_peer,
-        "{v6_alive} in one /64"
-    );
 
     let mut paired = server
         .connect("192.168.1.50", &[b"http/1.1"], 64 * 1024)
@@ -1007,8 +1061,40 @@ async fn tokenless_peers_cannot_lock_out_a_paired_client() {
     server.stop().await;
 }
 
+/// A flood of bare TCP connects, which costs the attacker no TLS work, only
+/// pushes out other handshakes: a client that finished its handshake still
+/// gets to authenticate.
+#[tokio::test]
+async fn bare_connects_cannot_push_out_a_client_that_finished_its_handshake() {
+    let config = ServeConfig {
+        max_untrusted_connections: 4,
+        ..ServeConfig::default()
+    };
+    let server = start_scripted(config);
+    let mut client = server
+        .connect("192.168.1.70", &[b"http/1.1"], 64 * 1024)
+        .await
+        .unwrap();
+    let mut flood = Vec::new();
+    for n in 0..32 {
+        flood.push(dial(&server.incoming, &format!("192.168.2.{n}")));
+    }
+    // Every bare connect has been admitted (and the older ones evicted).
+    let waited = time_until_closed(&mut flood[0], Duration::from_secs(2)).await;
+    assert!(waited < Duration::from_secs(1), "{waited:?}");
+    let waited = time_until_closed(&mut flood[27], Duration::from_secs(2)).await;
+    assert!(waited < Duration::from_secs(1), "{waited:?}");
+
+    send(&mut client, "/v1/sync/state", Some(TOKEN)).await;
+    assert_eq!(read_response(&mut client).await.unwrap(), "HTTP/1.1 200 OK");
+
+    server.stop().await;
+}
+
 /// HTTP/2 peers that open a zero window and so never let a response out are
-/// dropped once writes stall, with a token or without.
+/// dropped once writes stall, with a token or without. The host's own
+/// keep-alive pings, which such a peer reads and answers, don't count as
+/// progress.
 #[tokio::test]
 async fn a_zero_window_http2_stream_is_dropped_when_writes_stall() {
     let write_stall_timeout = Duration::from_millis(300);
@@ -1016,6 +1102,7 @@ async fn a_zero_window_http2_stream_is_dropped_when_writes_stall() {
         api(),
         ServeConfig {
             write_stall_timeout,
+            http2_keep_alive_interval: write_stall_timeout / 6,
             ..ServeConfig::default()
         },
     )

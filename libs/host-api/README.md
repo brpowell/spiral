@@ -48,19 +48,24 @@ The defaults in `ServeConfig`:
 | Limit | Default | Notes |
 | --- | --- | --- |
 | Open connections | 64 | When every slot is trusted, new connections are closed at once. |
-| Untrusted connections | 16 | When full, the oldest untrusted connection is closed for the newcomer. |
-| Untrusted connections per peer | 8 | A peer is one IPv4 address or one IPv6 /64. Over it, the peer's own oldest goes. |
+| Untrusted connections | 16 | When full, one is closed for the newcomer: the oldest still in its TLS handshake, else the oldest. |
+| Untrusted connections per peer | 8 | A peer is one IP address. Over it, the peer's own oldest goes. |
 | TLS handshake | 10 s | |
 | Untrusted life | 10 s | From the handshake to the first authenticated request. |
 | HTTP/1 request headers | 15 s | |
 | Idle connection | 30 s | No request in flight. A response still streaming counts as in flight. |
-| Write stall | 30 s | Something to send but no byte sent. Then the connection is dropped. |
+| Write stall | 30 s | Per response: how long the peer may leave a chunk untaken. HTTP/2 pings don't count. |
 | HTTP/2 streams per connection | 32 | |
 | HTTP/2 ping interval | 30 s | A peer that doesn't answer is disconnected. |
 | Drain | 10 s | How long in-flight requests get once a connection is asked to close. |
 
 A client that stops reading a response for longer than the write-stall limit, such as a paused
-audio stream, is disconnected. It reconnects and resumes with a `Range` request.
+audio stream, is disconnected. It reconnects and resumes with a `Range` request. Files go out in
+64 KiB chunks, so a client must read at least 64 KiB per write-stall limit.
+
+These limits make a denial of service from the LAN harder, not impossible. A peer without a token
+can't hold a slot or push out a client that has authenticated. One that completes TLS handshakes
+fast enough can still keep a new client from authenticating.
 
 `serve_tls` rejects a config with a count of 0 or a duration outside 1 ms to 24 h. It returns
 once every connection is closed; work a handler handed to another task may still be finishing.

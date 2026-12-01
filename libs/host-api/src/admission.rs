@@ -3,14 +3,21 @@
 //! A connection starts untrusted. It becomes trusted when a request on it
 //! authenticates (or when pairing vouches for it, see [`ConnectionTrust`]).
 //! Untrusted connections have their own small pool. When a newcomer needs
-//! room, the oldest untrusted connection is evicted rather than the
-//! newcomer refused, so a peer without a token can churn connections but
-//! never hold slots against a paired device. Trusted connections are never
-//! evicted; when every slot is trusted, newcomers are refused.
+//! room, an older untrusted connection is evicted rather than the newcomer
+//! refused, so a peer without a token can churn connections but never hold
+//! slots against a paired device. Connections still in their TLS handshake
+//! go first, then the oldest: a flood of bare TCP connects pushes out only
+//! other handshakes, and an attacker has to finish real handshakes to push
+//! out a client that is about to authenticate. Trusted connections are
+//! never evicted; when every slot is trusted, newcomers are refused.
+//!
+//! This makes a denial of service from the LAN harder, not impossible: a
+//! peer that completes handshakes fast enough can still keep a new client
+//! from authenticating. It can't touch connections that already have.
 
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
-use std::net::{IpAddr, Ipv6Addr};
+use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::sync::Notify;
@@ -35,6 +42,8 @@ struct State {
     open: HashMap<u64, Open>,
     /// Untrusted connections, oldest first (ids only grow).
     untrusted: BTreeSet<u64>,
+    /// The untrusted connections still in their TLS handshake.
+    handshaking: BTreeSet<u64>,
     untrusted_by_peer: HashMap<IpAddr, BTreeSet<u64>>,
 }
 
@@ -59,6 +68,7 @@ impl Admission {
                 next_id: 0,
                 open: HashMap::new(),
                 untrusted: BTreeSet::new(),
+                handshaking: BTreeSet::new(),
                 untrusted_by_peer: HashMap::new(),
             })),
         }
@@ -71,22 +81,22 @@ impl Admission {
         let mut state = lock(&self.state);
         let limits = state.limits;
         if let Some(peer) = peer {
-            let oldest = state
+            let victim = state
                 .untrusted_by_peer
                 .get(&peer)
                 .filter(|ids| ids.len() >= limits.untrusted_per_peer)
-                .and_then(|ids| ids.first().copied());
-            if let Some(id) = oldest {
+                .and_then(|ids| state.victim(ids));
+            if let Some(id) = victim {
                 state.evict(id, "the peer's untrusted limit");
             }
         }
         if state.untrusted.len() >= limits.untrusted {
-            if let Some(id) = state.untrusted.first().copied() {
+            if let Some(id) = state.victim(&state.untrusted) {
                 state.evict(id, "the untrusted limit");
             }
         }
         if state.open.len() >= limits.total {
-            match state.untrusted.first().copied() {
+            match state.victim(&state.untrusted) {
                 Some(id) => state.evict(id, "the connection limit"),
                 None => return Err(Refused::AllTrusted),
             }
@@ -104,6 +114,7 @@ impl Admission {
             },
         );
         state.untrusted.insert(id);
+        state.handshaking.insert(id);
         if let Some(peer) = peer {
             state.untrusted_by_peer.entry(peer).or_default().insert(id);
         }
@@ -127,9 +138,19 @@ impl Admission {
 }
 
 impl State {
+    /// Which of the untrusted connections `ids` to evict first: the oldest
+    /// still in its handshake, or else the oldest.
+    fn victim(&self, ids: &BTreeSet<u64>) -> Option<u64> {
+        ids.iter()
+            .find(|id| self.handshaking.contains(id))
+            .or_else(|| ids.first())
+            .copied()
+    }
+
     /// Takes `id` out of the untrusted pool, still open.
     fn forget_untrusted(&mut self, id: u64, peer: Option<IpAddr>) {
         self.untrusted.remove(&id);
+        self.handshaking.remove(&id);
         if let Some(peer) = peer {
             if let Some(ids) = self.untrusted_by_peer.get_mut(&peer) {
                 ids.remove(&id);
@@ -165,6 +186,13 @@ impl Ticket {
 
     pub fn trust(&self) -> &ConnectionTrust {
         &self.trust
+    }
+
+    /// Records that the connection finished its TLS handshake, so it is
+    /// evicted after connections still handshaking.
+    pub fn handshaken(&self) {
+        let inner = &self.trust.inner;
+        lock(&inner.state).handshaking.remove(&inner.id);
     }
 }
 
@@ -229,14 +257,14 @@ impl fmt::Debug for ConnectionTrust {
     }
 }
 
-/// The address a peer is counted under: an IPv4 address, or the /64 of an
-/// IPv6 one, since a single IPv6 device can use any address in its /64.
-/// IPv4-mapped IPv6 addresses count as IPv4.
+/// The address a peer is counted under: its full address, with
+/// IPv4-mapped IPv6 addresses counted as IPv4. Not the IPv6 /64: on a home
+/// network every device shares one /64 (and every link-local address shares
+/// fe80::/64), so a /64 bucket would put an attacker and a paired phone
+/// together. A peer that rotates addresses is held back by the untrusted
+/// pool instead.
 fn peer_key(ip: IpAddr) -> IpAddr {
-    match ip.to_canonical() {
-        IpAddr::V6(v6) => IpAddr::V6(Ipv6Addr::from(u128::from(v6) & !((1u128 << 64) - 1))),
-        v4 => v4,
-    }
+    ip.to_canonical()
 }
 
 fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
@@ -282,16 +310,38 @@ mod tests {
     #[test]
     fn a_peer_over_its_limit_evicts_only_its_own_connections() {
         let admission = admission(10, 10, 2);
-        let other = admission.admit(ip("10.0.0.9")).unwrap();
-        let first = admission.admit(ip("fd00::1")).unwrap();
-        let _second = admission.admit(ip("fd00::2")).unwrap();
-        // Same /64, so the same peer.
-        let _third = admission.admit(ip("fd00::ffff:1")).unwrap();
+        // A phone and an attacker on the same home /64.
+        let phone = admission.admit(ip("fd00::1")).unwrap();
+        let first = admission.admit(ip("fd00::bad")).unwrap();
+        let _second = admission.admit(ip("fd00::bad")).unwrap();
+        let _third = admission.admit(ip("fd00::bad")).unwrap();
         assert!(was_evicted(&first));
-        assert!(!was_evicted(&other));
-        // Another /64 is another peer.
-        admission.admit(ip("fd00:0:0:1::1")).unwrap();
-        assert!(!was_evicted(&other));
+        assert!(!was_evicted(&phone));
+        // Link-local addresses all share fe80::/64 too.
+        let laptop = admission.admit(ip("fe80::1")).unwrap();
+        for _ in 0..3 {
+            admission.admit(ip("fe80::bad")).unwrap();
+        }
+        assert!(!was_evicted(&laptop));
+    }
+
+    #[test]
+    fn connections_still_handshaking_are_evicted_first() {
+        let admission = admission(10, 3, 10);
+        let client = admission.admit(ip("10.0.0.1")).unwrap();
+        client.handshaken();
+        let mut flood = Vec::new();
+        for n in 0..10 {
+            flood.push(admission.admit(ip(&format!("10.0.1.{n}"))).unwrap());
+        }
+        assert!(!was_evicted(&client));
+        // Only once every untrusted connection has finished its handshake
+        // does the oldest go.
+        for ticket in flood.iter().rev().take(2) {
+            ticket.handshaken();
+        }
+        admission.admit(ip("10.0.2.1")).unwrap();
+        assert!(was_evicted(&client));
     }
 
     #[test]
@@ -332,18 +382,14 @@ mod tests {
     }
 
     #[test]
-    fn peers_are_counted_by_ipv4_address_or_ipv6_64() {
+    fn peers_are_counted_by_full_address() {
         assert_eq!(
             peer_key("::ffff:10.0.0.1".parse().unwrap()),
             ip("10.0.0.1").unwrap()
         );
         assert_eq!(
             peer_key("2001:db8:1:2:aaaa::1".parse().unwrap()),
-            ip("2001:db8:1:2::").unwrap()
-        );
-        assert_ne!(
-            peer_key("10.0.0.1".parse().unwrap()),
-            ip("10.0.0.2").unwrap()
+            ip("2001:db8:1:2:aaaa::1").unwrap()
         );
     }
 }

@@ -10,6 +10,7 @@ use http_body::{Frame, SizeHint};
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use hyper_util::server::conn::auto;
 use hyper_util::service::TowerToHyperService;
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::error::Error;
 use std::fmt::{self, Debug};
@@ -17,8 +18,8 @@ use std::future::Future;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -33,10 +34,12 @@ use tower::ServiceExt;
 ///
 /// A connection is *untrusted* until a request on it authenticates (see
 /// [`ConnectionTrust`]). Untrusted connections live in a small pool of their
-/// own: when a newcomer needs room, the oldest untrusted connection is
-/// closed, so a peer without a token can't hold slots against a paired
-/// device. Trusted connections are never closed to make room; when every
-/// slot is trusted, newcomers are refused.
+/// own: when a newcomer needs room, an untrusted connection is closed (one
+/// still in its TLS handshake first, then the oldest), so a peer without a
+/// token can't hold slots against a paired device. Trusted connections are
+/// never closed to make room; when every slot is trusted, newcomers are
+/// refused. This makes a denial of service from the LAN harder, not
+/// impossible.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServeConfig {
     /// Open connections, trusted or not, handshaking ones included.
@@ -44,8 +47,9 @@ pub struct ServeConfig {
     /// Untrusted connections. A value over `max_connections` counts as
     /// `max_connections`.
     pub max_untrusted_connections: usize,
-    /// Untrusted connections from one peer: one IPv4 address, or one IPv6
-    /// /64. Over it, that peer's own oldest untrusted connection is closed.
+    /// Untrusted connections from one peer address (IPv4-mapped IPv6
+    /// counts as IPv4). Over it, that peer's own oldest untrusted connection
+    /// is closed.
     /// The address only ever limits; it never grants trust, and the router
     /// never sees it. A listener whose addresses have no IP (a Unix socket)
     /// gets only the other limits.
@@ -63,11 +67,18 @@ pub struct ServeConfig {
     /// response body is done or dropped, so a long audio stream keeps its
     /// connection open while the client reads it.
     pub idle_timeout: Duration,
-    /// How long a response may go without a byte reaching the socket while
-    /// the host has something to send, before the connection is dropped.
+    /// How long the host waits on a peer that isn't taking what it sends
+    /// before dropping the connection. It runs per response: from the time
+    /// a response body hands over a chunk (or its head goes out) until the
+    /// connection asks the body for the next one. A body still producing
+    /// its next chunk doesn't count. It also runs while the socket refuses
+    /// writes. HTTP/2 pings and other control frames are not progress.
+    ///
     /// This catches peers that stop reading, by accident (a suspended app)
-    /// or on purpose. A client that pauses an audio stream for longer must
-    /// reconnect and resume with a `Range` request.
+    /// or on purpose, such as an HTTP/2 client that never opens its flow
+    /// control window. A client must take each chunk (files are sent in
+    /// 64 KiB chunks) within this time. One that pauses an audio stream for
+    /// longer must reconnect and resume with a `Range` request.
     pub write_stall_timeout: Duration,
     /// HTTP/2: streams one connection may have open at once.
     pub http2_max_concurrent_streams: u32,
@@ -302,6 +313,7 @@ async fn serve_tls_connection<IO>(
         () = ticket.evicted() => return,
         () = stopping(&mut stopped) => return,
     };
+    ticket.handshaken();
     let untrusted_until = Instant::now() + config.untrusted_timeout;
 
     let h2 = tls.get_ref().1.alpn_protocol() == Some(b"h2");
@@ -401,27 +413,35 @@ async fn idle(requests: &mut watch::Receiver<usize>, timeout: Duration) {
     }
 }
 
-/// Completes once the connection has had something to send for `timeout`
-/// without a byte reaching the socket: a response is being written, or the
-/// socket refused a write.
+/// Completes once the peer has kept the host waiting for `timeout`: a
+/// response body has handed over a chunk and not been asked for the next,
+/// or the socket has refused writes with no byte getting through.
+///
+/// Progress is counted per response, not in socket bytes, so the host's own
+/// HTTP/2 pings (which a peer can let through while it never opens a
+/// stream's window) don't reset the clock. Pings can't pass a socket that
+/// refuses writes, so counting bytes there is safe.
 async fn write_stalled(writes: &WriteProgress, activity: &Activity, timeout: Duration) {
     let tick = (timeout / 4).clamp(Duration::from_millis(10), Duration::from_secs(1));
     let mut ticks = tokio::time::interval(tick);
     ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut seen = writes.written.load(Ordering::Relaxed);
-    let mut stalled_since = None;
+    let mut blocked_since = None;
     loop {
         ticks.tick().await;
+        if activity
+            .longest_wait()
+            .is_some_and(|waited| waited >= timeout)
+        {
+            return;
+        }
         let written = writes.written.load(Ordering::Relaxed);
-        let pending = writes.blocked.load(Ordering::Relaxed)
-            || activity.responding.load(Ordering::Relaxed) > 0;
-        if !pending || written != seen {
+        if !writes.blocked.load(Ordering::Relaxed) || written != seen {
             seen = written;
-            stalled_since = None;
+            blocked_since = None;
             continue;
         }
-        let since = *stalled_since.get_or_insert_with(Instant::now);
-        if since.elapsed() >= timeout {
+        if blocked_since.get_or_insert_with(Instant::now).elapsed() >= timeout {
             return;
         }
     }
@@ -431,16 +451,33 @@ async fn write_stalled(writes: &WriteProgress, activity: &Activity, timeout: Dur
 struct Activity {
     /// Requests from arrival until their response body is done or dropped.
     in_flight: watch::Sender<usize>,
-    /// Responses whose head is out and whose body is still being written.
-    responding: AtomicUsize,
+    /// Response bodies still being written, by id: since when each has been
+    /// waiting for the connection to ask for its next chunk, or `None`
+    /// while it is producing one.
+    bodies: Mutex<HashMap<u64, Option<Instant>>>,
+    next_body: AtomicU64,
 }
 
 impl Activity {
     fn new() -> Self {
         Activity {
             in_flight: watch::channel(0).0,
-            responding: AtomicUsize::new(0),
+            bodies: Mutex::new(HashMap::new()),
+            next_body: AtomicU64::new(0),
         }
+    }
+
+    fn bodies(&self) -> MutexGuard<'_, HashMap<u64, Option<Instant>>> {
+        self.bodies.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// How long the body that has waited longest has been waiting.
+    fn longest_wait(&self) -> Option<Duration> {
+        self.bodies()
+            .values()
+            .flatten()
+            .min()
+            .map(|since| since.elapsed())
     }
 }
 
@@ -462,13 +499,7 @@ fn tracked(
         let response = router.clone().oneshot(request);
         async move {
             let response = response.await?;
-            let responding = Responding::start(in_flight.0.clone());
-            Ok(response.map(|inner| {
-                Body::new(TrackedBody {
-                    inner,
-                    _counted: (in_flight, responding),
-                })
-            }))
+            Ok(response.map(|inner| Body::new(TrackedBody::new(inner, in_flight))))
         }
     })
 }
@@ -489,26 +520,32 @@ impl Drop for InFlight {
     }
 }
 
-/// One response being written; dropping it ends the count.
-struct Responding(Arc<Activity>);
-
-impl Responding {
-    fn start(activity: Arc<Activity>) -> Self {
-        activity.responding.fetch_add(1, Ordering::Relaxed);
-        Responding(activity)
-    }
-}
-
-impl Drop for Responding {
-    fn drop(&mut self) {
-        self.0.responding.fetch_sub(1, Ordering::Relaxed);
-    }
-}
-
-/// A response body that keeps its request counted until it's dropped.
+/// A response body that keeps its request counted until it's dropped, and
+/// records when it is waiting on the connection to take its next chunk.
 struct TrackedBody {
     inner: Body,
-    _counted: (InFlight, Responding),
+    in_flight: InFlight,
+    id: u64,
+}
+
+impl TrackedBody {
+    /// The response head is on its way, so the body starts out waiting.
+    fn new(inner: Body, in_flight: InFlight) -> Self {
+        let activity = &in_flight.0;
+        let id = activity.next_body.fetch_add(1, Ordering::Relaxed);
+        activity.bodies().insert(id, Some(Instant::now()));
+        TrackedBody {
+            inner,
+            in_flight,
+            id,
+        }
+    }
+}
+
+impl Drop for TrackedBody {
+    fn drop(&mut self) {
+        self.in_flight.0.bodies().remove(&self.id);
+    }
 }
 
 impl http_body::Body for TrackedBody {
@@ -519,7 +556,12 @@ impl http_body::Body for TrackedBody {
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, axum::Error>>> {
-        Pin::new(&mut self.inner).poll_frame(cx)
+        let result = Pin::new(&mut self.inner).poll_frame(cx);
+        // Handed over a chunk: waiting until asked again. Otherwise the
+        // body is producing (or done), which is no fault of the peer.
+        let waiting = matches!(result, Poll::Ready(Some(Ok(_)))).then(Instant::now);
+        self.in_flight.0.bodies().insert(self.id, waiting);
+        result
     }
 
     fn is_end_stream(&self) -> bool {
@@ -595,9 +637,9 @@ impl<IO: AsyncWrite + Unpin> AsyncWrite for WatchedIo<IO> {
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let result = Pin::new(&mut self.inner).poll_flush(cx);
-        if result.is_pending() {
-            self.progress.blocked.store(true, Ordering::Relaxed);
-        }
+        self.progress
+            .blocked
+            .store(result.is_pending(), Ordering::Relaxed);
         result
     }
 
