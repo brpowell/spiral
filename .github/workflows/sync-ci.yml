@@ -12,7 +12,7 @@ on:
       - "Cargo.lock"
       - ".github/workflows/sync-ci.yml"
   push:
-    branches: [main, feat/sync]
+    branches: [main, feat/lan-host]
     paths: *paths
 
 permissions:

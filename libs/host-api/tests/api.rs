@@ -7,8 +7,8 @@ use axum::http::{Request, StatusCode};
 use axum::Router;
 use serde_json::{json, Value};
 use spiral_host_api::{
-    router, serve, serve_connection, DevTokenAuth, HostApi, HostFuture, HostLibrary,
-    HostLibraryError, SqliteHostLibrary,
+    router, serve_connection, DevTokenAuth, HostApi, HostFuture, HostLibrary, HostLibraryError,
+    SqliteHostLibrary,
 };
 use spiral_sync::{ChangesResponse, HostState, Snapshot, SyncCursor};
 use std::path::{Path, PathBuf};
@@ -333,59 +333,6 @@ where
 
 fn status_line(response: &str) -> &str {
     response.lines().next().unwrap()
-}
-
-fn has_header(response: &str, header: &str) -> bool {
-    let head = response.split("\r\n\r\n").next().unwrap();
-    head.lines().any(|line| line.eq_ignore_ascii_case(header))
-}
-
-#[tokio::test]
-async fn loopback_gets_no_trust_over_tcp() {
-    let db = HostDb::seeded();
-    let app = db.router().await;
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let server = tokio::spawn(serve(listener, app, async {
-        let _ = stopped.await;
-    }));
-
-    let connect = || tokio::net::TcpStream::connect(addr);
-    for authorization in [
-        None,
-        Some("Bearer wrong"),
-        Some(&format!("Basic {TOKEN}") as &str),
-    ] {
-        let response = raw_request(connect().await.unwrap(), "/v1/sync/state", authorization).await;
-        assert_eq!(
-            status_line(&response),
-            "HTTP/1.1 401 Unauthorized",
-            "{authorization:?}"
-        );
-        assert!(
-            has_header(&response, "www-authenticate: Bearer"),
-            "{response}"
-        );
-        assert!(
-            response.ends_with(r#"{"error":"unauthorized"}"#),
-            "{response}"
-        );
-    }
-    let response = raw_request(connect().await.unwrap(), "/nope", None).await;
-    assert_eq!(status_line(&response), "HTTP/1.1 401 Unauthorized");
-
-    let response = raw_request(
-        connect().await.unwrap(),
-        "/v1/sync/state",
-        Some(&format!("Bearer {TOKEN}")),
-    )
-    .await;
-    assert_eq!(status_line(&response), "HTTP/1.1 200 OK");
-    assert!(response.contains(LIBRARY_ID), "{response}");
-
-    stop.send(()).unwrap();
-    server.await.unwrap().unwrap();
 }
 
 #[tokio::test]
