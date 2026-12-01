@@ -17,6 +17,11 @@
 //! connected. Over the network the API is only served over TLS: clients pin
 //! the identity's key (see [`HostIdentity::spki_sha256`]).
 //!
+//! With the `bonjour` feature, an `Advertiser` announces a running host on
+//! the LAN as `_spiral._tcp`. That is only a hint for finding the host's
+//! address: identity always comes from the pinned key in the TLS handshake,
+//! never from an advertisement. See [`advertise`].
+//!
 //! Routes, all under `/v1`. Sync routes (`/v1/sync/*`) answer JSON and are how
 //! a client mirrors the catalog. Content routes serve files to any client.
 //!
@@ -34,6 +39,7 @@
 //! at once and how large a request body may be.
 
 mod admission;
+pub mod advertise;
 mod artwork;
 mod auth;
 mod devices;
@@ -47,6 +53,8 @@ mod serve;
 mod sqlite;
 
 pub use admission::ConnectionTrust;
+#[cfg(feature = "bonjour")]
+pub use advertise::{AdvertiseConfig, AdvertiseError, Advertiser};
 pub use auth::{AuthFuture, AuthedDevice, Authenticator, DevTokenAuth};
 pub use devices::{
     token_sha256, DeviceAuth, DeviceStore, DeviceStoreError, IssuedDevice, PairedDevice,

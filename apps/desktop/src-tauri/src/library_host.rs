@@ -11,8 +11,12 @@
 //! on which port. It starts at launch when on, restarts when the Spiral folder
 //! changes, and drains on quit. A failure to start never panics: it shows in
 //! [`HostStatus::error`] while the switch stays on.
+//!
+//! While it runs it advertises itself over Bonjour ([`advertise`]), a hint
+//! for finding it, never trusted as identity.
 
 use crate::settings;
+use advertise::{Advertisement, Advertising, HostAdvertiser};
 use serde::Serialize;
 use socket2::{Domain, Protocol, Socket, Type};
 use spiral_host_api::{
@@ -190,6 +194,7 @@ struct Running {
     v6: bool,
     shutdown: oneshot::Sender<()>,
     task: JoinHandle<()>,
+    advertising: Option<Box<dyn Advertising>>,
 }
 
 /// The library host. See the module docs.
@@ -205,6 +210,8 @@ pub struct LibraryHost {
     /// Held across a start or stop, so they never interleave.
     running: AsyncMutex<Option<Running>>,
     status: Mutex<HostStatus>,
+    /// Announces the running server on the LAN, if set.
+    advertiser: Option<Box<dyn HostAdvertiser>>,
     /// Whether the running server has an IPv6 socket, for [`status`](Self::status).
     listening_v6: AtomicBool,
     on_status: Box<dyn Fn(&HostStatus) + Send + Sync>,
@@ -233,7 +240,14 @@ impl LibraryHost {
             }),
             listening_v6: AtomicBool::new(false),
             on_status: Box::new(on_status),
+            advertiser: None,
         }
+    }
+
+    /// Advertises the server on the LAN while it runs.
+    pub fn with_advertiser(mut self, advertiser: impl HostAdvertiser) -> Self {
+        self.advertiser = Some(Box::new(advertiser));
+        self
     }
 
     /// The pairing window the server checks. The Add device UI opens it.
@@ -442,12 +456,21 @@ impl LibraryHost {
                 eprintln!("library host: {e}");
             }
         });
+        let advertising = self.advertiser.as_ref().and_then(|advertiser| {
+            advertiser.start(&Advertisement {
+                name: self.config.host_name.clone(),
+                port: local.port(),
+                spki_sha256: identity.spki_sha256(),
+                v6,
+            })
+        });
         Ok(Running {
             library_root: wanted.library_root.clone(),
             port: local.port(),
             v6,
             shutdown,
             task,
+            advertising,
         })
     }
 
@@ -455,12 +478,21 @@ impl LibraryHost {
     /// is free once this returns.
     async fn drain(&self, mut current: Running) {
         self.window.close();
+        let deadline = tokio::time::Instant::now() + self.stop_bound();
+        // The goodbye goes out while connections drain, within the same bound.
+        let goodbye = current
+            .advertising
+            .take()
+            .map(|advertising| tokio::task::spawn_blocking(move || advertising.stop()));
         let _ = current.shutdown.send(());
-        if tokio::time::timeout(self.stop_bound(), &mut current.task)
+        if tokio::time::timeout_at(deadline, &mut current.task)
             .await
             .is_err()
         {
             current.task.abort();
+        }
+        if let Some(goodbye) = goodbye {
+            let _ = tokio::time::timeout_at(deadline, goodbye).await;
         }
     }
 
@@ -680,14 +712,17 @@ pub fn init(app: &AppHandle) -> Result<(), String> {
         },
     };
     let emitter = app.clone();
-    let host = Arc::new(LibraryHost::new(
-        config,
-        AppHostSettings(app.clone()),
-        DeclineEveryDevice,
-        move |status| {
-            let _ = emitter.emit(STATUS_EVENT, status);
-        },
-    ));
+    let host = Arc::new(
+        LibraryHost::new(
+            config,
+            AppHostSettings(app.clone()),
+            DeclineEveryDevice,
+            move |status| {
+                let _ = emitter.emit(STATUS_EVENT, status);
+            },
+        )
+        .with_advertiser(advertise::Bonjour),
+    );
     app.manage(Arc::clone(&host));
     tauri::async_runtime::spawn(async move {
         host.apply().await;
@@ -769,6 +804,8 @@ fn clean_computer_name(raw: &str) -> Option<String> {
     let name = name.strip_suffix(".local").unwrap_or(name).trim();
     (!name.is_empty()).then(|| name.chars().take(64).collect())
 }
+
+mod advertise;
 
 #[cfg(test)]
 mod tests;

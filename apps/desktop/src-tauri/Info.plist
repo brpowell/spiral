@@ -7,5 +7,11 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Spiral uses your local network so your paired devices can find and play your library.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_spiral._tcp</string>
+	</array>
 </dict>
 </plist>

@@ -89,7 +89,7 @@ same-file = "1"
 unicode-normalization = "0.1"
 trash = "5"
 # The library host (Settings › Devices): serves the library to paired devices on the LAN.
-spiral-host-api = { path = "../../../libs/host-api" }
+spiral-host-api = { path = "../../../libs/host-api", features = ["bonjour"] }
 tokio = { version = "1", features = ["macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
 # The host's listeners: an IPv4 and an IPv6 socket, served as one.
 socket2 = "0.6"
