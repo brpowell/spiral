@@ -1,0 +1,239 @@
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { LibraryHostStatus, PairedDevice } from "@/types/libraryHost";
+import { DevicesSection } from "./DevicesSection";
+
+const tauri = vi.hoisted(() => ({
+  getLibraryHostStatus: vi.fn(),
+  setLibraryHostEnabled: vi.fn(),
+  listPairedDevices: vi.fn(),
+  revokePairedDevice: vi.fn(),
+  LIBRARY_HOST_STATUS_EVENT: "library-host://status",
+}));
+
+const events = vi.hoisted(() => ({
+  handlers: new Map<string, (event: { payload: unknown }) => void>(),
+}));
+
+vi.mock("@/lib/tauri", () => tauri);
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(
+    (name: string, handler: (event: { payload: unknown }) => void) => {
+      events.handlers.set(name, handler);
+      return Promise.resolve(() => events.handlers.delete(name));
+    },
+  ),
+}));
+
+const off: LibraryHostStatus = {
+  enabled: false,
+  running: false,
+  port: null,
+  addresses: [],
+  error: null,
+};
+
+const running: LibraryHostStatus = {
+  enabled: true,
+  running: true,
+  port: 47474,
+  addresses: ["192.168.1.20", "fd00::20"],
+  error: null,
+};
+
+const phone: PairedDevice = {
+  id: "dev-1",
+  name: "Bryan's iPhone",
+  pairedAtMs: Date.UTC(2026, 2, 3, 12, 0),
+  lastSeenAtMs: Date.UTC(2026, 2, 4, 12, 0),
+};
+
+/** Left behind by a pairing that timed out while storing. */
+const neverSeen: PairedDevice = {
+  id: "dev-2",
+  name: "<b>iPad</b>",
+  pairedAtMs: Date.UTC(2026, 2, 5, 12, 0),
+  lastSeenAtMs: null,
+};
+
+function emitStatus(status: LibraryHostStatus) {
+  const handler = events.handlers.get("library-host://status");
+  if (!handler) throw new Error("not listening for status");
+  act(() => handler({ payload: status }));
+}
+
+async function renderSection() {
+  render(<DevicesSection />);
+  // Loaded once the switch is usable.
+  await waitFor(() =>
+    expect(
+      screen.getByRole("switch", {
+        name: "Let devices on this network connect",
+      }),
+    ).not.toBeDisabled(),
+  );
+  return screen.getByRole("switch", {
+    name: "Let devices on this network connect",
+  });
+}
+
+describe("DevicesSection", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    events.handlers.clear();
+    tauri.getLibraryHostStatus.mockResolvedValue(off);
+    tauri.listPairedDevices.mockResolvedValue([]);
+    tauri.revokePairedDevice.mockResolvedValue(true);
+  });
+
+  it("is off by default and says so", async () => {
+    const toggle = await renderSection();
+    expect(toggle).not.toBeChecked();
+    expect(
+      screen.getByText("Off. Paired devices can't connect."),
+    ).toBeInTheDocument();
+    expect(screen.getByText("No devices are paired yet.")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /add device/i }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("turns the host on and shows its port and addresses", async () => {
+    tauri.setLibraryHostEnabled.mockResolvedValue(running);
+    const toggle = await renderSection();
+
+    fireEvent.click(toggle);
+    expect(tauri.setLibraryHostEnabled).toHaveBeenCalledWith(true);
+    expect(await screen.findByText("On, port 47474")).toBeInTheDocument();
+    expect(toggle).toBeChecked();
+    expect(screen.getByText("192.168.1.20")).toBeInTheDocument();
+    expect(screen.getByText("fd00::20")).toBeInTheDocument();
+  });
+
+  it("turns the host off", async () => {
+    tauri.getLibraryHostStatus.mockResolvedValue(running);
+    tauri.setLibraryHostEnabled.mockResolvedValue({
+      ...off,
+      port: 47474,
+    });
+    const toggle = await renderSection();
+    expect(toggle).toBeChecked();
+
+    fireEvent.click(toggle);
+    expect(tauri.setLibraryHostEnabled).toHaveBeenCalledWith(false);
+    expect(
+      await screen.findByText("Off. Paired devices can't connect."),
+    ).toBeInTheDocument();
+    expect(toggle).not.toBeChecked();
+    expect(screen.queryByText("On, port 47474")).not.toBeInTheDocument();
+  });
+
+  it("shows why the host isn't running, in plain words", async () => {
+    tauri.getLibraryHostStatus.mockResolvedValue({
+      ...off,
+      enabled: true,
+      port: 47474,
+      error: { kind: "portInUse", port: 47474 },
+    });
+    const toggle = await renderSection();
+    expect(toggle).toBeChecked();
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent("Not running");
+    expect(alert).toHaveTextContent(
+      "Port 47474 is in use by another app. Quit that app, then turn this off and on again.",
+    );
+  });
+
+  it("follows status events", async () => {
+    await renderSection();
+    emitStatus(running);
+    expect(screen.getByText("On, port 47474")).toBeInTheDocument();
+
+    emitStatus({
+      ...off,
+      enabled: true,
+      error: {
+        kind: "libraryMissing",
+        path: "/Music/Spiral/Library.db",
+      },
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Spiral can't find the library database at /Music/Spiral/Library.db.",
+    );
+    // Each status change reloads the device list too.
+    await waitFor(() =>
+      expect(tauri.listPairedDevices).toHaveBeenCalledTimes(3),
+    );
+  });
+
+  it("lists devices with their times, as plain text", async () => {
+    tauri.listPairedDevices.mockResolvedValue([phone, neverSeen]);
+    await renderSection();
+    const list = await screen.findByRole("list", { name: "Paired devices" });
+    const rows = within(list).getAllByRole("listitem");
+    expect(rows).toHaveLength(2);
+
+    expect(within(rows[0]).getByText("Bryan's iPhone")).toBeInTheDocument();
+    expect(rows[0]).toHaveTextContent(/Paired Mar 3, 2026/);
+    expect(rows[0]).toHaveTextContent(/Last seen Mar 4, 2026/);
+
+    // A name that looks like markup is shown as typed.
+    expect(within(rows[1]).getByText("<b>iPad</b>")).toBeInTheDocument();
+    expect(rows[1].querySelector("b")).toBeNull();
+    expect(rows[1]).toHaveTextContent("Never seen");
+  });
+
+  it("revokes a device only after it is confirmed", async () => {
+    tauri.listPairedDevices.mockResolvedValue([phone, neverSeen]);
+    await renderSection();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Revoke Bryan's iPhone" }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveTextContent(
+      "Bryan's iPhone will no longer be able to connect.",
+    );
+
+    // Cancel revokes nothing.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+    );
+    expect(tauri.revokePairedDevice).not.toHaveBeenCalled();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Revoke Bryan's iPhone" }),
+    );
+    tauri.listPairedDevices.mockResolvedValue([neverSeen]);
+    fireEvent.click(
+      within(await screen.findByRole("dialog")).getByRole("button", {
+        name: "Revoke",
+      }),
+    );
+    await waitFor(() =>
+      expect(tauri.revokePairedDevice).toHaveBeenCalledWith("dev-1"),
+    );
+    await waitFor(() =>
+      expect(screen.queryByText("Bryan's iPhone")).not.toBeInTheDocument(),
+    );
+    expect(screen.getByText("<b>iPad</b>")).toBeInTheDocument();
+  });
+
+  it("explains a device list it can't open", async () => {
+    tauri.listPairedDevices.mockRejectedValue({
+      kind: "devicesInUse",
+      path: "/x/devices.db",
+    });
+    await renderSection();
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Another program has Spiral's paired devices open.",
+    );
+  });
+});

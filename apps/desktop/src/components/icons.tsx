@@ -69,6 +69,7 @@ import {
   RotateCcwClock,
   Search,
   Settings,
+  Smartphone,
   Shuffle,
   SquareArrowOutUpRight,
   Star,
@@ -186,6 +187,7 @@ export const IconUndoClock = RotateCcwClock;
 export const IconDisconnected = GlobeX;
 export const IconPlus = Plus;
 export const IconSettings = Settings;
+export const IconSmartphone = Smartphone;
 export const IconMessagesSquare = MessagesSquare;
 export const IconStarOutline = Star;
 export const IconCompass = Compass;

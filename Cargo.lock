@@ -7,6 +7,7 @@ name = "Spiral"
 version = "1.2.0"
 dependencies = [
  "alac-encoder",
+ "axum",
  "base64 0.22.1",
  "block2",
  "cairo-rs",
@@ -21,6 +22,7 @@ dependencies = [
  "gtk",
  "hex",
  "id3",
+ "if-addrs",
  "image",
  "javascriptcore-rs",
  "libc",
@@ -45,7 +47,9 @@ dependencies = [
  "serde_json",
  "sha1",
  "sha2 0.10.9",
+ "socket2",
  "souvlaki",
+ "spiral-host-api",
  "spk-format",
  "symphonia",
  "sys-locale",
@@ -57,6 +61,7 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
  "tiny_http",
+ "tokio",
  "trash",
  "unicode-normalization",
  "uuid",
@@ -2751,6 +2756,16 @@ checksum = "cb68373c0d6620ef8105e855e7745e18b0d00d3bdb07fb532e434244cdb9a714"
 dependencies = [
  "icu_normalizer",
  "icu_properties",
+]
+
+[[package]]
+name = "if-addrs"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c0a05c691e1fae256cf7013d99dad472dc52d5543322761f83ec8d47eab40d2b"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

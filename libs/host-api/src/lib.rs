@@ -61,4 +61,4 @@ pub use pairing::{
 };
 pub use routes::{router, HostApi};
 pub use serve::{serve_connection, serve_tls, InvalidServeConfig, PeerIp, ServeConfig};
-pub use sqlite::SqliteHostLibrary;
+pub use sqlite::{SqliteHostLibrary, AUDIO_EXTENSIONS};
