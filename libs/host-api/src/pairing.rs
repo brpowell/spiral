@@ -255,6 +255,20 @@ impl PairingWindow {
         self.publish(&state);
     }
 
+    /// Closes the window opened as `generation`, checked and closed under
+    /// one lock, so a later opening is left alone. `false` if that opening
+    /// is no longer current or is closed already.
+    pub fn close_if(&self, generation: u64) -> bool {
+        let mut state = self.state();
+        self.expire(&mut state);
+        if state.generation != generation || matches!(state.phase, Phase::Closed) {
+            return false;
+        }
+        state.close(CloseReason::Closed);
+        self.publish(&state);
+        true
+    }
+
     pub fn status(&self) -> WindowStatus {
         let mut state = self.state();
         self.expire(&mut state);
@@ -323,6 +337,13 @@ impl PairingWindow {
         }
     }
 
+    /// Whether the window `generation` opened still confirms: not closed or
+    /// reopened since.
+    fn still_claimed(&self, generation: u64) -> bool {
+        let state = self.state();
+        state.generation == generation && matches!(state.phase, Phase::Confirming { .. })
+    }
+
     /// Closes the window `generation` opened, if it still confirms.
     fn close_claimed(&self, generation: u64, reason: CloseReason) -> bool {
         let mut state = self.state();
@@ -356,9 +377,7 @@ impl Claim {
         self.finished = true;
         let reason = match answer {
             Some(true) => {
-                let state = self.window.state();
-                let current = state.generation == self.generation
-                    && matches!(state.phase, Phase::Confirming { .. });
+                let current = self.window.still_claimed(self.generation);
                 return current.then(|| Approval {
                     window: Arc::clone(&self.window),
                     generation: self.generation,
@@ -387,6 +406,10 @@ impl Drop for Claim {
 /// An approved [`Claim`] while the device is stored. Closes the window as
 /// [`CloseReason::Paired`] on [`paired`](Self::paired), or as
 /// [`CloseReason::Failed`] if dropped first.
+///
+/// The host may close or reopen the window while the device is stored. The
+/// device may be handed its token only if [`paired`](Self::paired) returns
+/// `true`.
 pub(crate) struct Approval {
     window: Arc<PairingWindow>,
     generation: u64,
@@ -394,10 +417,21 @@ pub(crate) struct Approval {
 }
 
 impl Approval {
-    pub fn paired(mut self) {
+    /// Whether the window is still the one the secret opened, so storing
+    /// the device may go ahead. Checked again by [`paired`](Self::paired).
+    pub fn is_current(&self) -> bool {
+        self.window.still_claimed(self.generation)
+    }
+
+    /// The device was stored: closes the window as paired, checking under
+    /// the window's lock that it is still the one the secret opened. `false`
+    /// if the host closed or reopened it meanwhile: the pairing is refused,
+    /// and the caller must remove the device it stored.
+    #[must_use]
+    pub fn paired(mut self) -> bool {
         self.paired = true;
         self.window
-            .close_claimed(self.generation, CloseReason::Paired);
+            .close_claimed(self.generation, CloseReason::Paired)
     }
 }
 
@@ -513,7 +547,7 @@ mod tests {
         ));
         // Without the secret, confirming looks the same as closed.
         assert!(matches!(window.claim(&wrong()), Err(ClaimError::Closed)));
-        claim.answer(Some(true)).unwrap().paired();
+        assert!(claim.answer(Some(true)).unwrap().paired());
         assert_eq!(window.status(), WindowStatus::Closed);
         assert!(matches!(
             window.claim(&opened.secret),
@@ -646,7 +680,7 @@ mod tests {
 
         let claim = window.claim(&opened.secret).unwrap();
         assert_eq!(changes.borrow_and_update().status, WindowStatus::Confirming);
-        claim.answer(Some(true)).unwrap().paired();
+        assert!(claim.answer(Some(true)).unwrap().paired());
         let state = *changes.borrow_and_update();
         assert_eq!(state.status, WindowStatus::Closed);
         assert_eq!(state.close_reason, Some(CloseReason::Paired));
@@ -744,5 +778,49 @@ mod tests {
         assert_eq!(reason(&window), None);
         window.close();
         assert_eq!(reason(&window), Some(CloseReason::Closed));
+    }
+
+    #[test]
+    fn a_close_after_approval_refuses_the_pairing() {
+        let window = window(PairingConfig::default());
+        let opened = window.open().unwrap();
+        let approval = window
+            .claim(&opened.secret)
+            .unwrap()
+            .answer(Some(true))
+            .unwrap();
+        window.close();
+        assert!(!approval.is_current());
+        assert!(!approval.paired());
+        assert_eq!(reason(&window), Some(CloseReason::Closed));
+    }
+
+    #[test]
+    fn a_reopen_after_approval_refuses_the_pairing_and_keeps_the_new_window() {
+        let window = window(PairingConfig::default());
+        let first = window.open().unwrap();
+        let approval = window
+            .claim(&first.secret)
+            .unwrap()
+            .answer(Some(true))
+            .unwrap();
+        let second = window.open().unwrap();
+        assert!(!approval.paired());
+        assert!(matches!(window.status(), WindowStatus::Open { .. }));
+        assert_eq!(reason(&window), None);
+        window.claim(&second.secret).unwrap().answer(Some(false));
+    }
+
+    #[test]
+    fn close_if_closes_only_its_own_generation() {
+        let window = window(PairingConfig::default());
+        let first = window.open().unwrap();
+        let second = window.open().unwrap();
+        assert!(!window.close_if(first.generation));
+        assert!(matches!(window.status(), WindowStatus::Open { .. }));
+        assert!(window.close_if(second.generation));
+        assert_eq!(reason(&window), Some(CloseReason::Closed));
+        // Closed already.
+        assert!(!window.close_if(second.generation));
     }
 }

@@ -408,6 +408,9 @@ impl LibraryHost {
     }
 
     async fn start(&self, wanted: &HostWanted) -> Result<Running, HostError> {
+        // A new server starts with the window closed, whatever opened it
+        // since the last stop.
+        self.window.close();
         self.config
             .serve
             .validate()
@@ -645,16 +648,7 @@ fn lan_addresses(v6: bool) -> Vec<String> {
 }
 
 fn is_lan_address(ip: &IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => !v4.is_loopback() && !v4.is_link_local() && !v4.is_unspecified(),
-        IpAddr::V6(v6) => {
-            !v6.is_loopback()
-                && !v6.is_unspecified()
-                && !v6.is_multicast()
-                // fe80::/10 needs a scope id a device can't use.
-                && (v6.segments()[0] & 0xffc0) != 0xfe80
-        }
-    }
+    spiral_host_api::advertise::is_lan_address(ip)
 }
 
 /// The host's settings in `settings.json`, with the library from the

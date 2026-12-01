@@ -1,10 +1,8 @@
-//! The Bonjour advertiser against a real mDNS responder on this machine.
+//! The Bonjour advertiser against the system's mDNS responder.
 #![cfg(feature = "bonjour")]
 
-use mdns_sd::{ServiceDaemon, ServiceEvent};
 use spiral_host_api::advertise::ADVERTISE_STOP_TIMEOUT;
-use spiral_host_api::{AdvertiseConfig, Advertiser};
-use spiral_sync::discovery::{pin_hint, SERVICE_TYPE};
+use spiral_host_api::{AdvertiseConfig, AdvertiseError, Advertiser};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::time::{Duration, Instant};
 
@@ -29,9 +27,26 @@ fn unique_name(label: &str) -> String {
     )
 }
 
+/// Starts, or `None` where there is nothing to advertise on (a runner with
+/// no LAN interface) or no system responder to use (Linux).
+fn start(config: &AdvertiseConfig) -> Option<Advertiser> {
+    match Advertiser::start(config) {
+        Ok(advertiser) => Some(advertiser),
+        Err(AdvertiseError::NoLanInterface) => {
+            eprintln!("no LAN interface here: skipping");
+            None
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
+        Err(AdvertiseError::Unsupported) => None,
+        Err(e) => panic!("advertising failed: {e}"),
+    }
+}
+
 #[test]
 fn stop_unregisters_within_its_bound() {
-    let advertiser = Advertiser::start(&config(&unique_name("stop"), [3; 32])).unwrap();
+    let Some(advertiser) = start(&config(&unique_name("stop"), [3; 32])) else {
+        return;
+    };
     assert!(advertiser.fullname().ends_with("._spiral._tcp.local."));
     let started = Instant::now();
     advertiser.stop();
@@ -44,59 +59,74 @@ fn stop_unregisters_within_its_bound() {
 
 #[test]
 fn drop_without_stop_does_not_block() {
-    let advertiser = Advertiser::start(&config(&unique_name("drop"), [4; 32])).unwrap();
+    let Some(advertiser) = start(&config(&unique_name("drop"), [4; 32])) else {
+        return;
+    };
     let started = Instant::now();
     drop(advertiser);
     assert!(started.elapsed() < Duration::from_millis(100));
 }
 
-/// Browses for the service from a second responder on this machine: found
-/// with its TXT records, then removed on stop. Ignored by default: it needs a
-/// network interface with multicast, which CI runners may not have. Run it
-/// with `cargo test -p spiral-host-api --features bonjour -- --ignored`.
+/// Looks the service up with `dns-sd -L`: found with its port and TXT
+/// records, then gone once stopped. Ignored by default: it needs a LAN
+/// interface. Run it with
+/// `cargo test -p spiral-host-api --features bonjour -- --ignored`.
+#[cfg(target_os = "macos")]
 #[test]
-#[ignore = "needs a LAN interface with multicast"]
-fn a_browser_sees_it_come_and_go() {
+#[ignore = "needs a LAN interface"]
+fn dns_sd_sees_it_come_and_go() {
+    use spiral_sync::discovery::pin_hint;
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    use std::sync::mpsc;
+
     let name = unique_name("browse");
     let pin = [9u8; 32];
-    let browser = ServiceDaemon::new().unwrap();
-    let events = browser.browse(&format!("{SERVICE_TYPE}.local.")).unwrap();
-    let advertiser = Advertiser::start(&config(&name, pin)).unwrap();
-    let fullname = advertiser.fullname().to_string();
+    let advertiser = start(&config(&name, pin)).expect("advertising started");
 
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let resolved = loop {
-        let left = deadline.saturating_duration_since(Instant::now());
-        match events
-            .recv_timeout(left)
-            .expect("service not resolved in time")
-        {
-            ServiceEvent::ServiceResolved(service) if service.get_fullname() == fullname => {
-                break service
+    // `dns-sd -L` resolves the instance and keeps printing changes.
+    let mut lookup = Command::new("dns-sd")
+        .args(["-L", &name, "_spiral._tcp", "local"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let (lines, received) = mpsc::channel();
+    let stdout = lookup.stdout.take().unwrap();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if lines.send(line).is_err() {
+                break;
             }
-            _ => {}
+        }
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let found = loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let line = received.recv_timeout(left).expect("not resolved in time");
+        if line.contains("can be reached at") {
+            // The TXT record follows on the next line.
+            let txt = received.recv_timeout(Duration::from_secs(2)).unwrap();
+            break format!("{line}\n{txt}");
         }
     };
-    assert_eq!(resolved.get_port(), 47474);
-    assert_eq!(resolved.get_property_val_str("v"), Some("1"));
-    assert_eq!(
-        resolved.get_property_val_str("ph"),
-        Some(pin_hint(&pin).as_str())
-    );
-    assert_eq!(resolved.get_properties().len(), 2);
-    assert!(resolved
-        .get_addresses()
-        .iter()
-        .all(|ip| !ip.to_ip_addr().is_loopback()));
+    let _ = lookup.kill();
+    let _ = lookup.wait();
+    assert!(found.contains(":47474"), "{found}");
+    assert!(found.contains("v=1"), "{found}");
+    assert!(found.contains(&format!("ph={}", pin_hint(&pin))), "{found}");
 
     advertiser.stop();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let left = deadline.saturating_duration_since(Instant::now());
-        match events.recv_timeout(left).expect("no goodbye seen in time") {
-            ServiceEvent::ServiceRemoved(_, removed) if removed == fullname => break,
-            _ => {}
-        }
-    }
-    let _ = browser.shutdown();
+    // Gone: a browse may still replay it from the responder's cache, but its
+    // last word on it is a removal.
+    let mut browse = Command::new("dns-sd")
+        .args(["-B", "_spiral._tcp", "local"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_secs(3));
+    let _ = browse.kill();
+    let output = browse.wait_with_output().unwrap();
+    let listed = String::from_utf8_lossy(&output.stdout);
+    let last = listed.lines().rfind(|l| l.contains(&name));
+    assert!(last.is_none_or(|l| l.contains(" Rmv ")), "{listed}");
 }
