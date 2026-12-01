@@ -6,6 +6,9 @@
 //! changes since the rev it last applied. [`plan_sync`] decides which of the
 //! two a client needs; the host runs it on every changes request too.
 //!
+//! Pairing (`PairingInvite`, `PairRequest`, `PairResponse`) is how a client
+//! gets the host's key pin and its own bearer token in the first place.
+//!
 //! This crate holds plain data and logic only: no transport, UI or runtime.
 //! Requests and responses are serde types, so any transport can carry them.
 //! The `host` feature adds `host_db`, which reads them from a host's SQLite
@@ -14,11 +17,17 @@
 #[cfg(feature = "host")]
 pub mod host_db;
 mod ids;
+mod pairing;
 mod plan;
 mod protocol;
 mod records;
 
 pub use ids::{LibraryId, Rev};
+pub use pairing::{
+    clean_device_name, InviteError, PairRequest, PairResponse, PairingInvite, PairingSecret,
+    INVITE_URI_PREFIX, MAX_DEVICE_NAME_CHARS, MAX_INVITE_HOSTS, MAX_MARKS_PER_CHARACTER,
+    PAIRING_VERSION,
+};
 pub use plan::{plan_sync, ResnapshotReason, SyncAction};
 pub use protocol::{Change, ChangeSet, ChangesResponse, HostState, Snapshot, SyncCursor};
 pub use records::{

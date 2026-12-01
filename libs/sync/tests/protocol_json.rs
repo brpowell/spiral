@@ -322,3 +322,47 @@ fn sync_actions_and_reasons() {
         );
     }
 }
+
+#[test]
+fn pairing_request_and_response() {
+    // 32 bytes of 0x09 as unpadded base64url.
+    let secret = "CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk";
+    pins(
+        &PairRequest {
+            secret: PairingSecret::from_bytes([9; 32]),
+            device_name: "Bryan's iPhone".into(),
+        },
+        json!({ "secret": secret, "device_name": "Bryan's iPhone" }),
+    );
+    pins(
+        &PairResponse {
+            device_id: "0193a000-0000-7000-8000-000000000001".into(),
+            token: "token".into(),
+            library_id: LibraryId::new("lib"),
+            host_name: "Studio Mac".into(),
+        },
+        json!({
+            "device_id": "0193a000-0000-7000-8000-000000000001",
+            "token": "token",
+            "library_id": "lib",
+            "host_name": "Studio Mac",
+        }),
+    );
+}
+
+#[test]
+fn a_malformed_pairing_secret_is_rejected() {
+    for secret in [
+        json!(""),
+        json!("short"),
+        json!("CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk="),
+        json!("CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQ+"),
+        json!(42),
+    ] {
+        let body = json!({ "secret": secret, "device_name": "x" });
+        assert!(
+            serde_json::from_value::<PairRequest>(body.clone()).is_err(),
+            "{body}"
+        );
+    }
+}

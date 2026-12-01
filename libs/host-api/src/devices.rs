@@ -1,0 +1,690 @@
+//! Paired devices and their tokens.
+//!
+//! [`DeviceStore`] keeps the paired devices in `devices.db`, next to the host
+//! identity and never in the Spiral folder. For each device it stores an id,
+//! the name it paired with, the SHA-256 of its token and when it paired and
+//! was last seen. The token itself is handed to the device once, when it
+//! pairs, and never stored: a copy of the file can't be used to sign in.
+//!
+//! [`DeviceAuth`] checks bearer tokens against the store. It looks hashes up
+//! in an index the store keeps in memory, in step with every write, so a
+//! request never waits on SQLite and a revoke holds from the very next
+//! request.
+
+use crate::auth::{AuthFuture, AuthedDevice, Authenticator};
+use crate::private_files::{
+    check_folder, create_private_dir, create_private_file, open_private_file, FileError,
+};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
+use ring::rand::{SecureRandom, SystemRandom};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
+use std::collections::HashMap;
+use std::fmt;
+use std::fs::{File, TryLockError};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// The database [`DeviceStore::open`] uses.
+pub const DEVICES_FILE: &str = "devices.db";
+
+/// The schema version this build writes, in `PRAGMA user_version`.
+const SCHEMA_VERSION: i64 = 1;
+
+const SCHEMA: &str = "
+CREATE TABLE devices (
+    id TEXT PRIMARY KEY NOT NULL,
+    name TEXT NOT NULL,
+    token_sha256 BLOB NOT NULL UNIQUE CHECK (length(token_sha256) = 32),
+    created_at_ms INTEGER NOT NULL,
+    last_seen_at_ms INTEGER
+);
+";
+
+/// How stale a device's stored last-seen time may get. Requests within
+/// this of the last write don't write again.
+const LAST_SEEN_EVERY: Duration = Duration::from_secs(60);
+
+/// A paired device as the host lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PairedDevice {
+    pub id: String,
+    /// The name it paired with, cleaned by
+    /// [`clean_device_name`](spiral_sync::clean_device_name).
+    pub name: String,
+    /// When it paired, in Unix milliseconds.
+    pub created_at_ms: i64,
+    /// Its last authenticated request, in Unix milliseconds, to within
+    /// a minute. `None` until it makes one.
+    pub last_seen_at_ms: Option<i64>,
+}
+
+/// A device just added, with its token. The token exists only here: hand it
+/// to the device and drop it.
+pub struct IssuedDevice {
+    pub device: PairedDevice,
+    pub token: String,
+}
+
+impl fmt::Debug for IssuedDevice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("IssuedDevice")
+            .field("device", &self.device)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Why the device store couldn't be opened or written.
+#[derive(Debug)]
+pub enum DeviceStoreError {
+    /// Creating or opening the file or its folder failed.
+    Io { path: PathBuf, source: io::Error },
+    /// The file or its folder could be changed by someone else. Nothing was
+    /// changed; `reason` says how to fix it.
+    Insecure { path: PathBuf, reason: String },
+    /// The database was written by a newer build.
+    NewerSchema { path: PathBuf, version: i64 },
+    /// SQLite failed.
+    Database(rusqlite::Error),
+    /// The system has no randomness to make a token with.
+    Random,
+    /// Another `DeviceStore` has the file open, in this process or another.
+    InUse { path: PathBuf },
+}
+
+impl fmt::Display for DeviceStoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            DeviceStoreError::Io { path, source } => write!(f, "{}: {source}", path.display()),
+            DeviceStoreError::Insecure { path, reason } => write!(
+                f,
+                "refusing the paired devices at {}: {reason}",
+                path.display()
+            ),
+            DeviceStoreError::NewerSchema { path, version } => write!(
+                f,
+                "{} was written by a newer version of Spiral (schema {version})",
+                path.display()
+            ),
+            DeviceStoreError::Database(e) => write!(f, "paired devices database: {e}"),
+            DeviceStoreError::Random => f.write_str("the system random number generator failed"),
+            DeviceStoreError::InUse { path } => write!(
+                f,
+                "{} is already open in another device store; a host keeps one and shares it",
+                path.display()
+            ),
+        }
+    }
+}
+
+impl std::error::Error for DeviceStoreError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            DeviceStoreError::Io { source, .. } => Some(source),
+            DeviceStoreError::Database(e) => Some(e),
+            _ => None,
+        }
+    }
+}
+
+impl From<FileError> for DeviceStoreError {
+    fn from(e: FileError) -> Self {
+        match e {
+            FileError::Io { path, source } => DeviceStoreError::Io { path, source },
+            FileError::Insecure { path, reason } => DeviceStoreError::Insecure { path, reason },
+        }
+    }
+}
+
+impl From<rusqlite::Error> for DeviceStoreError {
+    fn from(e: rusqlite::Error) -> Self {
+        DeviceStoreError::Database(e)
+    }
+}
+
+/// The SHA-256 of a token, as the store keys devices by it.
+///
+/// A token is 256 random bits, so a plain hash is enough: there is nothing
+/// to brute-force that a slow hash would protect.
+pub fn token_sha256(token: &str) -> [u8; 32] {
+    let digest = ring::digest::digest(&ring::digest::SHA256, token.as_bytes());
+    digest.as_ref().try_into().expect("SHA-256 is 32 bytes")
+}
+
+/// What the index holds per token hash.
+struct Indexed {
+    device_id: String,
+    /// The last-seen time last written, or `None`.
+    last_seen_at_ms: Option<i64>,
+}
+
+/// The paired devices in `devices.db`. Every method is synchronous and
+/// may touch the disk, except [`device_for_token_hash`]
+/// (Self::device_for_token_hash), which reads only memory. From async code,
+/// call the others on a blocking thread.
+///
+/// A host opens one `DeviceStore` and shares it, in an `Arc`, between the
+/// server ([`DeviceAuth`], [`Pairing`](crate::Pairing)) and its UI (list and
+/// revoke). Each store keeps its own index of tokens, so two would drift
+/// apart: a token revoked through one would still work through the other.
+/// While a store is open, a second open of the same file, in this process
+/// or another, fails with [`DeviceStoreError::InUse`].
+pub struct DeviceStore {
+    path: PathBuf,
+    conn: Mutex<Connection>,
+    /// Token hash to device, for every row in `devices`. Changed only while
+    /// `conn` is locked, right after the row it mirrors.
+    index: Mutex<HashMap<[u8; 32], Indexed>>,
+    random: SystemRandom,
+    /// The exclusive lock on [`lock_path`], held while the store is open.
+    /// Last, so the database closes before the lock is let go.
+    _lock: File,
+}
+
+impl fmt::Debug for DeviceStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DeviceStore")
+            .field("path", &self.path)
+            .finish_non_exhaustive()
+    }
+}
+
+impl DeviceStore {
+    /// Opens [`DEVICES_FILE`] in `dir`, creating both if needed. Use the
+    /// folder that holds the host identity.
+    pub fn open(dir: &Path) -> Result<Self, DeviceStoreError> {
+        Self::open_file(&dir.join(DEVICES_FILE))
+    }
+
+    /// Opens the database at `path`, creating it and its folder if needed.
+    ///
+    /// The file and its folder get the same checks as the host identity
+    /// key: on Unix the folder must be the current user's and writable only
+    /// by them, and the file a regular file (not a symlink) of theirs with
+    /// mode 0600. A new file is created 0600, and SQLite gives its journal
+    /// the same mode. Anything that fails a check is an error and is left
+    /// as it is.
+    pub fn open_file(path: &Path) -> Result<Self, DeviceStoreError> {
+        let dir = match path.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent,
+            _ => Path::new("."),
+        };
+        create_private_dir(dir)?;
+        check_folder(dir)?;
+        let lock = lock_store(path)?;
+        create_private_file(path)?;
+        // Checked, then opened by SQLite without following a symlink.
+        open_private_file(path)?.ok_or_else(|| DeviceStoreError::Io {
+            path: path.to_path_buf(),
+            source: io::ErrorKind::NotFound.into(),
+        })?;
+        // SQLite's no-follow refuses a symlink anywhere in the path, so it
+        // gets the folder resolved (the folder passed its checks above).
+        let file_name = path.file_name().ok_or_else(|| DeviceStoreError::Io {
+            path: path.to_path_buf(),
+            source: io::ErrorKind::InvalidInput.into(),
+        })?;
+        let resolved = std::fs::canonicalize(dir)
+            .map_err(|source| DeviceStoreError::Io {
+                path: dir.to_path_buf(),
+                source,
+            })?
+            .join(file_name);
+        let conn = Connection::open_with_flags(
+            &resolved,
+            OpenFlags::SQLITE_OPEN_READ_WRITE
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX
+                | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?;
+        conn.busy_timeout(Duration::from_secs(5))?;
+        migrate(&conn, path)?;
+        let index = load_index(&conn)?;
+        Ok(DeviceStore {
+            path: path.to_path_buf(),
+            conn: Mutex::new(conn),
+            index: Mutex::new(index),
+            random: SystemRandom::new(),
+            _lock: lock,
+        })
+    }
+
+    /// The database file.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Adds a device named `name` with a new id and a new 256-bit token,
+    /// and returns both. The caller cleans the name first, with
+    /// [`clean_device_name`](spiral_sync::clean_device_name). The token
+    /// works as soon as this returns.
+    pub fn issue(&self, name: &str) -> Result<IssuedDevice, DeviceStoreError> {
+        let mut bytes = [0u8; 32];
+        self.random
+            .fill(&mut bytes)
+            .map_err(|_| DeviceStoreError::Random)?;
+        let token = URL_SAFE_NO_PAD.encode(bytes);
+        let hash = token_sha256(&token);
+        let device = PairedDevice {
+            id: uuid::Uuid::now_v7().to_string(),
+            name: name.to_string(),
+            created_at_ms: now_ms(),
+            last_seen_at_ms: None,
+        };
+        let conn = self.conn();
+        conn.execute(
+            "INSERT INTO devices (id, name, token_sha256, created_at_ms) VALUES (?1, ?2, ?3, ?4)",
+            params![device.id, device.name, &hash[..], device.created_at_ms],
+        )?;
+        self.index().insert(
+            hash,
+            Indexed {
+                device_id: device.id.clone(),
+                last_seen_at_ms: None,
+            },
+        );
+        drop(conn);
+        Ok(IssuedDevice { device, token })
+    }
+
+    /// Every paired device, oldest first. Last-seen times can lag by up
+    /// to a minute.
+    pub fn list(&self) -> Result<Vec<PairedDevice>, DeviceStoreError> {
+        let conn = self.conn();
+        let mut statement = conn.prepare(
+            "SELECT id, name, created_at_ms, last_seen_at_ms FROM devices \
+             ORDER BY created_at_ms, id",
+        )?;
+        let devices = statement
+            .query_map([], |row| {
+                Ok(PairedDevice {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    created_at_ms: row.get(2)?,
+                    last_seen_at_ms: row.get(3)?,
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(devices)
+    }
+
+    /// Removes a device, so its token stops working from the next request.
+    /// `false` if there was no such device.
+    pub fn revoke(&self, device_id: &str) -> Result<bool, DeviceStoreError> {
+        let conn = self.conn();
+        let hash: Option<Vec<u8>> = conn
+            .query_row(
+                "DELETE FROM devices WHERE id = ?1 RETURNING token_sha256",
+                [device_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(hash) = hash else {
+            return Ok(false);
+        };
+        let mut index = self.index();
+        match <[u8; 32]>::try_from(hash.as_slice()) {
+            Ok(hash) => {
+                index.remove(&hash);
+            }
+            // The CHECK constraint rules this out; drop by id regardless.
+            Err(_) => index.retain(|_, entry| entry.device_id != device_id),
+        }
+        Ok(true)
+    }
+
+    /// The device whose token hashes to `hash`, from memory.
+    pub fn device_for_token_hash(&self, hash: &[u8; 32]) -> Option<String> {
+        self.index().get(hash).map(|entry| entry.device_id.clone())
+    }
+
+    /// Like [`device_for_token_hash`](Self::device_for_token_hash), and
+    /// notes that the device was seen at `now_ms`. Returns the time to
+    /// store too, when the stored one is over [`LAST_SEEN_EVERY`] old.
+    fn seen(&self, hash: &[u8; 32], now_ms: i64) -> Option<(String, Option<i64>)> {
+        let mut index = self.index();
+        let entry = index.get_mut(hash)?;
+        let due = entry
+            .last_seen_at_ms
+            .is_none_or(|last| now_ms.saturating_sub(last) >= LAST_SEEN_EVERY.as_millis() as i64);
+        let write = due.then(|| {
+            entry.last_seen_at_ms = Some(now_ms);
+            now_ms
+        });
+        Some((entry.device_id.clone(), write))
+    }
+
+    fn store_last_seen(&self, device_id: &str, at_ms: i64) -> Result<(), DeviceStoreError> {
+        // A device revoked meanwhile matches no row.
+        self.conn().execute(
+            "UPDATE devices SET last_seen_at_ms = max(coalesce(last_seen_at_ms, 0), ?2) \
+             WHERE id = ?1",
+            params![device_id, at_ms],
+        )?;
+        Ok(())
+    }
+
+    fn conn(&self) -> MutexGuard<'_, Connection> {
+        self.conn.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn index(&self) -> MutexGuard<'_, HashMap<[u8; 32], Indexed>> {
+        self.index.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// The lock file next to a store's database: `devices.db.lock`.
+fn lock_path(path: &Path) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".lock");
+    path.with_file_name(name)
+}
+
+/// Takes the store's exclusive lock, on a private lock file next to the
+/// database, or fails with [`DeviceStoreError::InUse`] without waiting.
+fn lock_store(path: &Path) -> Result<File, DeviceStoreError> {
+    let lock_path = lock_path(path);
+    create_private_file(&lock_path)?;
+    let file = open_private_file(&lock_path)?.ok_or_else(|| DeviceStoreError::Io {
+        path: lock_path.clone(),
+        source: io::ErrorKind::NotFound.into(),
+    })?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => Err(DeviceStoreError::InUse {
+            path: path.to_path_buf(),
+        }),
+        Err(TryLockError::Error(source)) => Err(DeviceStoreError::Io {
+            path: lock_path,
+            source,
+        }),
+    }
+}
+
+fn migrate(conn: &Connection, path: &Path) -> Result<(), DeviceStoreError> {
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    match version {
+        0 => {
+            conn.execute_batch(&format!(
+                "BEGIN IMMEDIATE; {SCHEMA} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+            ))
+            .inspect_err(|_| {
+                let _ = conn.execute_batch("ROLLBACK");
+            })?;
+            Ok(())
+        }
+        SCHEMA_VERSION => Ok(()),
+        version => Err(DeviceStoreError::NewerSchema {
+            path: path.to_path_buf(),
+            version,
+        }),
+    }
+}
+
+fn load_index(conn: &Connection) -> Result<HashMap<[u8; 32], Indexed>, DeviceStoreError> {
+    let mut statement = conn.prepare("SELECT token_sha256, id, last_seen_at_ms FROM devices")?;
+    let rows = statement.query_map([], |row| {
+        Ok((
+            row.get::<_, Vec<u8>>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, Option<i64>>(2)?,
+        ))
+    })?;
+    let mut index = HashMap::new();
+    for row in rows {
+        let (hash, device_id, last_seen_at_ms) = row?;
+        let Ok(hash) = <[u8; 32]>::try_from(hash.as_slice()) else {
+            continue;
+        };
+        index.insert(
+            hash,
+            Indexed {
+                device_id,
+                last_seen_at_ms,
+            },
+        );
+    }
+    Ok(index)
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// Accepts the tokens of the devices in a [`DeviceStore`]. A request
+/// authenticates as the paired device's id.
+///
+/// The lookup is a SHA-256 and a hash map read, with no I/O. At most once a
+/// minute per device it also stores the device's last-seen time, on a
+/// blocking thread, without holding up the request.
+#[derive(Debug, Clone)]
+pub struct DeviceAuth {
+    store: Arc<DeviceStore>,
+}
+
+impl DeviceAuth {
+    pub fn new(store: Arc<DeviceStore>) -> Self {
+        DeviceAuth { store }
+    }
+}
+
+impl Authenticator for DeviceAuth {
+    fn authenticate<'a>(&'a self, token: &'a str) -> AuthFuture<'a> {
+        let found = self.store.seen(&token_sha256(token), now_ms());
+        let device = found.map(|(device_id, write)| {
+            if let (Some(at_ms), Ok(runtime)) = (write, tokio::runtime::Handle::try_current()) {
+                let store = Arc::clone(&self.store);
+                let id = device_id.clone();
+                runtime.spawn_blocking(move || {
+                    if let Err(e) = store.store_last_seen(&id, at_ms) {
+                        tracing::debug!(error = %e, "couldn't store a device's last-seen time");
+                    }
+                });
+            }
+            AuthedDevice { device_id }
+        });
+        Box::pin(std::future::ready(device))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn issued_tokens_authenticate_until_revoked() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = DeviceStore::open(dir.path()).unwrap();
+        let phone = store.issue("Phone").unwrap();
+        let tablet = store.issue("Tablet").unwrap();
+        assert_ne!(phone.token, tablet.token);
+        assert_ne!(phone.device.id, tablet.device.id);
+        assert_eq!(phone.token.len(), 43);
+
+        let hash = token_sha256(&phone.token);
+        assert_eq!(
+            store.device_for_token_hash(&hash),
+            Some(phone.device.id.clone())
+        );
+        assert_eq!(
+            store
+                .list()
+                .unwrap()
+                .iter()
+                .map(|d| d.name.as_str())
+                .collect::<Vec<_>>(),
+            ["Phone", "Tablet"]
+        );
+
+        assert!(store.revoke(&phone.device.id).unwrap());
+        assert!(!store.revoke(&phone.device.id).unwrap());
+        assert_eq!(store.device_for_token_hash(&hash), None);
+        assert_eq!(
+            store.device_for_token_hash(&token_sha256(&tablet.token)),
+            Some(tablet.device.id.clone())
+        );
+        assert_eq!(store.list().unwrap(), [tablet.device]);
+    }
+
+    #[test]
+    fn devices_survive_a_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let issued = DeviceStore::open(dir.path())
+            .unwrap()
+            .issue("Phone")
+            .unwrap();
+        let store = DeviceStore::open(dir.path()).unwrap();
+        assert_eq!(
+            store.device_for_token_hash(&token_sha256(&issued.token)),
+            Some(issued.device.id.clone())
+        );
+        assert_eq!(store.list().unwrap(), [issued.device]);
+    }
+
+    #[test]
+    fn the_file_never_holds_a_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = DeviceStore::open(dir.path()).unwrap();
+        let issued = store.issue("Phone").unwrap();
+        let bytes = std::fs::read(store.path()).unwrap();
+        let contains = |needle: &[u8]| bytes.windows(needle.len()).any(|w| w == needle);
+        assert!(!contains(issued.token.as_bytes()));
+        assert!(!contains(&URL_SAFE_NO_PAD.decode(&issued.token).unwrap()));
+        assert!(contains(&token_sha256(&issued.token)));
+        assert!(!format!("{issued:?}").contains(&issued.token));
+    }
+
+    #[test]
+    fn last_seen_is_written_at_most_once_a_minute() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = DeviceStore::open(dir.path()).unwrap();
+        let issued = store.issue("Phone").unwrap();
+        let hash = token_sha256(&issued.token);
+        let id = issued.device.id.clone();
+        assert_eq!(
+            store.seen(&hash, 1_000_000),
+            Some((id.clone(), Some(1_000_000)))
+        );
+        assert_eq!(store.seen(&hash, 1_059_999), Some((id.clone(), None)));
+        assert_eq!(
+            store.seen(&hash, 1_060_000),
+            Some((id.clone(), Some(1_060_000)))
+        );
+        assert_eq!(store.seen(&[0; 32], 1_060_000), None);
+
+        store.store_last_seen(&id, 1_060_000).unwrap();
+        // An older write landing late doesn't move it back.
+        store.store_last_seen(&id, 1_000_000).unwrap();
+        assert_eq!(store.list().unwrap()[0].last_seen_at_ms, Some(1_060_000));
+        // Reopened, the index starts from what was stored.
+        drop(store);
+        let store = DeviceStore::open(dir.path()).unwrap();
+        assert_eq!(store.seen(&hash, 1_070_000), Some((id, None)));
+    }
+
+    #[tokio::test]
+    async fn device_auth_follows_the_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(DeviceStore::open(dir.path()).unwrap());
+        let auth = DeviceAuth::new(Arc::clone(&store));
+        let issued = store.issue("Phone").unwrap();
+        assert_eq!(
+            auth.authenticate(&issued.token).await,
+            Some(AuthedDevice {
+                device_id: issued.device.id.clone()
+            })
+        );
+        assert_eq!(auth.authenticate("not-a-token").await, None);
+        assert_eq!(auth.authenticate("").await, None);
+        store.revoke(&issued.device.id).unwrap();
+        assert_eq!(auth.authenticate(&issued.token).await, None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_database_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("host");
+        let store = DeviceStore::open(&dir).unwrap();
+        store.issue("Phone").unwrap();
+        assert_eq!(mode(&dir.join(DEVICES_FILE)), 0o600);
+        assert_eq!(mode(&dir), 0o700);
+        // SQLite's journal, while it exists, takes the database's mode.
+        assert!(std::fs::read_dir(&dir).unwrap().all(|entry| {
+            let path = entry.unwrap().path();
+            mode(&path) == 0o600
+        }));
+    }
+
+    /// The same refusals as the identity key, through the shared checks.
+    #[cfg(unix)]
+    #[test]
+    fn a_database_others_could_control_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let set_mode = |p: &Path, mode| {
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap()
+        };
+        let root = tempfile::tempdir().unwrap();
+
+        let readable = root.path().join("readable");
+        DeviceStore::open(&readable).unwrap();
+        set_mode(&readable.join(DEVICES_FILE), 0o644);
+        let err = DeviceStore::open(&readable).unwrap_err();
+        assert!(err.to_string().contains("chmod 600"), "{err}");
+
+        let shared = root.path().join("shared");
+        std::fs::create_dir(&shared).unwrap();
+        set_mode(&shared, 0o777);
+        let err = DeviceStore::open(&shared).unwrap_err();
+        assert!(err.to_string().contains("chmod 700"), "{err}");
+        assert!(!shared.join(DEVICES_FILE).exists());
+
+        let linked = root.path().join("linked");
+        std::fs::create_dir(&linked).unwrap();
+        set_mode(&linked, 0o700);
+        let elsewhere = root.path().join("elsewhere.db");
+        std::os::unix::fs::symlink(&elsewhere, linked.join(DEVICES_FILE)).unwrap();
+        let err = DeviceStore::open(&linked).unwrap_err();
+        assert!(err.to_string().contains("symbolic link"), "{err}");
+        assert!(!elsewhere.exists(), "the link's target is never created");
+    }
+
+    /// Two stores on one file would each keep their own token index, so a
+    /// revoke through one would miss the other. The second open fails.
+    #[test]
+    fn only_one_store_opens_a_file_at_a_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = DeviceStore::open(dir.path()).unwrap();
+        let err = DeviceStore::open(dir.path()).unwrap_err();
+        assert!(matches!(err, DeviceStoreError::InUse { .. }), "{err}");
+        assert!(err.to_string().contains("shares it"), "{err}");
+        // The refused open changed nothing; the first store still works.
+        let issued = store.issue("Phone").unwrap();
+        assert!(store.revoke(&issued.device.id).unwrap());
+        // Once it is closed, the file opens again.
+        drop(store);
+        DeviceStore::open(dir.path()).unwrap();
+    }
+
+    #[test]
+    fn a_newer_schema_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = DeviceStore::open(dir.path()).unwrap();
+        store
+            .conn()
+            .execute_batch("PRAGMA user_version = 99")
+            .unwrap();
+        drop(store);
+        let err = DeviceStore::open(dir.path()).unwrap_err();
+        assert!(
+            matches!(err, DeviceStoreError::NewerSchema { version: 99, .. }),
+            "{err}"
+        );
+    }
+}

@@ -13,6 +13,10 @@ publish = false
 host = ["dep:rusqlite", "dep:serde_json"]
 
 [dependencies]
+# Pairing invites and secrets are unpadded base64url.
+base64 = "0.22"
+# General categories, so device names drop every invisible format character.
+unicode-general-category = "1"
 serde = { version = "1", features = ["derive"] }
 # Must match the desktop crate's version: two bundled `libsqlite3-sys` can't link in one workspace.
 rusqlite = { version = "0.32", features = ["bundled"], optional = true }
