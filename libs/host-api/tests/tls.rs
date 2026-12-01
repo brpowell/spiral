@@ -1,7 +1,7 @@
 //! The API served over TLS by `serve_tls`, called by a real TLS client that
 //! trusts the host only by its pinned key, as a paired device will.
 
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::routing::get;
 use axum::Router;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
@@ -13,12 +13,14 @@ use spiral_host_api::{
     HostLibraryError, ServeConfig,
 };
 use spiral_sync::{ChangesResponse, HostState, LibraryId, Rev, Snapshot, SyncCursor};
-use std::net::SocketAddr;
+use std::future::Future;
+use std::net::{IpAddr, SocketAddr};
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio_rustls::client::TlsStream;
 use tokio_rustls::TlsConnector;
@@ -69,6 +71,47 @@ fn slow_router() -> Router {
             }),
         )
         .route("/hang", get(std::future::pending::<&'static str>))
+        .route(
+            "/audio",
+            get(|| async {
+                Body::new(Ticker {
+                    left: AUDIO_CHUNKS,
+                    next: Box::pin(tokio::time::sleep(AUDIO_GAP)),
+                })
+            }),
+        )
+}
+
+const AUDIO_CHUNKS: usize = 12;
+const AUDIO_GAP: Duration = Duration::from_millis(100);
+const AUDIO_CHUNK: &[u8] = &[0x55; 1024];
+
+/// A body that trickles out like audio played in real time: a chunk every
+/// [`AUDIO_GAP`], [`AUDIO_CHUNKS`] times.
+struct Ticker {
+    left: usize,
+    next: Pin<Box<tokio::time::Sleep>>,
+}
+
+impl http_body::Body for Ticker {
+    type Data = Bytes;
+    type Error = std::convert::Infallible;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<http_body::Frame<Bytes>, Self::Error>>> {
+        if self.left == 0 {
+            return std::task::Poll::Ready(None);
+        }
+        std::task::ready!(self.next.as_mut().poll(cx));
+        self.left -= 1;
+        let deadline = tokio::time::Instant::now() + AUDIO_GAP;
+        self.next.as_mut().reset(deadline);
+        std::task::Poll::Ready(Some(Ok(http_body::Frame::data(Bytes::from_static(
+            AUDIO_CHUNK,
+        )))))
+    }
 }
 
 struct Server {
@@ -168,9 +211,17 @@ impl ServerCertVerifier for PinnedKey {
 }
 
 fn connector(pin: [u8; 32], alpn: &[&[u8]]) -> TlsConnector {
+    connector_for_versions(pin, alpn, rustls::DEFAULT_VERSIONS)
+}
+
+fn connector_for_versions(
+    pin: [u8; 32],
+    alpn: &[&[u8]],
+    versions: &[&'static rustls::SupportedProtocolVersion],
+) -> TlsConnector {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let mut config = ClientConfig::builder_with_provider(provider.clone())
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(versions)
         .unwrap()
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(PinnedKey { pin, provider }))
@@ -489,4 +540,194 @@ async fn shutdown_closes_what_is_left_after_the_drain_timeout() {
         .expect("the connection should be closed")
         .unwrap();
     assert_eq!(response, "");
+}
+
+/// An HTTP/2 client connection to `server`, and the task driving it, which
+/// ends when the host closes the connection.
+async fn h2(
+    server: &Server,
+) -> (
+    hyper::client::conn::http2::SendRequest<Body>,
+    JoinHandle<hyper::Result<()>>,
+) {
+    let tls = connect_with(server.addr, server.pin, &[b"h2"])
+        .await
+        .unwrap();
+    let (sender, connection) = hyper::client::conn::http2::handshake(
+        hyper_util::rt::TokioExecutor::new(),
+        hyper_util::rt::TokioIo::new(tls),
+    )
+    .await
+    .unwrap();
+    (sender, tokio::spawn(connection))
+}
+
+#[tokio::test]
+async fn an_idle_http2_connection_is_closed() {
+    let idle_timeout = Duration::from_millis(300);
+    let server = start(
+        slow_router(),
+        ServeConfig {
+            idle_timeout,
+            ..ServeConfig::default()
+        },
+    )
+    .await;
+
+    // Handshakes, picks h2, and never opens a stream.
+    let started = Instant::now();
+    let (_sender, connection) = h2(&server).await;
+    tokio::time::timeout(Duration::from_secs(5), connection)
+        .await
+        .expect("the host should close an idle h2 connection")
+        .unwrap()
+        .unwrap();
+    assert!(started.elapsed() >= idle_timeout, "{:?}", started.elapsed());
+
+    server.stop.send(()).unwrap();
+    server.task.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_streaming_body_keeps_its_http2_connection_open() {
+    let idle_timeout = Duration::from_millis(300);
+    let server = start(
+        slow_router(),
+        ServeConfig {
+            idle_timeout,
+            ..ServeConfig::default()
+        },
+    )
+    .await;
+    let (mut sender, connection) = h2(&server).await;
+
+    // The body takes four idle timeouts to arrive, with no other stream.
+    let started = Instant::now();
+    let response = sender
+        .send_request(
+            axum::http::Request::get("https://spiral-host/audio")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let body = axum::body::to_bytes(Body::new(response.into_body()), usize::MAX)
+        .await
+        .unwrap();
+    assert_eq!(body.len(), AUDIO_CHUNKS * AUDIO_CHUNK.len());
+    assert!(
+        started.elapsed() > idle_timeout * 3,
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(!connection.is_finished());
+
+    // Once the body is done, the connection idles out.
+    tokio::time::timeout(Duration::from_secs(5), connection)
+        .await
+        .expect("the host should close the connection once it idles")
+        .unwrap()
+        .unwrap();
+
+    server.stop.send(()).unwrap();
+    server.task.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_tls12_client_is_refused() {
+    let server = start(api(), ServeConfig::default()).await;
+    let tcp = TcpStream::connect(server.addr).await.unwrap();
+    let err = connector_for_versions(server.pin, &[b"http/1.1"], &[&rustls::version::TLS12])
+        .connect(ServerName::try_from("spiral-host").unwrap(), tcp)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("ProtocolVersion"), "{err}");
+
+    server.stop.send(()).unwrap();
+    server.task.await.unwrap();
+}
+
+/// A listener that hands `serve_tls` in-memory streams with whatever peer
+/// address the test says they came from.
+struct ScriptedListener {
+    incoming: mpsc::UnboundedReceiver<(tokio::io::DuplexStream, SocketAddr)>,
+}
+
+impl axum::serve::Listener for ScriptedListener {
+    type Io = tokio::io::DuplexStream;
+    type Addr = SocketAddr;
+
+    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+        match self.incoming.recv().await {
+            Some(next) => next,
+            None => std::future::pending().await,
+        }
+    }
+
+    fn local_addr(&self) -> std::io::Result<Self::Addr> {
+        Ok("127.0.0.1:0".parse().unwrap())
+    }
+}
+
+/// Connects to a [`ScriptedListener`] as `ip`: the client end of a new stream.
+fn dial(
+    incoming: &mpsc::UnboundedSender<(tokio::io::DuplexStream, SocketAddr)>,
+    ip: &str,
+) -> tokio::io::DuplexStream {
+    let (client, host) = tokio::io::duplex(64 * 1024);
+    let ip: IpAddr = ip.parse().unwrap();
+    incoming.send((host, SocketAddr::new(ip, 50000))).unwrap();
+    client
+}
+
+#[tokio::test]
+async fn one_peer_cannot_take_every_slot() {
+    let identity_dir = tempfile::tempdir().unwrap();
+    let identity = HostIdentity::load_or_create(identity_dir.path()).unwrap();
+    let pin = identity.spki_sha256();
+    let (incoming, accepted) = mpsc::unbounded_channel();
+    let (stop, stopped) = oneshot::channel::<()>();
+    let task = tokio::spawn(serve_tls(
+        ScriptedListener { incoming: accepted },
+        identity.server_config().unwrap(),
+        api(),
+        ServeConfig {
+            max_connections: 10,
+            max_connections_per_peer: 2,
+            ..ServeConfig::default()
+        },
+        async {
+            let _ = stopped.await;
+        },
+    ));
+    let tls = |io| async move {
+        connector(pin, &[b"http/1.1"])
+            .connect(ServerName::try_from("spiral-host").unwrap(), io)
+            .await
+    };
+
+    // One peer stalls two handshakes, then tries a third, as mapped IPv6.
+    let first = dial(&incoming, "192.168.1.20");
+    let _second = dial(&incoming, "192.168.1.20");
+    let mut third = dial(&incoming, "::ffff:192.168.1.20");
+    let waited = time_until_closed(&mut third, Duration::from_secs(2)).await;
+    assert!(waited < Duration::from_secs(1), "{waited:?}");
+
+    // Another peer is unaffected.
+    let mut other = tls(dial(&incoming, "192.168.1.21")).await.unwrap();
+    other
+        .write_all(b"GET /v1/sync/state HTTP/1.1\r\nHost: spiral\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let response = String::from_utf8(read_until_closed(&mut other).await).unwrap();
+    assert_eq!(status_line(&response), "HTTP/1.1 401 Unauthorized");
+
+    // The first peer gets its slot back when one of its connections ends.
+    drop(first);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    tls(dial(&incoming, "192.168.1.20")).await.unwrap();
+
+    stop.send(()).unwrap();
+    task.await.unwrap();
 }

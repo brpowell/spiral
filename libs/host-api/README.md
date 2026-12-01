@@ -15,10 +15,12 @@ Every route needs `Authorization: Bearer <token>`.
 
 ## Connection limits
 
-`ServeConfig` defaults: 64 open connections (more are closed at once, not queued), 10 s for the
-TLS handshake, 15 s to send HTTP/1 request headers (which is also the HTTP/1 idle timeout), 32
-concurrent HTTP/2 streams per connection, HTTP/2 pings every 30 s, and 10 s on shutdown for
-in-flight requests before every connection is closed. HTTP/2 or HTTP/1.1 is chosen by ALPN.
+TLS 1.3 only. `ServeConfig` defaults: 64 open connections and 8 per peer IP (more are closed at
+once, not queued; the address only throttles and never grants trust), 10 s for the TLS
+handshake, 15 s to send HTTP/1 request headers, 30 s with no request in flight before a
+connection is closed (a streaming response counts as in flight), 32 concurrent HTTP/2 streams
+per connection, HTTP/2 pings every 30 s, and 10 s on shutdown for in-flight requests before
+every connection is closed. HTTP/2 or HTTP/1.1 is chosen by ALPN.
 
 ## Endpoints
 

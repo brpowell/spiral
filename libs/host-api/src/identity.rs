@@ -209,14 +209,14 @@ impl HostIdentity {
             .collect()
     }
 
-    /// A TLS server config for this identity on the ring provider, offering
-    /// HTTP/2 and HTTP/1.1 over ALPN. No client certificates: clients
+    /// A TLS 1.3 server config for this identity on the ring provider,
+    /// offering HTTP/2 and HTTP/1.1 over ALPN. Every client speaks 1.3. No client certificates: clients
     /// authenticate with bearer tokens inside the TLS session.
     pub fn server_config(&self) -> Result<Arc<ServerConfig>, IdentityError> {
         let tls = |e: rustls::Error| IdentityError::Tls(e.to_string());
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let mut config = ServerConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
+            .with_protocol_versions(&[&rustls::version::TLS13])
             .map_err(tls)?
             .with_no_client_auth()
             .with_single_cert(

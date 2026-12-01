@@ -39,5 +39,5 @@ pub use identity::{HostIdentity, IdentityError, IDENTITY_FILE};
 pub use library::{is_artwork_hash, ArtworkOriginal, HostFuture, HostLibrary, HostLibraryError};
 pub use limits::HostLimits;
 pub use routes::{router, HostApi};
-pub use serve::{serve_connection, serve_tls, ServeConfig};
+pub use serve::{serve_connection, serve_tls, PeerIp, ServeConfig};
 pub use sqlite::SqliteHostLibrary;
