@@ -290,15 +290,49 @@ impl fmt::Debug for PairResponse {
     }
 }
 
-/// A device name as a host keeps it: control characters dropped,
-/// surrounding whitespace trimmed, at most [`MAX_DEVICE_NAME_CHARS`]
-/// characters. `None` when nothing is left.
+/// A device name as a host keeps it, safe to show as plain text in host UI
+/// such as "Pair <name>?":
+///
+/// - Control characters (Unicode category Cc) are dropped.
+/// - Invisible formatting characters are dropped too (see
+///   [`is_invisible_format`]): bidi embeddings, overrides and isolates,
+///   which could reorder the text around the name, zero-width characters,
+///   the BOM and similar. Emoji built with a zero-width joiner come apart
+///   into their pieces.
+/// - Surrounding whitespace is trimmed, and the result is cut to
+///   [`MAX_DEVICE_NAME_CHARS`] characters.
+///
+/// `None` when nothing is left.
 pub fn clean_device_name(name: &str) -> Option<String> {
-    let kept: String = name.chars().filter(|c| !c.is_control()).collect();
+    let kept: String = name
+        .chars()
+        .filter(|&c| !c.is_control() && !is_invisible_format(c))
+        .collect();
     let cleaned: String = kept.trim().chars().take(MAX_DEVICE_NAME_CHARS).collect();
     // Cutting can leave whitespace at the end.
     let cleaned = cleaned.trim_end();
     (!cleaned.is_empty()).then(|| cleaned.to_string())
+}
+
+/// The format characters (Unicode category Cf, plus the line and paragraph
+/// separators) that change how text around them displays without showing
+/// themselves. An explicit list, so no Unicode tables are needed.
+fn is_invisible_format(c: char) -> bool {
+    matches!(
+        c,
+        // Soft hyphen, Arabic letter mark, Mongolian vowel separator.
+        '\u{00AD}' | '\u{061C}' | '\u{180E}'
+        // Zero-width space and (non-)joiner, left-to-right and right-to-left marks.
+        | '\u{200B}'..='\u{200F}'
+        // Line and paragraph separators, bidi embeddings and overrides.
+        | '\u{2028}'..='\u{202E}'
+        // Word joiner, invisible operators, bidi isolates.
+        | '\u{2060}'..='\u{206F}'
+        // BOM (zero-width no-break space), interlinear annotations, tags.
+        | '\u{FEFF}'
+        | '\u{FFF9}'..='\u{FFFB}'
+        | '\u{E0000}'..='\u{E007F}'
+    )
 }
 
 #[cfg(test)]
@@ -453,6 +487,55 @@ mod tests {
         );
         assert_eq!(clean_device_name(" \t\r\n"), None);
         assert_eq!(clean_device_name(""), None);
+
+        // Bidi controls that would reorder "Pair <name>?" around the name.
+        assert_eq!(
+            clean_device_name("Phone\u{202E}?riaP"),
+            Some("Phone?riaP".into())
+        );
+        for c in [
+            '\u{202A}', '\u{202B}', '\u{202C}', '\u{202D}', '\u{202E}', '\u{2066}', '\u{2067}',
+            '\u{2068}', '\u{2069}', '\u{200E}', '\u{200F}', '\u{061C}',
+        ] {
+            assert_eq!(
+                clean_device_name(&format!("a{c}b")),
+                Some("ab".into()),
+                "U+{:04X}",
+                c as u32
+            );
+        }
+        // Zero-width and other invisible characters, and the BOM.
+        for c in [
+            '\u{200B}',
+            '\u{200C}',
+            '\u{200D}',
+            '\u{2060}',
+            '\u{FEFF}',
+            '\u{00AD}',
+            '\u{2028}',
+            '\u{2029}',
+            '\u{E0001}',
+            '\u{E007F}',
+        ] {
+            assert_eq!(
+                clean_device_name(&format!("a{c}b")),
+                Some("ab".into()),
+                "U+{:04X}",
+                c as u32
+            );
+        }
+        // A name of nothing but them is no name; around spaces they don't
+        // stop the trim.
+        assert_eq!(clean_device_name("\u{FEFF}\u{200B}\u{202E}"), None);
+        assert_eq!(
+            clean_device_name("\u{200B} Phone \u{2069}"),
+            Some("Phone".into())
+        );
+        // Visible text is kept, other scripts and emoji included.
+        assert_eq!(
+            clean_device_name("Café 📱 هاتف 電話"),
+            Some("Café 📱 هاتف 電話".into())
+        );
         let long = "é".repeat(100);
         assert_eq!(
             clean_device_name(&long).unwrap().chars().count(),

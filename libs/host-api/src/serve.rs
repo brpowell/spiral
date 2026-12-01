@@ -359,6 +359,10 @@ async fn serve_tls_connection<IO>(
             Close::Now
         }
         () = ticket.evicted() => Close::Now,
+        () = ticket.close_requested() => {
+            tracing::debug!(%peer, "closing a connection whose trust was taken back");
+            Close::Gracefully
+        }
         () = write_stalled(&writes, &activity, config.write_stall_timeout) => {
             tracing::debug!(%peer, "closing a connection whose peer stopped reading");
             Close::Now

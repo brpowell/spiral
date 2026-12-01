@@ -161,12 +161,14 @@ impl Host {
     /// Connects the way a client holding the invite does: to its address,
     /// trusting only its pin.
     async fn connect(&self) -> TlsStream<TcpStream> {
-        let tcp = TcpStream::connect(self.addr).await.unwrap();
+        self.connect_with(&[b"http/1.1"]).await.unwrap()
+    }
+
+    /// Connects offering `alpn`. An error when the host refuses.
+    async fn connect_with(&self, alpn: &[&[u8]]) -> std::io::Result<TlsStream<TcpStream>> {
+        let tcp = TcpStream::connect(self.addr).await?;
         let name = ServerName::try_from("spiral-host").unwrap();
-        connector(self.pin, &[b"http/1.1"])
-            .connect(name, tcp)
-            .await
-            .unwrap()
+        connector(self.pin, alpn).connect(name, tcp).await
     }
 
     /// The next confirmation the host asks for.
@@ -180,12 +182,21 @@ impl Host {
 
 struct Reply {
     status: u16,
+    /// The status line and headers.
+    head: String,
     body: String,
 }
 
 impl Reply {
     fn json(&self) -> Value {
         serde_json::from_str(&self.body).unwrap()
+    }
+
+    /// Whether the response says the connection closes after it.
+    fn closes(&self) -> bool {
+        self.head
+            .lines()
+            .any(|line| line.eq_ignore_ascii_case("connection: close"))
     }
 }
 
@@ -237,6 +248,7 @@ async fn read_reply(io: &mut (impl AsyncRead + Unpin)) -> Option<Reply> {
     io.read_exact(&mut body).await.ok()?;
     Some(Reply {
         status,
+        head,
         body: String::from_utf8(body).unwrap(),
     })
 }
@@ -259,6 +271,149 @@ async fn pair(host: &Host, secret: &PairingSecret, name: &str) -> Reply {
 async fn sync_state(io: &mut TlsStream<TcpStream>, token: &str) -> u16 {
     send(io, "GET", "/v1/sync/state", Some(token), None).await;
     read_reply(io).await.expect("a state answer").status
+}
+
+/// Whether the host closes `io` within `within`, sending nothing more.
+async fn closes_within(io: &mut (impl AsyncRead + Unpin), within: Duration) -> bool {
+    let mut rest = Vec::new();
+    match tokio::time::timeout(within, io.read_to_end(&mut rest)).await {
+        // A close without TLS close_notify counts too.
+        Ok(_) => {
+            assert!(rest.is_empty(), "{}", String::from_utf8_lossy(&rest));
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+/// A host whose only connection slot can be held by one trusted connection,
+/// asking the test to confirm.
+fn one_slot(pairing: PairingConfig) -> Setup {
+    Setup {
+        pairing,
+        serve: ServeConfig {
+            max_connections: 1,
+            max_untrusted_connections: 1,
+            ..ServeConfig::default()
+        },
+        approve_all: false,
+    }
+}
+
+/// Pairs on a connection the host refuses after accepting the secret (by
+/// `refuse`), and checks that the 403 arrives, then the connection closes
+/// and its slot is free again.
+async fn refused_pairing_closes_its_connection(
+    host: Host,
+    refuse: impl AsyncFnOnce(oneshot::Sender<bool>),
+) {
+    let invite = host.invite();
+    let secret = invite.secret.clone();
+    let mut io = host.connect().await;
+    let pairing = tokio::spawn(async move {
+        let reply = pair_on(&mut io, &secret, "Phone").await;
+        (reply, io)
+    });
+    let (_, answer) = host.next_ask().await;
+
+    // The pairing connection is trusted now and holds the only slot.
+    let refused = host.connect_with(&[b"http/1.1"]).await;
+    let refused = match refused {
+        Err(_) => true,
+        Ok(mut io) => closes_within(&mut io, Duration::from_secs(5)).await,
+    };
+    assert!(refused, "the slot should be held while the user decides");
+
+    refuse(answer).await;
+    let (reply, mut io) = pairing.await.unwrap();
+    assert_eq!(reply.status, 403, "{}", reply.body);
+    assert!(reply.closes(), "{}", reply.head);
+    assert!(
+        closes_within(&mut io, Duration::from_secs(5)).await,
+        "a refused pairing's connection should close, not idle for 30 s"
+    );
+
+    // The slot is free, and a new pairing is unaffected.
+    let reopened = host.invite();
+    let mut io = host.connect().await;
+    let second = tokio::spawn(async move { pair_on(&mut io, &reopened.secret, "Tablet").await });
+    let (name, answer) = host.next_ask().await;
+    assert_eq!(name, "Tablet");
+    answer.send(true).unwrap();
+    assert_eq!(second.await.unwrap().status, 200);
+}
+
+#[tokio::test]
+async fn a_declined_pairing_closes_its_connection() {
+    let host = start(one_slot(PairingConfig::default())).await;
+    refused_pairing_closes_its_connection(host, async |answer| {
+        answer.send(false).unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_timed_out_confirmation_closes_its_connection() {
+    let host = start(one_slot(PairingConfig {
+        confirm_timeout: Duration::from_millis(300),
+        ..PairingConfig::default()
+    }))
+    .await;
+    refused_pairing_closes_its_connection(host, async |answer| {
+        // Never answered: held until the host gives up, then dropped.
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        drop(answer);
+    })
+    .await;
+}
+
+/// On HTTP/2 the 403 arrives whole, then the host ends the connection.
+#[tokio::test]
+async fn a_declined_http2_pairing_gets_its_answer_then_closes() {
+    use http_body_util::BodyExt;
+    let host = start(Setup {
+        approve_all: false,
+        ..Setup::default()
+    })
+    .await;
+    let invite = host.invite();
+    let tls = host.connect_with(&[b"h2"]).await.unwrap();
+    assert_eq!(tls.get_ref().1.alpn_protocol(), Some(&b"h2"[..]));
+    let (sender, connection) = hyper::client::conn::http2::handshake(
+        hyper_util::rt::TokioExecutor::new(),
+        hyper_util::rt::TokioIo::new(tls),
+    )
+    .await
+    .unwrap();
+    let connection = tokio::spawn(connection);
+    let request = axum::http::Request::post("https://spiral-host/v1/pair")
+        .header("content-type", "application/json")
+        .body(http_body_util::Full::new(axum::body::Bytes::from(
+            pair_body(&invite.secret, "Phone"),
+        )))
+        .unwrap();
+    // Held open, so only the host can end the connection.
+    let mut request_sender = sender.clone();
+    let response = tokio::spawn(async move {
+        let response = request_sender.send_request(request).await.unwrap();
+        let status = response.status();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        (status, body)
+    });
+    let (_, answer) = host.next_ask().await;
+    answer.send(false).unwrap();
+    let (status, body) = response.await.unwrap();
+    assert_eq!(status, 403);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body).unwrap(),
+        json!({ "error": "pairing was not approved" })
+    );
+    tokio::time::timeout(Duration::from_secs(5), connection)
+        .await
+        .expect("the host should end the h2 connection")
+        .unwrap()
+        .unwrap();
+    assert!(sender.is_closed());
 }
 
 fn random_secret() -> PairingSecret {

@@ -5,12 +5,14 @@ use crate::artwork::{self, ResizedBody};
 use crate::auth::{require_auth, unauthorized, Authenticator};
 use crate::library::{is_artwork_hash, ArtworkOriginal, HostLibrary, HostLibraryError};
 use crate::limits::{self, HostLimits};
-use crate::pairing::{ClaimError, Pairing, WindowStatus};
+use crate::pairing::{Claim, ClaimError, Pairing, WindowStatus};
 use axum::body::Body;
 use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
 use axum::extract::{DefaultBodyLimit, Extension, Path as UrlPath, Query, Request, State};
-use axum::http::header::{CACHE_CONTROL, CONTENT_RANGE, CONTENT_TYPE, ETAG, IF_NONE_MATCH};
-use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::http::header::{
+    CACHE_CONTROL, CONNECTION, CONTENT_RANGE, CONTENT_TYPE, ETAG, IF_NONE_MATCH,
+};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, Version};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{middleware, Json, Router};
@@ -176,10 +178,14 @@ struct PairState {
 ///
 /// The right secret closes the window whatever happens next, and marks the
 /// connection trusted before asking the user, so the untrusted-connection
-/// timeout doesn't cut it off while they decide.
+/// timeout doesn't cut it off while they decide. If the pairing then fails
+/// for any reason, the connection loses that trust and is closed once the
+/// answer has gone out (with `Connection: close` on HTTP/1): it holds no
+/// token, so it must not keep a slot that only trusted connections get.
 async fn pair(
     State(state): State<PairState>,
     trust: Option<Extension<ConnectionTrust>>,
+    version: Version,
     body: Result<Json<PairRequest>, JsonRejection>,
 ) -> Result<Response, ApiError> {
     let window = &state.pairing.window;
@@ -211,11 +217,34 @@ async fn pair(
             ))
         }
     };
-    // The secret is the proof; the peer's address never is.
-    if let Some(Extension(trust)) = trust {
-        trust.mark_trusted();
+    // The secret is the proof; the peer's address never is. The guard
+    // takes the trust back unless the pairing succeeds, including when this
+    // handler is dropped (the response timeout, or the client went away).
+    let mut trust = TrustedForPairing::new(trust.map(|Extension(trust)| trust));
+    let mut response = match confirm_and_issue(&state, claim, name).await {
+        Ok(response) => {
+            trust.keep();
+            return Ok(response);
+        }
+        Err(e) => e.into_response(),
+    };
+    if trust.close() && version <= Version::HTTP_11 {
+        response
+            .headers_mut()
+            .insert(CONNECTION, HeaderValue::from_static("close"));
     }
+    Ok(response)
+}
+
+/// Asks the user about a device whose secret was accepted, and stores it if
+/// they approve.
+async fn confirm_and_issue(
+    state: &PairState,
+    claim: Claim,
+    name: String,
+) -> Result<Response, ApiError> {
     tracing::info!(device = %name, "pairing secret accepted, asking the host to confirm");
+    let window = &state.pairing.window;
     let confirm_timeout = window.config().confirm_timeout;
     let approved =
         match tokio::time::timeout(confirm_timeout, state.pairing.confirm.confirm(&name)).await {
@@ -230,10 +259,7 @@ async fn pair(
     let current = claim.finish();
     if !approved || !current {
         tracing::info!(device = %name, approved, current, "pairing refused");
-        return Ok(error_response(
-            StatusCode::FORBIDDEN,
-            "pairing was not approved",
-        ));
+        return Err(ApiError::Forbidden("pairing was not approved"));
     }
     let library_id = state.library.host_state().await?.library_id;
     let devices = Arc::clone(&state.pairing.devices);
@@ -246,6 +272,45 @@ async fn pair(
         host_name: state.pairing.host_name.clone(),
     })
     .into_response())
+}
+
+/// The trust a pairing request gave its connection on the strength of the
+/// secret. Unless [`keep`](Self::keep) is called, it is taken back and the
+/// connection closed after its response, on [`close`](Self::close) or drop.
+struct TrustedForPairing {
+    trust: Option<ConnectionTrust>,
+}
+
+impl TrustedForPairing {
+    fn new(trust: Option<ConnectionTrust>) -> Self {
+        if let Some(trust) = &trust {
+            trust.mark_trusted();
+        }
+        TrustedForPairing { trust }
+    }
+
+    /// The device paired: the connection keeps its trust.
+    fn keep(&mut self) {
+        self.trust = None;
+    }
+
+    /// Takes the trust back now. `false` if there was none to take, as on
+    /// a transport without [`ConnectionTrust`].
+    fn close(&mut self) -> bool {
+        match self.trust.take() {
+            Some(trust) => {
+                trust.close_after_response();
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+impl Drop for TrustedForPairing {
+    fn drop(&mut self) {
+        self.close();
+    }
 }
 
 async fn sync_state(State(state): State<AppState>) -> Result<Response, ApiError> {
@@ -487,6 +552,7 @@ pub(crate) fn error_response(status: StatusCode, message: &str) -> Response {
 
 enum ApiError {
     BadRequest(String),
+    Forbidden(&'static str),
     NotFound,
     /// A route's own limit is reached: 503 with `Retry-After`.
     Busy,
@@ -503,6 +569,7 @@ impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         match self {
             ApiError::BadRequest(message) => error_response(StatusCode::BAD_REQUEST, &message),
+            ApiError::Forbidden(message) => error_response(StatusCode::FORBIDDEN, message),
             ApiError::NotFound => error_response(StatusCode::NOT_FOUND, "not found"),
             ApiError::Busy => limits::busy(),
             ApiError::Library(HostLibraryError::Unsupported) => {

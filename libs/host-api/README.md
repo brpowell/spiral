@@ -102,8 +102,12 @@ secret.
 - **The secret is the proof.** It is compared in constant time and works once. When it checks
   out, the connection is marked trusted, so it outlives the 10 s untrusted limit while the user
   decides. The peer's address never counts.
-- **The user confirms.** The host's `PairingConfirm` shows "Pair <name>?". The name has control
-  characters dropped, is trimmed and is cut to 64 characters.
+- **The user confirms.** The host's `PairingConfirm` shows "Pair <name>?". The name loses
+  control characters and invisible formatting ones (bidi overrides and isolates, zero-width
+  characters, the BOM), is trimmed and is cut to 64 characters.
+- **A refusal closes the connection.** When a pairing fails after its secret was accepted, the
+  connection loses its trust and closes once the answer has gone out (`Connection: close` on
+  HTTP/1, a graceful GOAWAY on HTTP/2). It holds no token, so it can't keep a slot.
 - **Timeouts.** The route's response timeout is the confirm timeout plus the usual 30 s.
 - **No pairing, no route.** Without `HostApi::with_pairing`, `/v1/pair` answers 401 like any
   unknown path.
