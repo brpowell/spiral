@@ -19,16 +19,21 @@
 //! - `GET /v1/tracks/{id}/audio`: the track's audio file, with range requests.
 //! - `GET /v1/artwork/{hash}?max=N`: an image, the original or resized to
 //!   120, 300, 600 or 1200 px on the longer side.
+//!
+//! [`HostLimits`] bounds how long a request may take to answer, how many run
+//! at once and how large a request body may be.
 
 mod artwork;
 mod auth;
 mod library;
+mod limits;
 mod routes;
 mod serve;
 mod sqlite;
 
 pub use auth::{AuthFuture, AuthedDevice, Authenticator, DevTokenAuth};
 pub use library::{is_artwork_hash, ArtworkOriginal, HostFuture, HostLibrary, HostLibraryError};
+pub use limits::HostLimits;
 pub use routes::{router, HostApi};
 pub use serve::{serve, serve_connection};
 pub use sqlite::SqliteHostLibrary;
