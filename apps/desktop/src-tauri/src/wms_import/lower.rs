@@ -666,6 +666,9 @@ fn lower_button(node: &WmsNode, deps: &mut LowerDeps<'_>, ids: &mut IdGen) -> Op
         .get("id")
         .cloned()
         .unwrap_or_else(|| ids.next("button"));
+    if is_click_through(node) {
+        return lower_click_through_button(node, deps, &id);
+    }
     let (mut effects, unmapped) = map_clicks(node.attrs.get("onclick").map(String::as_str), deps);
     for stmt in unmapped {
         deps.report
@@ -715,6 +718,60 @@ fn lower_button(node: &WmsNode, deps: &mut LowerDeps<'_>, ids: &mut IdGen) -> Op
     apply_bind_conditions(node, &mut button, deps);
     report_unmapped(node, deps, &[]);
     Some(button)
+}
+
+/// WMP skins use `passThrough` buttons for overlays such as glass glare. One
+/// with no click handler of its own must not capture clicks from what is below.
+fn is_click_through(node: &WmsNode) -> bool {
+    is_truthy_attr(node.attrs.get("passthrough").map(String::as_str))
+        && node
+            .attrs
+            .get("onclick")
+            .is_none_or(|v| v.trim().is_empty())
+        && implicit_element_action(&node.tag).is_none()
+}
+
+/// A decoration never captures the pointer. WMP draws button art unscaled, so
+/// the image's own size wins over an authored `width` / `height`.
+fn lower_click_through_button(node: &WmsNode, deps: &mut LowerDeps<'_>, id: &str) -> Option<Value> {
+    let image = node.attrs.get("image")?;
+    let dest = register_image(
+        image,
+        // `Default`, not `Decoration`, so animated GIFs stay GIFs.
+        AssetRole::Default,
+        deps,
+        Some("decorations"),
+        Some(id),
+    )?;
+    let mut bounds = bounds_from(node, deps, Some(image.as_str()));
+    if let Some((w, h)) = (deps.size_of)(image) {
+        for (key, size) in [("w", w), ("h", h)] {
+            if bounds.get(key).is_some() {
+                bounds[key] = json!(size);
+            }
+        }
+    }
+    let animated = dest.ends_with(".gif");
+    let presentation = if animated {
+        json!({ "kind": "gif", "asset": dest })
+    } else {
+        json!({ "kind": "bitmap", "assets": { "default": dest } })
+    };
+    let mut decoration = json!({
+        "type": "decoration",
+        "id": id,
+        "bounds": bounds,
+        "presentation": presentation,
+    });
+    apply_visible_condition(node, &mut decoration, deps);
+    let mut note = "passThrough button with no click action; imported as a decoration".to_string();
+    if animated {
+        note.push_str(". Spiral loops its GIF, so check one-shot animations");
+    }
+    deps.report
+        .add(ReportKind::Info, note, Some(id), Some("passThrough"));
+    report_unmapped(node, deps, &[]);
+    Some(decoration)
 }
 
 fn lower_button_group(node: &WmsNode, deps: &mut LowerDeps<'_>, ids: &mut IdGen) -> Option<Value> {
@@ -2026,6 +2083,11 @@ fn apply_bind_conditions(node: &WmsNode, obj: &mut Value, deps: &mut LowerDeps<'
         .map(String::as_str);
     apply_when_field(obj, "enabledWhen", enabled_raw, "enabled", id, deps);
 
+    apply_visible_condition(node, obj, deps);
+}
+
+fn apply_visible_condition(node: &WmsNode, obj: &mut Value, deps: &mut LowerDeps<'_>) {
+    let id = node.attrs.get("id").map(String::as_str);
     let vis = node.attrs.get("visible").map(String::as_str);
     if !is_false_attr(vis) && !vis.map(|v| v.eq_ignore_ascii_case("true")).unwrap_or(true) {
         apply_when_field(obj, "visibleWhen", vis, "visible", id, deps);
@@ -3854,6 +3916,72 @@ function AdjustAudio() {
         ));
         assert!(md.contains("can't split the 760x20 strip tall.png into frames"));
         assert!(md.contains("strip gone.png is built in, missing, or unreadable"));
+    }
+
+    fn lower_overlay_view(children: &str) -> (Value, GapReport) {
+        let xml = format!(
+            r#"<theme id="Overlay"><view id="mainView" width="300" height="200">{children}</view></theme>"#
+        );
+        let root = parse_wms_xml(&xml).expect("parse");
+        let mut report = GapReport::new();
+        let mut jobs = HashMap::new();
+        let mut size_of = |_: &str| Some((268, 119));
+        let mut resolve = |name: &str| Some(PathBuf::from(format!("/tmp/{name}")));
+        let plan = BehaviorPlan::empty();
+        let manifest = {
+            let mut deps = LowerDeps {
+                report: &mut report,
+                size_of: &mut size_of,
+                resolve_source: &mut resolve,
+                jobs: &mut jobs,
+                behavior: &plan,
+                known_geom: HashMap::new(),
+                close_action: "skin.exit",
+                view_ids: Vec::new(),
+            };
+            lower_theme(&root, &mut deps, "overlay").expect("lower")
+        };
+        (manifest["views"]["main"]["layout"].clone(), report)
+    }
+
+    #[test]
+    fn imports_click_through_button_without_an_action_as_a_decoration() {
+        let (layout, report) = lower_overlay_view(
+            r#"<button id="frost" image="frost.png" left="47" top="32" width="286" height="119"
+                 zIndex="100" passThrough="True" tabstop="false"/>
+               <button id="intro" image="intro.gif" passThrough="true" onClick=""
+                 visible="wmpprop:player.controls.isAvailable('pause')"/>"#,
+        );
+        let frost = find_id(&layout, "frost").expect("frost");
+        assert_eq!(frost["type"], "decoration");
+        assert_eq!(frost["bounds"]["x"], 47.0);
+        assert_eq!(frost["bounds"]["w"], 268);
+        assert_eq!(frost["bounds"]["h"], 119);
+        assert_eq!(frost["bounds"]["zIndex"], 100.0);
+        assert_eq!(
+            frost["presentation"]["assets"]["default"],
+            "decorations/frost.png"
+        );
+        let intro = find_id(&layout, "intro").expect("intro");
+        assert_eq!(intro["type"], "decoration");
+        assert_eq!(intro["presentation"]["kind"], "gif");
+        assert!(report.to_markdown().contains(
+            "**frost passThrough** — passThrough button with no click action; imported as a decoration"
+        ));
+        assert!(report.to_markdown().contains("Spiral loops its GIF"));
+    }
+
+    #[test]
+    fn keeps_buttons_that_can_be_clicked() {
+        let (layout, _) = lower_overlay_view(
+            r#"<button id="close" image="close.png" passThrough="true" onClick="view.close();"/>
+               <playButton id="play" image="play.png" passThrough="true"/>
+               <button id="solid" image="solid.png" passThrough="false"/>
+               <button id="plain" image="plain.png"/>"#,
+        );
+        for id in ["close", "play", "solid", "plain"] {
+            assert_eq!(find_id(&layout, id).expect(id)["type"], "button", "{id}");
+        }
     }
 
     /// Lowers one `customSlider` whose position map is painted by `luminance`.
