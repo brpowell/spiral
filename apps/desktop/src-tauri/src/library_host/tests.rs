@@ -100,7 +100,7 @@ impl Fixture {
             LibraryHost::new(
                 config,
                 settings.clone(),
-                DeclineEveryDevice,
+                ConfirmBridge::new(|_| {}),
                 move |status: &HostStatus| sink.lock().unwrap().push(status.clone()),
             )
             .with_advertiser(advertised.clone()),
@@ -551,4 +551,59 @@ async fn a_failed_advertisement_still_serves() {
     assert_running(&fx.host.apply().await, fx.default_port);
     fx.host.stop().await;
     assert!(!accepts(fx.default_port));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn add_device_opens_the_window_only_while_running_and_closes_it() {
+    use spiral_host_api::{CloseReason, WindowStatus};
+    let _ports = PORTS.lock().await;
+    let fx = Fixture::with("add-device", |w| w.enabled = false);
+    fx.host.apply().await;
+    assert!(matches!(
+        fx.host.open_pairing().await,
+        Err(HostError::NotRunning)
+    ));
+    assert_eq!(fx.host.pairing_window().status(), WindowStatus::Closed);
+
+    fx.settings.update(|w| w.enabled = true);
+    let status = fx.host.apply().await;
+    assert_running(&status, fx.default_port);
+    if status.addresses.is_empty() {
+        // No network here: nothing to invite to.
+        assert!(matches!(
+            fx.host.open_pairing().await,
+            Err(HostError::NoAddresses)
+        ));
+        return;
+    }
+    let opened = fx.host.open_pairing().await.unwrap();
+    let invite = spiral_sync::PairingInvite::parse(&opened.uri).unwrap();
+    assert_eq!(
+        invite.spki_sha256,
+        fx.host.identity().await.unwrap().spki_sha256()
+    );
+    assert_eq!(invite.port, fx.default_port);
+    assert!(invite
+        .hosts
+        .iter()
+        .all(|ip| status.addresses.contains(&ip.to_string())));
+    assert!((100_000..=120_000).contains(&opened.expires_in_ms));
+    assert_eq!(opened.qr.modules.len(), opened.qr.size * opened.qr.size);
+    assert!(matches!(
+        fx.host.pairing_window().status(),
+        WindowStatus::Open { .. }
+    ));
+
+    // Another generation's close leaves it open; its own closes it.
+    assert!(!fx.host.close_pairing(opened.generation + 1));
+    assert!(fx.host.close_pairing(opened.generation));
+    assert_eq!(fx.host.pairing_window().status(), WindowStatus::Closed);
+    assert!(!fx.host.close_pairing(opened.generation));
+
+    // Stopping the host closes an open window.
+    fx.host.open_pairing().await.unwrap();
+    fx.host.stop().await;
+    let state = *fx.host.pairing_window().subscribe().borrow();
+    assert_eq!(state.status, WindowStatus::Closed);
+    assert_eq!(state.close_reason, Some(CloseReason::Closed));
 }

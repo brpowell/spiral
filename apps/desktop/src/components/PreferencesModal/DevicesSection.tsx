@@ -26,6 +26,7 @@ import {
 } from "@/components/common/Field/Field";
 import { Switch } from "@/components/common/Switch/Switch";
 import { IconSmartphone, IconWarning } from "@/components/icons";
+import { AddDeviceDialog } from "./AddDeviceDialog";
 import "./DevicesSection.css";
 
 /**
@@ -43,6 +44,7 @@ export function DevicesSection() {
   const [toggling, setToggling] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [revoking, setRevoking] = useState<PairedDevice | null>(null);
+  const [adding, setAdding] = useState(false);
 
   const loadDevices = useCallback(async () => {
     try {
@@ -123,6 +125,24 @@ export function DevicesSection() {
 
       {status ? <HostStatusView status={status} /> : null}
 
+      <div className="devices-section__add">
+        <Button
+          variant="secondary"
+          disabled={!status?.running}
+          onClick={() => {
+            setError(null);
+            setAdding(true);
+          }}
+        >
+          {t("preferences:devices.addDevice")}
+        </Button>
+        {status?.running ? null : (
+          <span className="preferences__hint">
+            {t("preferences:devices.addDeviceHint")}
+          </span>
+        )}
+      </div>
+
       <FormField
         label={t("preferences:devices.paired")}
         labelId={listHeadingId}
@@ -174,6 +194,12 @@ export function DevicesSection() {
           {error}
         </p>
       ) : null}
+
+      <AddDeviceDialog
+        open={adding}
+        onClose={() => setAdding(false)}
+        onDevicesChanged={() => void loadDevices()}
+      />
 
       <AlertConfirmation
         open={revoking != null}

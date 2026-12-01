@@ -24,7 +24,11 @@ import type {
   RegistrySource,
   RegistryVersionDetail,
 } from "@/types/itemRegistry";
-import type { LibraryHostStatus, PairedDevice } from "@/types/libraryHost";
+import type {
+  LibraryHostStatus,
+  PairedDevice,
+  PairingInvite,
+} from "@/types/libraryHost";
 import type {
   LibraryDestinationInfo,
   LibraryRelocateMode,
@@ -1695,6 +1699,33 @@ export async function listPairedDevices(): Promise<PairedDevice[]> {
 /** False when the device was already gone. Rejects with a `LibraryHostError`. */
 export async function revokePairedDevice(deviceId: string): Promise<boolean> {
   return invoke<boolean>("revoke_paired_device", { deviceId });
+}
+
+/** Emitted with a `PairingWindowEvent` whenever the pairing window changes. */
+export const PAIRING_WINDOW_EVENT = "library-host://pairing";
+
+/** Emitted with a `PairingRequestEvent`: "Pair <name>?", or its dismissal. */
+export const PAIRING_REQUEST_EVENT = "library-host://pairing-request";
+
+/**
+ * Add device: opens the pairing window and returns the invite, secret
+ * included. Rejects with a `LibraryHostError`.
+ */
+export async function openPairingWindow(): Promise<PairingInvite> {
+  return invoke<PairingInvite>("open_pairing_window");
+}
+
+/** Closes the window opened as `generation`; a later one is left open. */
+export async function closePairingWindow(generation: number): Promise<boolean> {
+  return invoke<boolean>("close_pairing_window", { generation });
+}
+
+/** Answers "Pair <name>?". False when that request is no longer waiting. */
+export async function answerPairingRequest(
+  id: number,
+  approved: boolean,
+): Promise<boolean> {
+  return invoke<boolean>("answer_pairing_request", { id, approved });
 }
 
 function normalizePlaybackSession(

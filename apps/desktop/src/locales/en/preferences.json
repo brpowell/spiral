@@ -126,6 +126,8 @@
       "devicesInUse": "Another program has Spiral's paired devices open. Quit it, then turn this off and on again.",
       "portInUse": "Port {{port}} is in use by another app. Quit that app, then turn this off and on again.",
       "libraryMissing": "Spiral can't find the library database at {{path}}.",
+      "notRunning": "Turn on “Let devices on this network connect” first.",
+      "noAddresses": "This computer has no network connection a device could reach. Connect to Wi-Fi or Ethernet and try again.",
       "other": "Spiral couldn't start: {{message}}"
     },
     "paired": "Paired devices",
@@ -137,7 +139,35 @@
     "revokeAria": "Revoke {{name}}",
     "revokeTitle": "Revoke this device?",
     "revokeBody": "{{name}} will no longer be able to connect. To use it again, pair it again.",
-    "revokeConfirm": "Revoke"
+    "revokeConfirm": "Revoke",
+    "addDevice": "Add device…",
+    "addDeviceHint": "Turn this on to add a device.",
+    "add": {
+      "title": "Add device",
+      "instructions": "Scan this code with Spiral on your phone or tablet. It must be on the same network as this computer.",
+      "qrLabel": "Pairing code",
+      "expiresIn": "Code expires in {{time}}",
+      "opening": "Making a code…",
+      "finishing": "Finishing…",
+      "devLink": "Pairing link (development builds only)",
+      "newCode": "Show a new code",
+      "prompt": "Pair <name></name>?",
+      "promptBody": "Only approve a device you are setting up right now.",
+      "duplicate": "A paired device already has this name. If you aren't replacing it, decline: anyone with the code can choose any name.",
+      "approve": "Approve",
+      "decline": "Decline",
+      "paired": "<name></name> is paired.",
+      "pairedUnnamed": "The device is paired.",
+      "closed": {
+        "expired": "The code expired before a device used it.",
+        "tooManyWrongCodes": "The code stopped working because too many wrong codes were tried.",
+        "declined": "You declined the device.",
+        "notConfirmed": "The device wasn't paired because nobody answered in time.",
+        "deviceLeft": "The device stopped waiting before it was paired.",
+        "failed": "Spiral couldn't save the device. Try again.",
+        "hostStopped": "The code stopped working because devices can no longer connect."
+      }
+    }
   },
   "metadata": {
     "cdFetch": "Fetch album metadata when inserting a CD",

@@ -5,7 +5,8 @@
 //! the app: the TLS identity and the one [`DeviceStore`] in
 //! `<app data>/host`, and the [`PairingWindow`]. It is managed as
 //! `Arc<LibraryHost>` app state. The window stays closed until the Add device
-//! UI opens it, and the stand-in [`PairingConfirm`] declines every device.
+//! dialog opens it ([`add_device`]), which also asks the user to confirm
+//! each device.
 //!
 //! Its settings ([`settings::LibraryHostSettings`]) say whether it runs and
 //! on which port. It starts at launch when on, restarts when the Spiral folder
@@ -20,8 +21,8 @@ use advertise::{Advertisement, Advertising, HostAdvertiser};
 use serde::Serialize;
 use socket2::{Domain, Protocol, Socket, Type};
 use spiral_host_api::{
-    router, serve_tls, ConfirmFuture, DeviceAuth, DeviceStore, DeviceStoreError, HostApi,
-    HostIdentity, IdentityError, PairedDevice, Pairing, PairingConfirm, PairingWindow, ServeConfig,
+    router, serve_tls, DeviceAuth, DeviceStore, DeviceStoreError, HostApi, HostIdentity,
+    IdentityError, PairedDevice, Pairing, PairingConfirm, PairingWindow, ServeConfig,
     SqliteHostLibrary,
 };
 use std::io;
@@ -34,6 +35,9 @@ use tauri::{AppHandle, Emitter, Manager};
 use tokio::net::TcpListener;
 use tokio::sync::{oneshot, Mutex as AsyncMutex};
 use tokio::task::JoinHandle;
+
+mod add_device;
+pub use add_device::{ConfirmBridge, PairingInviteInfo, PAIRING_EVENT, PAIRING_REQUEST_EVENT};
 
 /// The port the first start tries. Outside the ephemeral range, so an
 /// outgoing connection can't be holding it.
@@ -77,6 +81,10 @@ pub enum HostError {
     PortInUse { port: u16 },
     /// The Spiral folder has no `Library.db`.
     LibraryMissing { path: String },
+    /// Add device needs the host running.
+    NotRunning,
+    /// Add device found no address a device on the LAN could reach.
+    NoAddresses,
     /// Anything else, as a message.
     Other { message: String },
 }
@@ -251,7 +259,6 @@ impl LibraryHost {
     }
 
     /// The pairing window the server checks. The Add device UI opens it.
-    #[expect(dead_code, reason = "the Add device UI (chunk 5) opens the window")]
     pub fn pairing_window(&self) -> &Arc<PairingWindow> {
         &self.window
     }
@@ -650,17 +657,6 @@ fn is_lan_address(ip: &IpAddr) -> bool {
     }
 }
 
-/// Declines every device: pairing isn't offered yet. The Add device UI
-/// replaces it with a prompt.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct DeclineEveryDevice;
-
-impl PairingConfirm for DeclineEveryDevice {
-    fn confirm<'a>(&'a self, _device_name: &'a str) -> ConfirmFuture<'a> {
-        Box::pin(std::future::ready(false))
-    }
-}
-
 /// The host's settings in `settings.json`, with the library from the
 /// library settings.
 struct AppHostSettings(AppHandle);
@@ -712,17 +708,26 @@ pub fn init(app: &AppHandle) -> Result<(), String> {
         },
     };
     let emitter = app.clone();
+    let confirm = ConfirmBridge::new(move |request| {
+        let _ = emitter.emit(PAIRING_REQUEST_EVENT, request);
+    });
+    let emitter = app.clone();
     let host = Arc::new(
         LibraryHost::new(
             config,
             AppHostSettings(app.clone()),
-            DeclineEveryDevice,
+            confirm.clone(),
             move |status| {
                 let _ = emitter.emit(STATUS_EVENT, status);
             },
         )
         .with_advertiser(advertise::Bonjour),
     );
+    let emitter = app.clone();
+    add_device::forward_window_events(host.pairing_window(), move |event| {
+        let _ = emitter.emit(PAIRING_EVENT, event);
+    });
+    app.manage(confirm);
     app.manage(Arc::clone(&host));
     tauri::async_runtime::spawn(async move {
         host.apply().await;
