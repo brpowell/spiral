@@ -29,11 +29,38 @@ impl HostSettings for SharedSettings {
     }
 }
 
+/// What the fake advertiser was asked to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Advertised {
+    Start(Advertisement),
+    Stop(u16),
+}
+
+/// Records starts and stops instead of touching the network.
+#[derive(Clone, Default)]
+struct RecordingAdvertiser(Arc<Mutex<Vec<Advertised>>>);
+
+struct RecordedAdvertising(u16, Arc<Mutex<Vec<Advertised>>>);
+
+impl HostAdvertiser for RecordingAdvertiser {
+    fn start(&self, ad: &Advertisement) -> Option<Box<dyn Advertising>> {
+        self.0.lock().unwrap().push(Advertised::Start(ad.clone()));
+        Some(Box::new(RecordedAdvertising(ad.port, Arc::clone(&self.0))))
+    }
+}
+
+impl Advertising for RecordedAdvertising {
+    fn stop(self: Box<Self>) {
+        self.1.lock().unwrap().push(Advertised::Stop(self.0));
+    }
+}
+
 struct Fixture {
     tmp: TempDir,
     settings: SharedSettings,
     host: Arc<LibraryHost>,
     published: Arc<Mutex<Vec<HostStatus>>>,
+    advertised: RecordingAdvertiser,
     default_port: u16,
 }
 
@@ -68,17 +95,22 @@ impl Fixture {
         };
         let published = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&published);
-        let host = Arc::new(LibraryHost::new(
-            config,
-            settings.clone(),
-            DeclineEveryDevice,
-            move |status: &HostStatus| sink.lock().unwrap().push(status.clone()),
-        ));
+        let advertised = RecordingAdvertiser::default();
+        let host = Arc::new(
+            LibraryHost::new(
+                config,
+                settings.clone(),
+                DeclineEveryDevice,
+                move |status: &HostStatus| sink.lock().unwrap().push(status.clone()),
+            )
+            .with_advertiser(advertised.clone()),
+        );
         Fixture {
             tmp,
             settings,
             host,
             published,
+            advertised,
             default_port,
         }
     }
@@ -89,6 +121,11 @@ impl Fixture {
 
     fn last_published(&self) -> Option<HostStatus> {
         self.published.lock().unwrap().last().cloned()
+    }
+
+    /// The advertiser's calls so far, cleared.
+    fn take_advertised(&self) -> Vec<Advertised> {
+        std::mem::take(&mut self.advertised.0.lock().unwrap())
     }
 }
 
@@ -445,4 +482,73 @@ fn computer_names_drop_dot_local_and_blank() {
         Some("Bryan's MacBook Pro")
     );
     assert_eq!(clean_computer_name("  \n"), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn it_advertises_while_it_runs() {
+    let _ports = PORTS.lock().await;
+    let fx = Fixture::new("advertise");
+    let port = fx.default_port;
+    assert_running(&fx.host.apply().await, port);
+    let pin = fx.host.identity().await.unwrap().spki_sha256();
+    let ad = Advertisement {
+        name: "Test Mac".into(),
+        port,
+        spki_sha256: pin,
+        v6: fx.host.listening_v6.load(Ordering::Relaxed),
+    };
+    assert_eq!(fx.take_advertised(), [Advertised::Start(ad.clone())]);
+
+    // Unchanged settings leave the advertisement alone.
+    fx.host.apply().await;
+    assert_eq!(fx.take_advertised(), []);
+
+    // A restart says goodbye, then advertises again.
+    assert_running(&fx.host.restart().await, port);
+    assert_eq!(
+        fx.take_advertised(),
+        [Advertised::Stop(port), Advertised::Start(ad.clone())]
+    );
+
+    fx.host.stop().await;
+    assert_eq!(fx.take_advertised(), [Advertised::Stop(port)]);
+
+    fx.host.apply().await;
+    fx.settings.update(|w| w.enabled = false);
+    fx.host.apply().await;
+    assert_eq!(
+        fx.take_advertised(),
+        [Advertised::Start(ad), Advertised::Stop(port)]
+    );
+}
+
+#[test]
+fn quitting_stops_advertising() {
+    let _ports = PORTS.blocking_lock();
+    let fx = Fixture::new("advertise-quit");
+    tauri::async_runtime::block_on(fx.host.apply());
+    assert!(matches!(fx.take_advertised()[..], [Advertised::Start(_)]));
+    assert!(fx.host.stop_blocking(), "finished in time");
+    assert_eq!(fx.take_advertised(), [Advertised::Stop(fx.default_port)]);
+}
+
+/// An advertiser that can't start leaves the host serving.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_advertisement_still_serves() {
+    struct Broken;
+    impl HostAdvertiser for Broken {
+        fn start(&self, _: &Advertisement) -> Option<Box<dyn Advertising>> {
+            None
+        }
+    }
+    let _ports = PORTS.lock().await;
+    let mut fx = Fixture::new("advertise-broken");
+    let host = Arc::try_unwrap(fx.host)
+        .ok()
+        .unwrap()
+        .with_advertiser(Broken);
+    fx.host = Arc::new(host);
+    assert_running(&fx.host.apply().await, fx.default_port);
+    fx.host.stop().await;
+    assert!(!accepts(fx.default_port));
 }

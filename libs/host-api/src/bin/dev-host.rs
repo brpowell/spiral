@@ -3,7 +3,7 @@
 //! ```text
 //! dev-host --db <Library.db> [--spiral-folder <dir>] [--cache-dir <dir>]
 //!          [--identity-dir <dir>] [--addr 127.0.0.1:7878] [--token-file <file>]
-//!          [--pair]
+//!          [--pair] [--advertise]
 //! ```
 //!
 //! The token comes from `--token-file` or else `SPIRAL_DEV_TOKEN`, never from
@@ -15,6 +15,11 @@
 //! and its invite URI is printed; each request is confirmed on stdin. Paired
 //! devices' tokens work, and so does the dev token if one is set (it is
 //! optional then): a request may present either.
+//! With `--advertise`, it advertises itself over Bonjour as `_spiral._tcp`
+//! while it runs, and says goodbye on Ctrl-C. `--addr` must then be a LAN
+//! address or `0.0.0.0`/`[::]`. Discovery is only a hint: clients trust the
+//! pinned key, never the advertisement.
+//!
 //! The TLS key lives in `--identity-dir` and resized artwork goes to
 //! `--cache-dir`, by default `identity` and `cache` in a per-user
 //! `spiral-dev-host` data folder (never the shared temp folder, where
@@ -22,9 +27,9 @@
 //! folder. On start it prints the key's pin for `curl --pinnedpubkey`.
 
 use spiral_host_api::{
-    router, serve_tls, AuthFuture, Authenticator, ConfirmFuture, DevTokenAuth, DeviceAuth,
-    DeviceStore, HostApi, HostIdentity, Pairing, PairingConfirm, PairingWindow, ServeConfig,
-    SqliteHostLibrary,
+    router, serve_tls, AdvertiseConfig, Advertiser, AuthFuture, Authenticator, ConfirmFuture,
+    DevTokenAuth, DeviceAuth, DeviceStore, HostApi, HostIdentity, Pairing, PairingConfirm,
+    PairingWindow, ServeConfig, SqliteHostLibrary,
 };
 use spiral_sync::PairingInvite;
 use std::ffi::OsString;
@@ -37,7 +42,7 @@ use tokio::sync::{mpsc, Mutex};
 
 const USAGE: &str = "usage: dev-host --db <Library.db> [--spiral-folder <dir>] \
                      [--cache-dir <dir>] [--identity-dir <dir>] [--addr <ip:port>] \
-                     [--token-file <file>] [--pair]\n\
+                     [--token-file <file>] [--pair] [--advertise]\n\
                      The token comes from --token-file or SPIRAL_DEV_TOKEN; with --pair it \
                      is optional.";
 
@@ -58,6 +63,7 @@ struct Args {
     addr: SocketAddr,
     token_file: Option<PathBuf>,
     pair: bool,
+    advertise: bool,
 }
 
 /// Parses the arguments after the program name. `state_dir` is where the
@@ -74,6 +80,7 @@ fn parse_args(
     let mut addr: SocketAddr = "127.0.0.1:7878".parse().unwrap();
     let mut token_file = None;
     let mut pair = false;
+    let mut advertise = false;
     let mut args = args.into_iter();
     while let Some(flag) = args.next() {
         let flag = flag.to_string_lossy().into_owned();
@@ -82,6 +89,10 @@ fn parse_args(
         }
         if flag == "--pair" {
             pair = true;
+            continue;
+        }
+        if flag == "--advertise" {
+            advertise = true;
             continue;
         }
         let mut value = || args.next().ok_or_else(|| format!("{flag} needs a value"));
@@ -106,6 +117,13 @@ fn parse_args(
         }
     }
     let db = db.ok_or_else(|| format!("--db is required\n{USAGE}"))?;
+    if advertise && addr.ip().is_loopback() {
+        return Err(format!(
+            "--advertise needs --addr on a LAN address, such as 0.0.0.0:{}; \
+             {addr} is loopback",
+            addr.port()
+        ));
+    }
     let spiral_folder = match spiral_folder {
         Some(folder) => folder,
         None => match db.parent() {
@@ -121,6 +139,7 @@ fn parse_args(
         addr,
         token_file,
         pair,
+        advertise,
     })
 }
 
@@ -466,9 +485,34 @@ async fn main() -> ExitCode {
         HostApi::new(library, DevTokenAuth::new(token), args.cache_dir)
     };
     let app = router(api);
-    let shutdown = async {
+    // Never fatal: the host serves whether or not it can advertise.
+    let advertiser = if args.advertise {
+        let config = AdvertiseConfig {
+            name: HOST_NAME.to_string(),
+            port: args.addr.port(),
+            spki_sha256: identity.spki_sha256(),
+            listen: vec![args.addr.ip()],
+        };
+        match Advertiser::start(&config) {
+            Ok(advertiser) => {
+                println!("advertising as {}", advertiser.fullname());
+                Some(advertiser)
+            }
+            Err(e) => {
+                tracing::warn!("not advertising: {e}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let shutdown = async move {
         let _ = tokio::signal::ctrl_c().await;
         tracing::info!("shutting down");
+        // Goodbye first, so browsers drop the host while it drains.
+        if let Some(advertiser) = advertiser {
+            let _ = tokio::task::spawn_blocking(move || advertiser.stop()).await;
+        }
     };
     match serve_tls(listener, tls, app, ServeConfig::default(), shutdown).await {
         Ok(()) => ExitCode::SUCCESS,
@@ -500,6 +544,7 @@ mod tests {
                 addr: "127.0.0.1:7878".parse().unwrap(),
                 token_file: None,
                 pair: false,
+                advertise: false,
             }
         );
         // A bare file name lives in the current folder.
@@ -525,6 +570,7 @@ mod tests {
             "--token-file",
             "/secret",
             "--pair",
+            "--advertise",
         ])
         .unwrap();
         assert_eq!(args.addr, "0.0.0.0:9000".parse().unwrap());
@@ -534,6 +580,16 @@ mod tests {
         assert_eq!(args.identity_dir, Path::new("/identity"));
         assert_eq!(args.token_file.as_deref(), Some(Path::new("/secret")));
         assert!(args.pair);
+        assert!(args.advertise);
+    }
+
+    #[test]
+    fn advertise_needs_a_lan_address() {
+        let err = parse(&["--db", "a.db", "--advertise"]).unwrap_err();
+        assert!(err.contains("loopback"), "{err}");
+        let err = parse(&["--db", "a.db", "--advertise", "--addr", "[::1]:7878"]).unwrap_err();
+        assert!(err.contains("loopback"), "{err}");
+        assert!(parse(&["--db", "a.db", "--advertise", "--addr", "[::]:7878"]).is_ok());
     }
 
     #[test]
