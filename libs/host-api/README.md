@@ -4,10 +4,21 @@ The HTTP API a Spiral library host serves to its clients.
 
 - `router(HostApi)` builds the API from a `HostLibrary` and an `Authenticator`.
 - `SqliteHostLibrary` reads a `Library.db` read-only.
-- `serve(listener, router, shutdown)` serves on a listener the host opened.
-- `serve_connection(io, router)` serves one already-connected stream.
+- `HostIdentity::load_or_create(dir)` loads the host's P-256 key from `dir/identity.key`, or
+  creates it (0600) on first run. A certificate is minted from it on every load and never stored.
+  Clients pin `spki_sha256()`, the SHA-256 of the key's SubjectPublicKeyInfo.
+- `serve_tls(listener, identity.server_config()?, router, ServeConfig::default(), shutdown)`
+  serves over TLS on a listener the host opened, with the connection limits in `ServeConfig`.
+- `serve_connection(io, router)` serves one already-connected stream, such as a USB tunnel.
 
 Every route needs `Authorization: Bearer <token>`.
+
+## Connection limits
+
+`ServeConfig` defaults: 64 open connections (more are closed at once, not queued), 10 s for the
+TLS handshake, 15 s to send HTTP/1 request headers (which is also the HTTP/1 idle timeout), 32
+concurrent HTTP/2 streams per connection, HTTP/2 pings every 30 s, and 10 s on shutdown for
+in-flight requests before every connection is closed. HTTP/2 or HTTP/1.1 is chosen by ALPN.
 
 ## Endpoints
 
@@ -56,24 +67,32 @@ SPIRAL_DEV_TOKEN=dev-secret cargo run -p spiral-host-api --features dev-host --b
 ```
 
 Optional flags: `--spiral-folder` (default: the database's folder), `--cache-dir` for resized
-artwork (default: `spiral-dev-host-cache` in the OS temp dir; refused inside the Spiral folder)
-and `--addr` (default: `127.0.0.1:7878`). Point it at a test database, not your real library.
+artwork (default: `spiral-dev-host-cache` in the OS temp dir), `--identity-dir` for the TLS key
+(default: `spiral-dev-host-identity` in the OS temp dir), `--addr` (default: `127.0.0.1:7878`)
+and `--token-file`, read instead of `SPIRAL_DEV_TOKEN`. The token is never a command-line
+argument. The cache and identity folders are refused inside the Spiral folder. Point it at a
+test database or a copy, not your real library.
+
+On start it prints the key's pin, `sha256//<base64>`. The certificate is self-signed, so curl
+needs `-k`; `--pinnedpubkey` still checks the key, and a wrong pin fails the connection.
 
 ```bash
-curl -H "Authorization: Bearer dev-secret" http://127.0.0.1:7878/v1/sync/state
-curl -H "Authorization: Bearer dev-secret" http://127.0.0.1:7878/v1/sync/snapshot
-curl -H "Authorization: Bearer dev-secret" \
-  "http://127.0.0.1:7878/v1/sync/changes?library_id=<id>&since=<rev>"
+PIN='sha256//<printed pin>'
+AUTH="Authorization: Bearer dev-secret"
+curl -k --pinnedpubkey "$PIN" -H "$AUTH" https://127.0.0.1:7878/v1/sync/state
+curl -k --pinnedpubkey "$PIN" -H "$AUTH" https://127.0.0.1:7878/v1/sync/snapshot
+curl -k --pinnedpubkey "$PIN" -H "$AUTH" \
+  "https://127.0.0.1:7878/v1/sync/changes?library_id=<id>&since=<rev>"
 
 # A whole track, then its first kilobyte (206 with Content-Range).
-curl -H "Authorization: Bearer dev-secret" -o track.flac \
-  http://127.0.0.1:7878/v1/tracks/<track-id>/audio
-curl -i -H "Authorization: Bearer dev-secret" -H "Range: bytes=0-1023" -o - \
-  http://127.0.0.1:7878/v1/tracks/<track-id>/audio
+curl -k --pinnedpubkey "$PIN" -H "$AUTH" -o track.flac \
+  https://127.0.0.1:7878/v1/tracks/<track-id>/audio
+curl -k --pinnedpubkey "$PIN" -i -H "$AUTH" -H "Range: bytes=0-1023" -o - \
+  https://127.0.0.1:7878/v1/tracks/<track-id>/audio
 
 # Artwork: the original, then at most 300 px on the longer side.
-curl -i -H "Authorization: Bearer dev-secret" -o cover \
-  http://127.0.0.1:7878/v1/artwork/<hash>
-curl -i -H "Authorization: Bearer dev-secret" -o cover-300.jpg \
-  "http://127.0.0.1:7878/v1/artwork/<hash>?max=300"
+curl -k --pinnedpubkey "$PIN" -i -H "$AUTH" -o cover \
+  https://127.0.0.1:7878/v1/artwork/<hash>
+curl -k --pinnedpubkey "$PIN" -i -H "$AUTH" -o cover-300.jpg \
+  "https://127.0.0.1:7878/v1/artwork/<hash>?max=300"
 ```

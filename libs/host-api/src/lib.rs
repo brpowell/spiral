@@ -5,9 +5,11 @@
 //! included, requires a bearer token, so an unauthenticated request gets 401
 //! before it can learn which paths exist.
 //!
-//! The crate never binds an address. A host hands [`serve`] any
-//! [`axum::serve::Listener`] it opened, or hands [`serve_connection`] a single
-//! stream it already connected.
+//! The crate never binds an address. A host hands [`serve_tls`] any
+//! [`axum::serve::Listener`] it opened, with the TLS config of its
+//! [`HostIdentity`], or hands [`serve_connection`] a single stream it already
+//! connected. Over the network the API is only served over TLS: clients pin
+//! the identity's key (see [`HostIdentity::spki_sha256`]).
 //!
 //! Routes, all under `/v1`. Sync routes (`/v1/sync/*`) answer JSON and are how
 //! a client mirrors the catalog. Content routes serve files to any client.
@@ -25,6 +27,7 @@
 
 mod artwork;
 mod auth;
+mod identity;
 mod library;
 mod limits;
 mod routes;
@@ -32,8 +35,9 @@ mod serve;
 mod sqlite;
 
 pub use auth::{AuthFuture, AuthedDevice, Authenticator, DevTokenAuth};
+pub use identity::{HostIdentity, IdentityError, IDENTITY_FILE};
 pub use library::{is_artwork_hash, ArtworkOriginal, HostFuture, HostLibrary, HostLibraryError};
 pub use limits::HostLimits;
 pub use routes::{router, HostApi};
-pub use serve::{serve, serve_connection};
+pub use serve::{serve_connection, serve_tls, ServeConfig};
 pub use sqlite::SqliteHostLibrary;
