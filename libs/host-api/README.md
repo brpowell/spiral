@@ -38,6 +38,7 @@ let invite = PairingInvite {
     hosts,
     port,
     spki_sha256: identity.spki_sha256(),
+    local_name: None,
     secret: opened.secret,
 };
 show_qr_code(&invite.to_uri());
@@ -85,7 +86,7 @@ itself. The feature is off by default; `dev-host` turns it on.
 | --- | --- |
 | macOS | `DNSServiceRegister` from `dns_sd.h` (libSystem), one registration per interface on a shared connection |
 | Windows 10 1809+ | `DnsServiceRegister` / `DnsServiceDeRegister` (dnsapi) |
-| Linux and others | Not supported yet: `start` returns `AdvertiseError::Unsupported` and logs it once. The pairing invite carries the addresses. |
+| Linux and others | Not supported yet: `start` returns `AdvertiseError::Unsupported` and logs it once. The pairing invite carries the addresses, and a reconnect code updates them (see Reconnecting). |
 
 - Service type `_spiral._tcp`, only on interfaces that hold a LAN address a listener serves.
   Never loopback, link-local only interfaces, VPNs or tunnels (`utun`, WireGuard and the like).
@@ -111,7 +112,7 @@ A device pairs by scanning a QR code on the host. The code is a `PairingInvite` 
 `spiral-sync`) as a URI:
 
 ```text
-spiral://pair?v=1&host=192.168.1.20&host=fd00::20&port=7878&pin=<base64url>&secret=<base64url>
+spiral://pair?v=1&host=192.168.1.20&host=fd00::20&port=7878&pin=<base64url>&mdns=Studio-Mac.local&secret=<base64url>
 ```
 
 | Key | Value |
@@ -120,7 +121,10 @@ spiral://pair?v=1&host=192.168.1.20&host=fd00::20&port=7878&pin=<base64url>&secr
 | `host` | An IP address to try. 1 to 8 of them, IPv6 without brackets. |
 | `port` | The TCP port. |
 | `pin` | SHA-256 of the host key's SPKI, unpadded base64url. |
+| `mdns` | Optional. The host's multicast DNS name, one DNS label plus `.local`. A hint, like `host`. |
 | `secret` | The window's one-time secret, 256 bits, unpadded base64url. |
+
+Unknown keys are ignored, so a client older than `mdns` reads an invite that has it.
 
 The client connects trusting only the pin, then sends
 `POST /v1/pair` with `{ "secret": "...", "device_name": "..." }`.
@@ -156,6 +160,51 @@ spend the secret.
 - **Timeouts.** The route's response timeout is the confirm timeout plus the usual 30 s.
 - **No pairing, no route.** Without `HostApi::with_pairing`, `/v1/pair` answers 401 like any
   unknown path.
+
+## Reconnecting
+
+A paired device knows its host only by the addresses it saved, plus Bonjour where that works.
+When the host's addresses change (a new DHCP lease, or the laptop on another network), the
+device can lose it: on Linux, which doesn't advertise, on networks that filter multicast, or
+anywhere Bonjour doesn't reach. Pairing again would work but leaves a second device row.
+
+Instead the host shows a reconnect code any time it runs (Settings › Devices › Reconnect a
+device). It is a `ReconnectCode` (in `spiral-sync`): the invite's keys without `secret`.
+
+```text
+spiral://reconnect?v=1&host=192.168.1.20&host=fd00::20&port=7878&pin=<base64url>&mdns=Studio-Mac.local
+```
+
+The rule, which `ScannedCode::addresses_for` applies on the client:
+
+- **Same pin: update, don't pair.** If the code's pin is the one the device saved, it keeps its
+  token and device id and replaces only its saved addresses, port and `mdns` hint. It never
+  calls `/v1/pair`, so the host lists no second device.
+- **Trust is unchanged.** The new addresses are hints like the old ones. The device still trusts
+  only a TLS key that matches the saved pin.
+- **Different pin: another host.** That needs a normal pairing with an invite. A reconnect code
+  can't start one.
+- **A fresh invite works too.** If its pin matches, the device takes its addresses and ignores
+  its secret.
+
+The code holds no secret and opens no pairing window, so showing it grants nothing: anyone who
+sees it learns the host's addresses and public key pin, which any connection to the host shows
+anyway. A parser refuses a reconnect code that carries a `secret`.
+
+The `mdns` hint is the name the computer's own responder answers to: macOS's Local Hostname,
+or on Linux the host name's first label, which avahi-daemon publishes even though Spiral
+doesn't register a service there. Windows codes omit it. A device can resolve it when every
+saved address fails.
+
+### Networks that isolate devices
+
+Guest networks, hotel and some home "isolation" modes block traffic between clients, and
+usually multicast with it. There neither Bonjour, the `mdns` hint nor a reconnect code helps:
+the phone can't reach the laptop at any address. The fallback is to put both on a network the
+user controls. The simplest is the phone's Personal Hotspot: join it from the laptop, then
+scan the reconnect code, since the laptop now has an address on the hotspot's network. The
+phone is that network's router, so it should reach the laptop directly. (Not yet checked with
+a real phone.)
 
 ## Connection limits
 

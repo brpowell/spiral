@@ -6,6 +6,11 @@
 //! if the TLS key matches the invite's pin, and sends a [`PairRequest`] with
 //! the invite's secret. Once the user approves on the host, the client gets a
 //! [`PairResponse`] holding its own device id and bearer token.
+//!
+//! A host also shows a [`ReconnectCode`] any time it runs: its addresses
+//! and pin, no secret. A paired client that lost the host (its addresses
+//! changed) scans it, or a fresh invite, and [`ScannedCode::addresses_for`]
+//! gives it the new addresses if the pin is the one it saved.
 
 use crate::ids::LibraryId;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -22,7 +27,10 @@ pub const PAIRING_VERSION: u32 = 1;
 /// What every invite URI starts with.
 pub const INVITE_URI_PREFIX: &str = "spiral://pair?";
 
-/// The most addresses one invite may list, so a QR code stays scannable.
+/// What every reconnect code URI starts with.
+pub const RECONNECT_URI_PREFIX: &str = "spiral://reconnect?";
+
+/// The most addresses one invite or reconnect code may list, so a QR code stays scannable.
 pub const MAX_INVITE_HOSTS: usize = 8;
 
 /// The longest device name a host keeps, in characters.
@@ -89,7 +97,7 @@ fn decode_32(text: &str) -> Option<[u8; 32]> {
 /// As text it is a URI ([`to_uri`](Self::to_uri), [`parse`](Self::parse)):
 ///
 /// ```text
-/// spiral://pair?v=1&host=192.168.1.20&host=fd00::20&port=7878&pin=<base64url>&secret=<base64url>
+/// spiral://pair?v=1&host=192.168.1.20&host=fd00::20&port=7878&pin=<base64url>&mdns=Studio-Mac.local&secret=<base64url>
 /// ```
 ///
 /// - `v`: the protocol version, [`PAIRING_VERSION`].
@@ -98,15 +106,21 @@ fn decode_32(text: &str) -> Option<[u8; 32]> {
 /// - `port`: the TCP port, 1 to 65535.
 /// - `pin`: SHA-256 of the host key's SubjectPublicKeyInfo, unpadded
 ///   base64url. The client accepts a TLS connection only from that key.
+/// - `mdns`: optional. The host's multicast DNS name, `<label>.local` (see
+///   [`local_host_name`]), for the client to resolve when every `host` has
+///   gone stale. A hint like the addresses: the pin still decides.
 /// - `secret`: the [`PairingSecret`], unpadded base64url.
 ///
 /// Every value is plain ASCII that needs no percent-encoding. Unknown keys
-/// are ignored, so a later version 1 host may add some.
+/// are ignored, so a later version 1 host may add some. (`mdns` came that
+/// way: a parser older than it skips it.)
 #[derive(Clone, PartialEq, Eq)]
 pub struct PairingInvite {
     pub hosts: Vec<IpAddr>,
     pub port: u16,
     pub spki_sha256: [u8; 32],
+    /// The `mdns` hint, such as `Studio-Mac.local`.
+    pub local_name: Option<String>,
     pub secret: PairingSecret,
 }
 
@@ -116,14 +130,52 @@ impl fmt::Debug for PairingInvite {
             .field("hosts", &self.hosts)
             .field("port", &self.port)
             .field("spki_sha256", &URL_SAFE_NO_PAD.encode(self.spki_sha256))
+            .field("local_name", &self.local_name)
             .finish_non_exhaustive()
     }
 }
 
-/// Why text isn't a pairing invite. Never quotes the secret.
+/// What a reconnect QR code carries: where a host is now and the key it
+/// presents. No secret, so showing it grants nothing.
+///
+/// A client already paired with the host scans it after the host's
+/// addresses changed (another network, a new DHCP lease). If the pin is the
+/// one it saved, it keeps its token and replaces only its saved addresses,
+/// port and `mdns` hint. It never pairs again, so the host lists no second
+/// device. A different pin is a different host: that needs a normal
+/// pairing. [`ScannedCode::addresses_for`] applies the rule.
+///
+/// ```text
+/// spiral://reconnect?v=1&host=192.168.1.20&host=fd00::20&port=7878&pin=<base64url>&mdns=Studio-Mac.local
+/// ```
+///
+/// The keys and rules are [`PairingInvite`]'s, without `secret`; a code
+/// that carries one is refused.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ReconnectCode {
+    pub hosts: Vec<IpAddr>,
+    pub port: u16,
+    pub spki_sha256: [u8; 32],
+    pub local_name: Option<String>,
+}
+
+impl fmt::Debug for ReconnectCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ReconnectCode")
+            .field("hosts", &self.hosts)
+            .field("port", &self.port)
+            .field("spki_sha256", &URL_SAFE_NO_PAD.encode(self.spki_sha256))
+            .field("local_name", &self.local_name)
+            .finish()
+    }
+}
+
+/// Why text isn't a pairing invite or a reconnect code. Never quotes the
+/// secret.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InviteError {
-    /// It doesn't start with [`INVITE_URI_PREFIX`].
+    /// It doesn't start with [`INVITE_URI_PREFIX`] (or, for a reconnect
+    /// code, [`RECONNECT_URI_PREFIX`]).
     NotAnInvite,
     /// The `v` it carries isn't one this build speaks. The host is newer.
     UnsupportedVersion,
@@ -133,6 +185,8 @@ pub enum InviteError {
     Duplicate(&'static str),
     /// A value is malformed, or a part isn't `key=value`.
     Invalid(&'static str),
+    /// A key this kind of code must not carry: `secret` in a reconnect code.
+    Unexpected(&'static str),
     /// More than [`MAX_INVITE_HOSTS`] addresses.
     TooManyHosts,
 }
@@ -140,17 +194,17 @@ pub enum InviteError {
 impl fmt::Display for InviteError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            InviteError::NotAnInvite => write!(f, "not a Spiral pairing code"),
+            InviteError::NotAnInvite => write!(f, "not a Spiral code"),
             InviteError::UnsupportedVersion => {
-                write!(f, "this pairing code needs a newer version of Spiral")
+                write!(f, "this code needs a newer version of Spiral")
             }
-            InviteError::Missing(key) => write!(f, "pairing code has no {key}"),
-            InviteError::Duplicate(key) => write!(f, "pairing code has more than one {key}"),
-            InviteError::Invalid(key) => write!(f, "pairing code has a malformed {key}"),
-            InviteError::TooManyHosts => write!(
-                f,
-                "pairing code lists more than {MAX_INVITE_HOSTS} addresses"
-            ),
+            InviteError::Missing(key) => write!(f, "code has no {key}"),
+            InviteError::Duplicate(key) => write!(f, "code has more than one {key}"),
+            InviteError::Invalid(key) => write!(f, "code has a malformed {key}"),
+            InviteError::Unexpected(key) => write!(f, "code must not have a {key}"),
+            InviteError::TooManyHosts => {
+                write!(f, "code lists more than {MAX_INVITE_HOSTS} addresses")
+            }
         }
     }
 }
@@ -160,41 +214,187 @@ impl std::error::Error for InviteError {}
 impl PairingInvite {
     /// The invite as a `spiral://pair?...` URI, for a QR code.
     pub fn to_uri(&self) -> String {
-        let mut uri = format!("{INVITE_URI_PREFIX}v={PAIRING_VERSION}");
-        for host in &self.hosts {
-            uri.push_str(&format!("&host={host}"));
-        }
-        uri.push_str(&format!(
-            "&port={}&pin={}&secret={}",
+        let mut uri = address_uri(
+            INVITE_URI_PREFIX,
+            &self.hosts,
             self.port,
-            URL_SAFE_NO_PAD.encode(self.spki_sha256),
-            self.secret.to_base64url()
-        ));
+            &self.spki_sha256,
+            self.local_name.as_deref(),
+        );
+        uri.push_str("&secret=");
+        uri.push_str(&self.secret.to_base64url());
         uri
     }
 
     /// Reads an invite URI. Rejects other schemes, a version other than
     /// [`PAIRING_VERSION`], and any missing, repeated or malformed field.
     pub fn parse(uri: &str) -> Result<Self, InviteError> {
+        let fields = Fields::read(uri, "pair?")?;
+        let address = fields.address()?;
+        let secret = fields.secret.ok_or(InviteError::Missing("secret"))?;
+        let secret = PairingSecret::from_base64url(secret).ok_or(InviteError::Invalid("secret"))?;
+        Ok(PairingInvite {
+            hosts: address.hosts,
+            port: address.port,
+            spki_sha256: address.spki_sha256,
+            local_name: address.local_name,
+            secret,
+        })
+    }
+}
+
+impl ReconnectCode {
+    /// The code as a `spiral://reconnect?...` URI, for a QR code.
+    pub fn to_uri(&self) -> String {
+        address_uri(
+            RECONNECT_URI_PREFIX,
+            &self.hosts,
+            self.port,
+            &self.spki_sha256,
+            self.local_name.as_deref(),
+        )
+    }
+
+    /// Reads a reconnect URI, as strictly as [`PairingInvite::parse`]. A
+    /// `secret` is refused: a code that carries one is not this kind.
+    pub fn parse(uri: &str) -> Result<Self, InviteError> {
+        let fields = Fields::read(uri, "reconnect?")?;
+        let code = fields.address()?;
+        if fields.secret.is_some() {
+            return Err(InviteError::Unexpected("secret"));
+        }
+        Ok(code)
+    }
+
+    /// An invite's addresses, port, pin and hint, without its secret.
+    pub fn from_invite(invite: &PairingInvite) -> Self {
+        ReconnectCode {
+            hosts: invite.hosts.clone(),
+            port: invite.port,
+            spki_sha256: invite.spki_sha256,
+            local_name: invite.local_name.clone(),
+        }
+    }
+}
+
+/// A code a client scanned: either kind a host shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScannedCode {
+    Pair(PairingInvite),
+    Reconnect(ReconnectCode),
+}
+
+impl ScannedCode {
+    /// Reads either a `spiral://pair?` or a `spiral://reconnect?` URI.
+    pub fn parse(uri: &str) -> Result<Self, InviteError> {
+        match PairingInvite::parse(uri) {
+            Err(InviteError::NotAnInvite) => ReconnectCode::parse(uri).map(Self::Reconnect),
+            other => other.map(Self::Pair),
+        }
+    }
+
+    /// For a client already paired with the host whose key it pinned as
+    /// `saved_pin`: where that host is now, if this code is from it. The
+    /// client keeps its token and replaces its saved addresses, port and
+    /// hint with these. It doesn't call `/v1/pair`, and an invite's secret
+    /// is ignored.
+    ///
+    /// `None` when the pins differ: another host, which needs a normal
+    /// pairing (a reconnect code can't start one).
+    pub fn addresses_for(&self, saved_pin: &[u8; 32]) -> Option<ReconnectCode> {
+        let code = match self {
+            ScannedCode::Pair(invite) => ReconnectCode::from_invite(invite),
+            ScannedCode::Reconnect(code) => code.clone(),
+        };
+        // The pin is public (any TLS handshake shows the key), so a plain
+        // comparison leaks nothing.
+        (code.spki_sha256 == *saved_pin).then_some(code)
+    }
+}
+
+/// `<label>.local`, the name a host's multicast DNS responder answers to,
+/// if `label` is one DNS label of letters, digits and hyphens, 1 to 63
+/// long, starting and ending with a letter or digit. `None` otherwise.
+pub fn local_host_name(label: &str) -> Option<String> {
+    is_dns_label(label).then(|| format!("{label}{LOCAL_SUFFIX}"))
+}
+
+const LOCAL_SUFFIX: &str = ".local";
+
+fn is_dns_label(label: &str) -> bool {
+    (1..=63).contains(&label.len())
+        && label
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && !label.starts_with('-')
+        && !label.ends_with('-')
+}
+
+fn is_local_name(name: &str) -> bool {
+    name.len() > LOCAL_SUFFIX.len() && name.is_char_boundary(name.len() - LOCAL_SUFFIX.len()) && {
+        let (label, suffix) = name.split_at(name.len() - LOCAL_SUFFIX.len());
+        suffix.eq_ignore_ascii_case(LOCAL_SUFFIX) && is_dns_label(label)
+    }
+}
+
+fn address_uri(
+    prefix: &str,
+    hosts: &[IpAddr],
+    port: u16,
+    spki_sha256: &[u8; 32],
+    local_name: Option<&str>,
+) -> String {
+    let mut uri = format!("{prefix}v={PAIRING_VERSION}");
+    for host in hosts {
+        uri.push_str(&format!("&host={host}"));
+    }
+    uri.push_str(&format!(
+        "&port={port}&pin={}",
+        URL_SAFE_NO_PAD.encode(spki_sha256)
+    ));
+    if let Some(name) = local_name {
+        uri.push_str(&format!("&mdns={name}"));
+    }
+    uri
+}
+
+/// A code's `key=value` parts, each single-value key seen at most once.
+struct Fields<'a> {
+    hosts: Vec<&'a str>,
+    port: Option<&'a str>,
+    pin: Option<&'a str>,
+    mdns: Option<&'a str>,
+    secret: Option<&'a str>,
+}
+
+impl<'a> Fields<'a> {
+    /// Reads `spiral://<path><query>`, rejecting another scheme or path,
+    /// a malformed or repeated part, and a version other than
+    /// [`PAIRING_VERSION`].
+    fn read(uri: &'a str, path: &str) -> Result<Self, InviteError> {
         let (scheme, rest) = uri.split_once("://").ok_or(InviteError::NotAnInvite)?;
         if !scheme.eq_ignore_ascii_case("spiral") {
             return Err(InviteError::NotAnInvite);
         }
-        let query = rest.strip_prefix("pair?").ok_or(InviteError::NotAnInvite)?;
+        let query = rest.strip_prefix(path).ok_or(InviteError::NotAnInvite)?;
 
         let mut version = None;
-        let mut hosts = Vec::new();
-        let mut port = None;
-        let mut pin = None;
-        let mut secret = None;
+        let mut fields = Fields {
+            hosts: Vec::new(),
+            port: None,
+            pin: None,
+            mdns: None,
+            secret: None,
+        };
         for part in query.split('&') {
             let (key, value) = part.split_once('=').ok_or(InviteError::Invalid("part"))?;
             match key {
                 "v" => set_once(&mut version, "v", value)?,
-                "host" => hosts.push(value),
-                "port" => set_once(&mut port, "port", value)?,
-                "pin" => set_once(&mut pin, "pin", value)?,
-                "secret" => set_once(&mut secret, "secret", value)?,
+                "host" => fields.hosts.push(value),
+                "port" => set_once(&mut fields.port, "port", value)?,
+                "pin" => set_once(&mut fields.pin, "pin", value)?,
+                "mdns" => set_once(&mut fields.mdns, "mdns", value)?,
+                "secret" => set_once(&mut fields.secret, "secret", value)?,
                 _ => {}
             }
         }
@@ -206,14 +406,20 @@ impl PairingInvite {
             Some(v) if is_decimal(v) => return Err(InviteError::UnsupportedVersion),
             Some(_) => return Err(InviteError::Invalid("v")),
         }
-        if hosts.is_empty() {
+        Ok(fields)
+    }
+
+    /// The hosts, port, pin and `mdns` hint both kinds of code carry.
+    fn address(&self) -> Result<ReconnectCode, InviteError> {
+        if self.hosts.is_empty() {
             return Err(InviteError::Missing("host"));
         }
-        if hosts.len() > MAX_INVITE_HOSTS {
+        if self.hosts.len() > MAX_INVITE_HOSTS {
             return Err(InviteError::TooManyHosts);
         }
-        let hosts = hosts
-            .into_iter()
+        let hosts = self
+            .hosts
+            .iter()
             .map(|host| {
                 IpAddr::from_str(host)
                     .ok()
@@ -221,21 +427,24 @@ impl PairingInvite {
                     .ok_or(InviteError::Invalid("host"))
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let port = port.ok_or(InviteError::Missing("port"))?;
+        let port = self.port.ok_or(InviteError::Missing("port"))?;
         let port = is_decimal(port)
             .then(|| port.parse::<u16>().ok())
             .flatten()
             .filter(|&port| port != 0)
             .ok_or(InviteError::Invalid("port"))?;
-        let pin = pin.ok_or(InviteError::Missing("pin"))?;
+        let pin = self.pin.ok_or(InviteError::Missing("pin"))?;
         let spki_sha256 = decode_32(pin).ok_or(InviteError::Invalid("pin"))?;
-        let secret = secret.ok_or(InviteError::Missing("secret"))?;
-        let secret = PairingSecret::from_base64url(secret).ok_or(InviteError::Invalid("secret"))?;
-        Ok(PairingInvite {
+        let local_name = match self.mdns {
+            None => None,
+            Some(name) if is_local_name(name) => Some(name.to_owned()),
+            Some(_) => return Err(InviteError::Invalid("mdns")),
+        };
+        Ok(ReconnectCode {
             hosts,
             port,
             spki_sha256,
-            secret,
+            local_name,
         })
     }
 }
@@ -419,8 +628,13 @@ mod tests {
             hosts: vec!["192.168.1.20".parse().unwrap(), "fd00::20".parse().unwrap()],
             port: 7878,
             spki_sha256: [7; 32],
+            local_name: None,
             secret: PairingSecret::from_bytes([9; 32]),
         }
+    }
+
+    fn reconnect() -> ReconnectCode {
+        ReconnectCode::from_invite(&invite())
     }
 
     #[test]
@@ -568,6 +782,209 @@ mod tests {
             Err(InviteError::TooManyHosts)
         );
         assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    }
+
+    #[test]
+    fn a_reconnect_code_round_trips_without_a_secret() {
+        let uri = reconnect().to_uri();
+        assert_eq!(
+            uri,
+            format!(
+                "spiral://reconnect?v=1&host=192.168.1.20&host=fd00::20&port=7878&pin={}",
+                URL_SAFE_NO_PAD.encode([7; 32]),
+            )
+        );
+        assert_eq!(ReconnectCode::parse(&uri).unwrap(), reconnect());
+        assert!(!uri.contains("secret"));
+
+        let hinted = ReconnectCode {
+            local_name: Some("Studio-Mac.local".into()),
+            ..reconnect()
+        };
+        let uri = hinted.to_uri();
+        assert!(uri.ends_with("&mdns=Studio-Mac.local"), "{uri}");
+        assert_eq!(ReconnectCode::parse(&uri).unwrap(), hinted);
+    }
+
+    #[test]
+    fn the_mdns_hint_round_trips_in_an_invite_and_old_parsers_skip_it() {
+        let hinted = PairingInvite {
+            local_name: Some("studio-mac.LOCAL".into()),
+            ..invite()
+        };
+        let uri = hinted.to_uri();
+        assert_eq!(PairingInvite::parse(&uri).unwrap(), hinted);
+        // A parser from before `mdns` treats it as an unknown key: dropping
+        // it leaves a valid invite with the same addresses.
+        let without = uri.replace("&mdns=studio-mac.LOCAL", "");
+        assert_eq!(PairingInvite::parse(&without).unwrap(), invite());
+    }
+
+    #[test]
+    fn local_host_names_are_one_dns_label() {
+        assert_eq!(
+            local_host_name("Studio-Mac").as_deref(),
+            Some("Studio-Mac.local")
+        );
+        assert_eq!(local_host_name("a").as_deref(), Some("a.local"));
+        let longest = "a".repeat(63);
+        assert!(local_host_name(&longest).is_some());
+        for bad in [
+            "",
+            "-mac",
+            "mac-",
+            "studio mac",
+            "studio.mac",
+            "mac_mini",
+            "Bryan’s-Mac",
+            &"a".repeat(64),
+        ] {
+            assert_eq!(local_host_name(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn malformed_reconnect_codes_are_rejected() {
+        let good = reconnect().to_uri();
+        let pin = URL_SAFE_NO_PAD.encode([7; 32]);
+        let secret = URL_SAFE_NO_PAD.encode([9; 32]);
+        let with = |from: &str, to: &str| good.replacen(from, to, 1);
+        let cases: Vec<(String, InviteError)> = vec![
+            ("".into(), InviteError::NotAnInvite),
+            ("https://reconnect?v=1".into(), InviteError::NotAnInvite),
+            (
+                with("reconnect?", "reconnecting?"),
+                InviteError::NotAnInvite,
+            ),
+            // An invite isn't a reconnect code, nor the other way round.
+            (invite().to_uri(), InviteError::NotAnInvite),
+            (with("v=1", "v=2"), InviteError::UnsupportedVersion),
+            (with("v=1", "v=x"), InviteError::Invalid("v")),
+            (with("v=1&", ""), InviteError::Missing("v")),
+            // The version comes first, whatever else is wrong.
+            (
+                with("v=1", "v=2").replace("port=7878", "port=x"),
+                InviteError::UnsupportedVersion,
+            ),
+            (format!("{good}&v=1"), InviteError::Duplicate("v")),
+            (format!("{good}&port=1"), InviteError::Duplicate("port")),
+            (format!("{good}&pin={pin}"), InviteError::Duplicate("pin")),
+            (
+                format!("{good}&mdns=a.local&mdns=b.local"),
+                InviteError::Duplicate("mdns"),
+            ),
+            (format!("{good}&junk"), InviteError::Invalid("part")),
+            (
+                with("&host=192.168.1.20&host=fd00::20", ""),
+                InviteError::Missing("host"),
+            ),
+            (
+                with("192.168.1.20", "nas.local"),
+                InviteError::Invalid("host"),
+            ),
+            (
+                with("192.168.1.20", "0.0.0.0"),
+                InviteError::Invalid("host"),
+            ),
+            (with("fd00::20", "[fd00::20]"), InviteError::Invalid("host")),
+            (with("port=7878&", ""), InviteError::Missing("port")),
+            (with("7878", "0"), InviteError::Invalid("port")),
+            (with("7878", "65536"), InviteError::Invalid("port")),
+            (
+                with(&format!("&pin={pin}"), ""),
+                InviteError::Missing("pin"),
+            ),
+            (with(&pin, &pin[..42]), InviteError::Invalid("pin")),
+            (format!("{good}#frag"), InviteError::Invalid("pin")),
+            (format!("{good}&mdns=mac"), InviteError::Invalid("mdns")),
+            (format!("{good}&mdns=.local"), InviteError::Invalid("mdns")),
+            (
+                format!("{good}&mdns=a.b.local"),
+                InviteError::Invalid("mdns"),
+            ),
+            (
+                format!("{good}&mdns=studio%20mac.local"),
+                InviteError::Invalid("mdns"),
+            ),
+            (
+                format!("{good}&mdns=192.168.1.20"),
+                InviteError::Invalid("mdns"),
+            ),
+            (
+                format!("{good}&mdns=mac.locał"),
+                InviteError::Invalid("mdns"),
+            ),
+            // A secret has no place here, valid or not.
+            (
+                format!("{good}&secret={secret}"),
+                InviteError::Unexpected("secret"),
+            ),
+            (format!("{good}&secret="), InviteError::Unexpected("secret")),
+        ];
+        for (uri, expected) in cases {
+            assert_eq!(ReconnectCode::parse(&uri), Err(expected.clone()), "{uri}");
+        }
+
+        let many_hosts = (1..=9)
+            .map(|i| format!("&host=10.0.0.{i}"))
+            .collect::<String>();
+        let too_many = with("&host=192.168.1.20&host=fd00::20", &many_hosts);
+        assert_eq!(
+            ReconnectCode::parse(&too_many),
+            Err(InviteError::TooManyHosts)
+        );
+        // Unknown keys are ignored, as in an invite.
+        assert_eq!(
+            ReconnectCode::parse(&format!("{good}&name=Mac")).unwrap(),
+            reconnect()
+        );
+    }
+
+    #[test]
+    fn a_scanned_code_reads_either_kind() {
+        assert_eq!(
+            ScannedCode::parse(&invite().to_uri()),
+            Ok(ScannedCode::Pair(invite()))
+        );
+        assert_eq!(
+            ScannedCode::parse(&reconnect().to_uri()),
+            Ok(ScannedCode::Reconnect(reconnect()))
+        );
+        assert_eq!(
+            ScannedCode::parse("spiral://other?v=1"),
+            Err(InviteError::NotAnInvite)
+        );
+        // A malformed invite says what's wrong with it.
+        assert_eq!(
+            ScannedCode::parse(&invite().to_uri().replace("port=7878", "port=x")),
+            Err(InviteError::Invalid("port"))
+        );
+    }
+
+    #[test]
+    fn a_paired_client_takes_new_addresses_only_from_its_own_host() {
+        let moved = ReconnectCode {
+            hosts: vec!["10.0.0.5".parse().unwrap()],
+            port: 7979,
+            spki_sha256: [7; 32],
+            local_name: Some("Studio-Mac.local".into()),
+        };
+        let scanned = ScannedCode::parse(&moved.to_uri()).unwrap();
+        assert_eq!(scanned.addresses_for(&[7; 32]), Some(moved.clone()));
+        // Another host's code: pair normally instead.
+        assert_eq!(scanned.addresses_for(&[8; 32]), None);
+
+        // A fresh invite from the same host works too, its secret unused.
+        let invite = PairingInvite {
+            hosts: moved.hosts.clone(),
+            port: moved.port,
+            spki_sha256: [7; 32],
+            local_name: moved.local_name.clone(),
+            secret: PairingSecret::from_bytes([9; 32]),
+        };
+        let scanned = ScannedCode::parse(&invite.to_uri()).unwrap();
+        assert_eq!(scanned.addresses_for(&[7; 32]), Some(moved));
+        assert_eq!(scanned.addresses_for(&[8; 32]), None);
     }
 
     #[test]

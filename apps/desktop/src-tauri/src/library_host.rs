@@ -37,7 +37,9 @@ use tokio::sync::{oneshot, Mutex as AsyncMutex};
 use tokio::task::JoinHandle;
 
 mod add_device;
-pub use add_device::{ConfirmBridge, PairingInviteInfo, PAIRING_EVENT, PAIRING_REQUEST_EVENT};
+pub use add_device::{
+    ConfirmBridge, PairingInviteInfo, ReconnectCodeInfo, PAIRING_EVENT, PAIRING_REQUEST_EVENT,
+};
 
 /// The port the first start tries. Outside the ephemeral range, so an
 /// outgoing connection can't be holding it.
@@ -191,6 +193,9 @@ pub struct HostConfig {
     pub private_dirs: Vec<PathBuf>,
     /// Sent to devices when they pair.
     pub host_name: String,
+    /// This computer's multicast DNS name, such as `Studio-Mac.local`: a
+    /// hint in pairing and reconnect codes, for when the addresses go stale.
+    pub local_name: Option<String>,
     pub default_port: u16,
     pub serve: ServeConfig,
 }
@@ -695,6 +700,7 @@ pub fn init(app: &AppHandle) -> Result<(), String> {
         cache_dir: cache.join(CACHE_DIR_NAME),
         private_dirs,
         host_name: computer_name(),
+        local_name: local_name(),
         default_port: DEFAULT_PORT,
         serve: ServeConfig {
             drain_timeout: DRAIN_TIMEOUT,
@@ -796,6 +802,44 @@ fn computer_name() -> String {
         }
     }
     "Spiral".to_string()
+}
+
+/// The name this computer's multicast DNS responder answers to, if it has
+/// one Spiral can tell: macOS's Local Hostname, or on Linux and the other
+/// Unixes the host name's first label, which avahi-daemon publishes even
+/// though Spiral doesn't advertise there. `None` on Windows, where Bonjour
+/// advertising already covers it, and for a name that isn't one DNS label.
+fn local_name() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        // System Settings › General › Sharing › Local hostname.
+        let output = std::process::Command::new("/usr/sbin/scutil")
+            .args(["--get", "LocalHostName"])
+            .output()
+            .ok()?;
+        local_name_from(&String::from_utf8_lossy(&output.stdout))
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let mut buf = [0u8; 256];
+        // SAFETY: as in `computer_name`.
+        if unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } != 0 {
+            return None;
+        }
+        let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+        local_name_from(&String::from_utf8_lossy(&buf[..end]))
+    }
+    #[cfg(not(unix))]
+    {
+        None
+    }
+}
+
+/// `<label>.local` from a host name's first label, if it is a valid one.
+#[cfg(any(unix, test))]
+fn local_name_from(raw: &str) -> Option<String> {
+    let label = raw.trim().split('.').next()?;
+    spiral_sync::local_host_name(label)
 }
 
 fn clean_computer_name(raw: &str) -> Option<String> {

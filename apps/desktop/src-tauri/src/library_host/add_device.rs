@@ -1,5 +1,7 @@
 //! Settings › Devices › Add device: the pairing invite shown as a QR code,
-//! and the "Pair <name>?" prompt that answers [`PairingConfirm`].
+//! and the "Pair <name>?" prompt that answers [`PairingConfirm`]. Also
+//! Reconnect a device: the [`ReconnectCode`] a paired device scans to learn
+//! the host's addresses again.
 //!
 //! The invite's secret goes only to the Add device dialog, in the answer to
 //! [`LibraryHost::open_pairing`]. It is never logged, saved or sent in an
@@ -12,7 +14,7 @@ use serde::Serialize;
 use spiral_host_api::{
     CloseReason, ConfirmFuture, PairingConfirm, PairingWindow, WindowState, WindowStatus,
 };
-use spiral_sync::{PairingInvite, PairingSecret, MAX_INVITE_HOSTS};
+use spiral_sync::{PairingInvite, PairingSecret, ReconnectCode, MAX_INVITE_HOSTS};
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -38,6 +40,15 @@ pub struct PairingInviteInfo {
     pub qr: QrMatrix,
     /// From now until the window closes unused.
     pub expires_in_ms: u64,
+}
+
+/// What Reconnect a device shows: the host's addresses and pin, no secret.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReconnectCodeInfo {
+    /// The QR code's text, `spiral://reconnect?...`.
+    pub uri: String,
+    pub qr: QrMatrix,
 }
 
 /// A QR code's modules, row by row, `true` for dark. No quiet zone.
@@ -135,14 +146,31 @@ pub fn invite_hosts(status: &HostStatus) -> Result<(Vec<IpAddr>, u16), HostError
 pub fn build_invite(
     status: &HostStatus,
     spki_sha256: [u8; 32],
+    local_name: Option<String>,
     secret: PairingSecret,
 ) -> Result<PairingInvite, HostError> {
-    let (hosts, port) = invite_hosts(status)?;
+    let code = build_reconnect(status, spki_sha256, local_name)?;
     Ok(PairingInvite {
+        hosts: code.hosts,
+        port: code.port,
+        spki_sha256: code.spki_sha256,
+        local_name: code.local_name,
+        secret,
+    })
+}
+
+/// The reconnect code: the same addresses, port and pin as an invite.
+pub fn build_reconnect(
+    status: &HostStatus,
+    spki_sha256: [u8; 32],
+    local_name: Option<String>,
+) -> Result<ReconnectCode, HostError> {
+    let (hosts, port) = invite_hosts(status)?;
+    Ok(ReconnectCode {
         hosts,
         port,
         spki_sha256,
-        secret,
+        local_name,
     })
 }
 
@@ -182,7 +210,8 @@ impl LibraryHost {
         let opened = self.window.open().map_err(|e| HostError::Other {
             message: e.to_string(),
         })?;
-        let invite = match build_invite(&status, pin, opened.secret) {
+        let local_name = self.config.local_name.clone();
+        let invite = match build_invite(&status, pin, local_name, opened.secret) {
             Ok(invite) => invite,
             Err(e) => {
                 self.window.close();
@@ -210,6 +239,19 @@ impl LibraryHost {
                 .try_into()
                 .unwrap_or(u64::MAX),
         })
+    }
+
+    /// The reconnect code for the running host. Opens no pairing window:
+    /// the code grants nothing, it only says where the host is.
+    pub async fn reconnect_code(&self) -> Result<ReconnectCodeInfo, HostError> {
+        let pin = self.identity().await?.spki_sha256();
+        let status = match self.running.lock().await.as_ref() {
+            Some(current) => super::running_status(current),
+            None => return Err(HostError::NotRunning),
+        };
+        let uri = build_reconnect(&status, pin, self.config.local_name.clone())?.to_uri();
+        let qr = qr_matrix(&uri)?;
+        Ok(ReconnectCodeInfo { uri, qr })
     }
 
     /// Closes the window the dialog opened as `generation`. A later opening

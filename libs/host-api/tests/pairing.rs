@@ -163,6 +163,7 @@ impl Host {
             hosts: vec![self.addr.ip()],
             port: self.addr.port(),
             spki_sha256: self.pin,
+            local_name: None,
             secret: opened.secret,
         }
     }

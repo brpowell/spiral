@@ -44,6 +44,16 @@ export interface PairingInvite {
   expiresInMs: number;
 }
 
+/**
+ * What Reconnect a device shows: the running host's addresses and key pin.
+ * No secret, so it grants nothing.
+ */
+export interface ReconnectCode {
+  /** The QR code's text, `spiral://reconnect?...`. */
+  uri: string;
+  qr: QrMatrix;
+}
+
 /** A QR code's modules, row by row, true for dark. No quiet zone. */
 export interface QrMatrix {
   size: number;

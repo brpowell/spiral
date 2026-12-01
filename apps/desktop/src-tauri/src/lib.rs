@@ -391,6 +391,7 @@ pub fn run() {
             commands::library_host::revoke_paired_device,
             commands::library_host::open_pairing_window,
             commands::library_host::close_pairing_window,
+            commands::library_host::get_reconnect_code,
             commands::library_host::answer_pairing_request,
             commands::playback_session::get_playback_session,
             commands::playback_session::save_playback_session,

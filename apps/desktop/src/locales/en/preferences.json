@@ -142,6 +142,15 @@
     "revokeConfirm": "Revoke",
     "addDevice": "Add device…",
     "addDeviceHint": "Turn this on to add a device.",
+    "reconnectDevice": "Reconnect a device…",
+    "reconnect": {
+      "title": "Reconnect a device",
+      "instructions": "If a paired phone or tablet can't find this computer, for example after this computer joined another network, scan this code with Spiral on that device.",
+      "notPairing": "This code only tells paired devices where this computer is. It can't pair a new device.",
+      "qrLabel": "Reconnect code",
+      "loading": "Making a code…",
+      "devLink": "Reconnect link (development builds only)"
+    },
     "add": {
       "title": "Add device",
       "instructions": "Scan this code with Spiral on your phone or tablet. It must be on the same network as this computer.",

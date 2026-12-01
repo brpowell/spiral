@@ -18,6 +18,7 @@ const tauri = vi.hoisted(() => ({
   openPairingWindow: vi.fn(),
   closePairingWindow: vi.fn(),
   answerPairingRequest: vi.fn(),
+  getReconnectCode: vi.fn(),
   LIBRARY_HOST_STATUS_EVENT: "library-host://status",
   PAIRING_WINDOW_EVENT: "library-host://pairing",
   PAIRING_REQUEST_EVENT: "library-host://pairing-request",
@@ -107,6 +108,44 @@ describe("DevicesSection", () => {
     expect(screen.getByText("No devices are paired yet.")).toBeInTheDocument();
     // Add device needs the host running.
     expect(screen.getByRole("button", { name: "Add device…" })).toBeDisabled();
+    // Reconnect a device shows only while it runs.
+    expect(
+      screen.queryByRole("button", { name: "Reconnect a device…" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("shows the reconnect code while the host runs, and closes it when it stops", async () => {
+    tauri.getLibraryHostStatus.mockResolvedValue(running);
+    tauri.getReconnectCode.mockResolvedValue({
+      uri: "spiral://reconnect?v=1&host=192.168.1.20&port=47474&pin=cGlu",
+      qr: { size: 21, modules: Array.from({ length: 441 }, () => false) },
+    });
+    await renderSection();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Reconnect a device…" }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      await within(dialog).findByRole("img", { name: "Reconnect code" }),
+    ).toBeInTheDocument();
+    // No pairing window opens for it.
+    expect(tauri.openPairingWindow).not.toHaveBeenCalled();
+
+    // New addresses: a fresh code.
+    emitStatus({ ...running, addresses: ["10.0.0.5"] });
+    await waitFor(() =>
+      expect(tauri.getReconnectCode).toHaveBeenCalledTimes(2),
+    );
+
+    // The host stops: the code goes, and so does the button.
+    emitStatus({ ...off, enabled: false });
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+    );
+    expect(
+      screen.queryByRole("button", { name: "Reconnect a device…" }),
+    ).not.toBeInTheDocument();
   });
 
   it("turns the host on and shows its port and addresses", async () => {
