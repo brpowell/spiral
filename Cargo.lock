@@ -5570,6 +5570,8 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "constant_time_eq",
+ "http-body",
+ "http-body-util",
  "hyper-util",
  "image",
  "rusqlite",

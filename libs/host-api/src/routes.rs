@@ -3,9 +3,10 @@
 use crate::artwork::{self, ResizedBody};
 use crate::auth::{require_auth, Authenticator};
 use crate::library::{is_artwork_hash, ArtworkOriginal, HostLibrary, HostLibraryError};
+use crate::limits::{self, HostLimits};
 use axum::body::Body;
 use axum::extract::rejection::{PathRejection, QueryRejection};
-use axum::extract::{Path as UrlPath, Query, Request, State};
+use axum::extract::{DefaultBodyLimit, Path as UrlPath, Query, Request, State};
 use axum::http::header::{CACHE_CONTROL, CONTENT_RANGE, CONTENT_TYPE, ETAG, IF_NONE_MATCH};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -29,6 +30,9 @@ pub struct HostApi {
     /// reused. The host owns the folder: keep it out of the Spiral folder,
     /// in an app cache folder or the OS temp dir. It is created on first use.
     pub cache_dir: PathBuf,
+    /// Timeout, concurrency and body size limits. [`HostApi::new`] uses
+    /// [`HostLimits::default`].
+    pub limits: HostLimits,
 }
 
 impl HostApi {
@@ -44,7 +48,13 @@ impl HostApi {
             library: Arc::new(library),
             auth: Arc::new(auth),
             cache_dir: cache_dir.into(),
+            limits: HostLimits::default(),
         }
+    }
+
+    /// The same API with other limits.
+    pub fn with_limits(self, limits: HostLimits) -> Self {
+        HostApi { limits, ..self }
     }
 }
 
@@ -54,6 +64,10 @@ struct AppState {
     cache_dir: Arc<Path>,
     /// Bounds concurrent decodes: each one holds a whole image in memory.
     resize_permits: Arc<Semaphore>,
+    /// Snapshots being built or sent (see [`HostLimits::max_snapshots`]).
+    snapshot_permits: Arc<Semaphore>,
+    /// Audio bodies open (see [`HostLimits::max_audio_streams`]).
+    audio_permits: Arc<Semaphore>,
 }
 
 /// How many images may be decoded and resized at once.
@@ -61,6 +75,11 @@ const RESIZE_PERMITS: usize = 2;
 
 /// The host API. Authentication wraps every route and the fallback, so an
 /// unknown path answers 401 to a request without a valid token, not 404.
+///
+/// Layers, outermost first: the body size check (413), the response timeout
+/// (503), authentication (401), then the in-flight limit (503), so a request
+/// without a valid token never takes a permit. The snapshot and audio limits
+/// are taken in their handlers.
 pub fn router(api: HostApi) -> Router {
     let v1 = Router::new()
         // Replication: a client mirrors the catalog from these.
@@ -72,24 +91,58 @@ pub fn router(api: HostApi) -> Router {
         .route("/artwork/{hash}", get(artwork))
         .method_not_allowed_fallback(method_not_allowed);
     artwork::sweep_stale_temp_files(&api.cache_dir);
+    let limits = api.limits;
     let state = AppState {
         library: api.library,
         cache_dir: api.cache_dir.into(),
         resize_permits: Arc::new(Semaphore::new(RESIZE_PERMITS)),
+        snapshot_permits: Arc::new(Semaphore::new(limits.max_snapshots)),
+        audio_permits: Arc::new(Semaphore::new(limits.max_audio_streams)),
     };
+    let in_flight = Arc::new(Semaphore::new(limits.max_in_flight));
     Router::new()
         .nest("/v1", v1)
         .fallback(not_found)
         .with_state(state)
+        .layer(middleware::from_fn_with_state(
+            in_flight,
+            limits::limit_in_flight,
+        ))
         .layer(middleware::from_fn_with_state(api.auth, require_auth))
+        .layer(middleware::from_fn_with_state(
+            limits.response_timeout,
+            limits::limit_time,
+        ))
+        .layer(DefaultBodyLimit::max(limits.max_body_bytes))
+        .layer(middleware::from_fn_with_state(
+            limits.max_body_bytes,
+            limits::limit_body,
+        ))
 }
 
 async fn sync_state(State(state): State<AppState>) -> Result<Response, ApiError> {
     Ok(Json(state.library.host_state().await?).into_response())
 }
 
+/// The whole catalog, built in memory. At most
+/// [`HostLimits::max_snapshots`] exist at once, from the start of the build
+/// until the body is sent or dropped.
 async fn snapshot(State(state): State<AppState>) -> Result<Response, ApiError> {
-    Ok(Json(state.library.snapshot().await?).into_response())
+    let permit = limits::try_permit(&state.snapshot_permits).ok_or(ApiError::Busy)?;
+    let library = Arc::clone(&state.library);
+    // The build runs in its own task holding the permit. A request that
+    // times out drops this handler, but the library may still be reading
+    // (on a blocking thread, say), and the permit must stay taken until it
+    // stops.
+    let build = tokio::spawn(async move {
+        let response = library
+            .snapshot()
+            .await
+            .map(|snapshot| Json(snapshot).into_response());
+        (response, permit)
+    });
+    let (response, permit) = build.await.map_err(HostLibraryError::storage)?;
+    Ok(limits::hold_until_sent(response?, permit))
 }
 
 #[derive(Deserialize)]
@@ -116,18 +169,24 @@ async fn changes(
 /// A track's audio file as stored, with range requests. An unknown track, a
 /// missing file and a file the library won't serve are the same 404, so the
 /// answer says nothing about what is on disk.
+///
+/// Each response holds one of [`HostLimits::max_audio_streams`] until its
+/// body is sent or dropped, so open files are bounded however slowly
+/// clients read.
 async fn track_audio(
     State(state): State<AppState>,
     id: Result<UrlPath<String>, PathRejection>,
     request: Request,
 ) -> Result<Response, ApiError> {
     let UrlPath(id) = id.map_err(|_| ApiError::NotFound)?;
+    let permit = limits::try_permit(&state.audio_permits).ok_or(ApiError::Busy)?;
     let path = state
         .library
         .track_file(&id)
         .await?
         .ok_or(ApiError::NotFound)?;
-    serve_file(path, request).await
+    let response = serve_file(path, request).await?;
+    Ok(limits::hold_until_sent(response, permit))
 }
 
 /// Serves `path` with `ServeFile`: ranges (`206`, `Content-Range`, `If-Range`)
@@ -221,12 +280,14 @@ async fn artwork(
             let cache_dir = Arc::clone(&state.cache_dir);
             // Requests waiting here for the same image find it cached once
             // the first is done: `resized` checks the cache before decoding.
-            let _permit = state
-                .resize_permits
-                .acquire()
+            let permit = Arc::clone(&state.resize_permits)
+                .acquire_owned()
                 .await
                 .map_err(HostLibraryError::storage)?;
+            // The decode holds the permit, not this handler: one that times
+            // out leaves the decode running, and it still counts.
             let resized = blocking(move || {
+                let _permit = permit;
                 artwork::resized(&cache_dir, &hash, &original.path, size)
                     .map_err(HostLibraryError::Storage)
             })
@@ -299,6 +360,8 @@ pub(crate) fn error_response(status: StatusCode, message: &str) -> Response {
 enum ApiError {
     BadRequest(String),
     NotFound,
+    /// A route's own limit is reached: 503 with `Retry-After`.
+    Busy,
     Library(HostLibraryError),
 }
 
@@ -313,6 +376,7 @@ impl IntoResponse for ApiError {
         match self {
             ApiError::BadRequest(message) => error_response(StatusCode::BAD_REQUEST, &message),
             ApiError::NotFound => error_response(StatusCode::NOT_FOUND, "not found"),
+            ApiError::Busy => limits::busy(),
             ApiError::Library(HostLibraryError::Unsupported) => {
                 error_response(StatusCode::NOT_IMPLEMENTED, "not implemented")
             }
