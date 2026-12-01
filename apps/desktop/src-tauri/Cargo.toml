@@ -89,7 +89,7 @@ same-file = "1"
 unicode-normalization = "0.1"
 trash = "5"
 # The library host (Settings › Devices): serves the library to paired devices on the LAN.
-spiral-host-api = { path = "../../../libs/host-api" }
+spiral-host-api = { path = "../../../libs/host-api", features = ["bonjour"] }
 # The pairing invite that Add device shows as a QR code.
 spiral-sync = { path = "../../../libs/sync" }
 # Encodes that QR code. No default features: we only need the module matrix, which the
