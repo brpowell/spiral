@@ -179,7 +179,9 @@ struct PairState {
 /// - 200 with a [`PairResponse`] once approved and stored.
 /// - 413 from the body size limit, as on every route.
 ///
-/// The right secret closes the window whatever happens next, and marks the
+/// The right secret spends the window whatever happens next: it closes
+/// once the user answers and, after an approval, once the device is stored
+/// (see [`CloseReason`](crate::CloseReason)). It also marks the
 /// connection trusted before asking the user, so the untrusted-connection
 /// timeout doesn't cut it off while they decide. If the pairing then fails
 /// for any reason, the connection loses the trust this gave it and is
@@ -251,24 +253,26 @@ async fn confirm_and_issue(
     tracing::info!(device = %name, "pairing secret accepted, asking the host to confirm");
     let window = &state.pairing.window;
     let confirm_timeout = window.config().confirm_timeout;
-    let approved =
+    let answer =
         match tokio::time::timeout(confirm_timeout, state.pairing.confirm.confirm(&name)).await {
-            Ok(approved) => approved,
+            Ok(approved) => Some(approved),
             Err(_) => {
                 tracing::info!(device = %name, "pairing wasn't confirmed in time");
-                false
+                None
             }
         };
-    // Closes the window, and says whether it is still the one this secret
-    // opened: a host that closed or reopened it meanwhile has moved on.
-    let current = claim.finish();
-    if !approved || !current {
-        tracing::info!(device = %name, approved, current, "pairing refused");
+    // A refusal closes the window. An approval goes on only while the window
+    // is still the one this secret opened: a host that closed or reopened it
+    // meanwhile has moved on. The window stays busy until the device is
+    // stored, then closes as paired (or as failed if storing fails).
+    let Some(approval) = claim.answer(answer) else {
+        tracing::info!(device = %name, ?answer, "pairing refused");
         return Err(ApiError::Forbidden("pairing was not approved"));
-    }
+    };
     let library_id = state.library.host_state().await?.library_id;
     let devices = Arc::clone(&state.pairing.devices);
     let issued = blocking(move || devices.issue(&name).map_err(HostLibraryError::storage)).await?;
+    approval.paired();
     tracing::info!(device = %issued.device.name, id = %issued.device.id, "device paired");
     Ok(Json(PairResponse {
         device_id: issued.device.id,

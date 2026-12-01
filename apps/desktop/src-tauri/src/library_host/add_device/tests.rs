@@ -1,0 +1,215 @@
+use super::*;
+use std::future::Future;
+use std::pin::pin;
+use std::task::{Context, Poll, Waker};
+
+fn bridge() -> (ConfirmBridge, Arc<Mutex<Vec<PairingRequestEvent>>>) {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&events);
+    let bridge = ConfirmBridge::new(move |event| sink.lock().unwrap().push(event));
+    (bridge, events)
+}
+
+fn asked_id(events: &Mutex<Vec<PairingRequestEvent>>) -> u64 {
+    match events.lock().unwrap().last() {
+        Some(PairingRequestEvent::Ask { id, .. }) => *id,
+        other => panic!("expected a question, got {other:?}"),
+    }
+}
+
+fn poll_once<F: Future>(future: std::pin::Pin<&mut F>) -> Poll<F::Output> {
+    future.poll(&mut Context::from_waker(Waker::noop()))
+}
+
+#[tokio::test]
+async fn an_approval_resolves_the_question_it_was_for() {
+    let (bridge, events) = bridge();
+    let confirm = bridge.confirm("Bryan's iPhone");
+    let id = asked_id(&events);
+    assert_eq!(
+        events.lock().unwrap()[0],
+        PairingRequestEvent::Ask {
+            id,
+            name: "Bryan's iPhone".into()
+        }
+    );
+    assert!(bridge.answer(id, true));
+    assert!(confirm.await);
+    // Answered, so no dismissal follows.
+    assert_eq!(events.lock().unwrap().len(), 1);
+    // A second answer to the same question does nothing.
+    assert!(!bridge.answer(id, false));
+}
+
+#[tokio::test]
+async fn a_decline_resolves_false() {
+    let (bridge, events) = bridge();
+    let confirm = bridge.confirm("Phone");
+    assert!(bridge.answer(asked_id(&events), false));
+    assert!(!confirm.await);
+}
+
+#[test]
+fn a_stale_or_unknown_id_does_nothing() {
+    let (bridge, events) = bridge();
+    let first = bridge.confirm("Phone");
+    let first_id = asked_id(&events);
+    drop(first);
+    let second = bridge.confirm("Tablet");
+    let second_id = asked_id(&events);
+    assert_ne!(first_id, second_id);
+
+    // The earlier question's id, and one never asked, are ignored.
+    assert!(!bridge.answer(first_id, true));
+    assert!(!bridge.answer(second_id + 100, true));
+    let mut second = pin!(second);
+    assert_eq!(poll_once(second.as_mut()), Poll::Pending);
+    // The waiting question still takes its own answer.
+    assert!(bridge.answer(second_id, false));
+    assert_eq!(poll_once(second.as_mut()), Poll::Ready(false));
+}
+
+#[test]
+fn a_dropped_future_dismisses_the_prompt() {
+    let (bridge, events) = bridge();
+    let confirm = bridge.confirm("Phone");
+    let id = asked_id(&events);
+    // The host timed out, or the device went away.
+    drop(confirm);
+    assert_eq!(
+        events.lock().unwrap().last(),
+        Some(&PairingRequestEvent::Dismiss { id })
+    );
+    // An answer that arrives after that does nothing.
+    assert!(!bridge.answer(id, true));
+}
+
+#[tokio::test]
+async fn a_timeout_dismisses_the_prompt() {
+    let (bridge, events) = bridge();
+    // As the host waits: no answer within the timeout drops the future.
+    let answered = tokio::time::timeout(
+        std::time::Duration::from_millis(20),
+        bridge.confirm("Phone"),
+    )
+    .await;
+    assert!(answered.is_err());
+    let id = match &events.lock().unwrap()[..] {
+        [PairingRequestEvent::Ask { id, .. }, PairingRequestEvent::Dismiss { id: dismissed }] => {
+            assert_eq!(id, dismissed);
+            *id
+        }
+        other => panic!("{other:?}"),
+    };
+    assert!(!bridge.answer(id, true));
+}
+
+#[test]
+fn request_events_serialize_with_their_kind() {
+    assert_eq!(
+        serde_json::to_value(PairingRequestEvent::Ask {
+            id: 7,
+            name: "Phone".into()
+        })
+        .unwrap(),
+        serde_json::json!({ "kind": "ask", "id": 7, "name": "Phone" })
+    );
+    assert_eq!(
+        serde_json::to_value(PairingRequestEvent::Dismiss { id: 7 }).unwrap(),
+        serde_json::json!({ "kind": "dismiss", "id": 7 })
+    );
+}
+
+fn running(addresses: &[&str]) -> HostStatus {
+    HostStatus {
+        enabled: true,
+        running: true,
+        port: Some(47474),
+        addresses: addresses.iter().map(|a| a.to_string()).collect(),
+        error: None,
+    }
+}
+
+fn secret() -> PairingSecret {
+    PairingSecret::from_bytes([7; 32])
+}
+
+#[test]
+fn the_invite_lists_lan_addresses_only_and_at_most_the_cap() {
+    let mut addresses = vec!["127.0.0.1", "::1", "fe80::1", "169.254.0.9", "not an ip"];
+    let lan: Vec<String> = (1..=10).map(|i| format!("192.168.1.{i}")).collect();
+    addresses.extend(lan.iter().map(String::as_str));
+    addresses.push("fd00::20");
+
+    let invite = build_invite(&running(&addresses), [3; 32], secret()).unwrap();
+    assert_eq!(invite.hosts.len(), MAX_INVITE_HOSTS);
+    let expected: Vec<IpAddr> = lan[..MAX_INVITE_HOSTS]
+        .iter()
+        .map(|a| a.parse().unwrap())
+        .collect();
+    assert_eq!(invite.hosts, expected);
+    assert_eq!(invite.port, 47474);
+    assert_eq!(invite.spki_sha256, [3; 32]);
+    assert_eq!(invite.secret, secret());
+
+    // It round-trips through the QR text, as a device reads it.
+    let parsed = PairingInvite::parse(&invite.to_uri()).unwrap();
+    assert_eq!(parsed, invite);
+}
+
+#[test]
+fn the_invite_keeps_ipv6_lan_addresses() {
+    let invite = build_invite(&running(&["fe80::1%en0", "fd00::20"]), [0; 32], secret()).unwrap();
+    assert_eq!(invite.hosts, vec!["fd00::20".parse::<IpAddr>().unwrap()]);
+}
+
+#[test]
+fn no_invite_without_a_running_host_or_an_address() {
+    let stopped = HostStatus {
+        running: false,
+        ..running(&["192.168.1.2"])
+    };
+    assert_eq!(
+        build_invite(&stopped, [0; 32], secret()).err(),
+        Some(HostError::NotRunning)
+    );
+    assert_eq!(
+        build_invite(&running(&["127.0.0.1", "fe80::1"]), [0; 32], secret()).err(),
+        Some(HostError::NoAddresses)
+    );
+}
+
+#[test]
+fn the_qr_matrix_is_square_and_holds_the_text() {
+    let uri = build_invite(&running(&["192.168.1.20", "fd00::20"]), [9; 32], secret())
+        .unwrap()
+        .to_uri();
+    let qr = qr_matrix(&uri).unwrap();
+    assert_eq!(qr.modules.len(), qr.size * qr.size);
+    // Versions run 21 to 177 modules a side, in steps of 4.
+    assert!((21..=177).contains(&qr.size) && (qr.size - 21).is_multiple_of(4));
+    // The top-left finder pattern: a dark 7-module border.
+    assert!((0..7).all(|i| qr.modules[i] && qr.modules[i * qr.size]));
+}
+
+#[test]
+fn window_events_carry_state_and_reason_only() {
+    let event = PairingWindowEvent::from(WindowState {
+        generation: 4,
+        status: WindowStatus::Closed,
+        close_reason: Some(CloseReason::TooManyWrongSecrets),
+    });
+    assert_eq!(
+        serde_json::to_value(event).unwrap(),
+        serde_json::json!({ "generation": 4, "state": "closed", "reason": "tooManyWrongCodes" })
+    );
+    let event = PairingWindowEvent::from(WindowState {
+        generation: 5,
+        status: WindowStatus::Confirming,
+        close_reason: None,
+    });
+    assert_eq!(
+        serde_json::to_value(event).unwrap(),
+        serde_json::json!({ "generation": 5, "state": "confirming", "reason": null })
+    );
+}

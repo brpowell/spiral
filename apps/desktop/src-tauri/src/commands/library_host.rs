@@ -1,9 +1,11 @@
 //! Settings › Devices: the library host's switch, status and paired devices.
 //! Status changes also arrive as [`STATUS_EVENT`](crate::library_host::STATUS_EVENT).
 
-use crate::library_host::{self, HostError, HostStatus, PairedDeviceInfo};
+use crate::library_host::{
+    self, ConfirmBridge, HostError, HostStatus, PairedDeviceInfo, PairingInviteInfo,
+};
 use crate::settings;
-use tauri::AppHandle;
+use tauri::{AppHandle, State};
 
 #[tauri::command]
 pub fn get_library_host_status(app: AppHandle) -> HostStatus {
@@ -28,4 +30,26 @@ pub async fn list_paired_devices(app: AppHandle) -> Result<Vec<PairedDeviceInfo>
 #[tauri::command]
 pub async fn revoke_paired_device(app: AppHandle, device_id: String) -> Result<bool, HostError> {
     library_host::host(&app).revoke_device(device_id).await
+}
+
+/// Add device: opens the pairing window and returns its invite, secret
+/// included, to the dialog alone. Window changes follow on
+/// [`PAIRING_EVENT`](crate::library_host::PAIRING_EVENT).
+#[tauri::command]
+pub async fn open_pairing_window(app: AppHandle) -> Result<PairingInviteInfo, HostError> {
+    library_host::host(&app).open_pairing().await
+}
+
+/// Closes the window the dialog opened as `generation`; a later one is left
+/// open.
+#[tauri::command]
+pub fn close_pairing_window(app: AppHandle, generation: u64) -> bool {
+    library_host::host(&app).close_pairing(generation)
+}
+
+/// The user's answer to "Pair <name>?". `false` for a request that is no
+/// longer waiting.
+#[tauri::command]
+pub fn answer_pairing_request(confirm: State<'_, ConfirmBridge>, id: u64, approved: bool) -> bool {
+    confirm.answer(id, approved)
 }

@@ -15,7 +15,12 @@ const tauri = vi.hoisted(() => ({
   setLibraryHostEnabled: vi.fn(),
   listPairedDevices: vi.fn(),
   revokePairedDevice: vi.fn(),
+  openPairingWindow: vi.fn(),
+  closePairingWindow: vi.fn(),
+  answerPairingRequest: vi.fn(),
   LIBRARY_HOST_STATUS_EVENT: "library-host://status",
+  PAIRING_WINDOW_EVENT: "library-host://pairing",
+  PAIRING_REQUEST_EVENT: "library-host://pairing-request",
 }));
 
 const events = vi.hoisted(() => ({
@@ -100,9 +105,8 @@ describe("DevicesSection", () => {
       screen.getByText("Off. Paired devices can't connect."),
     ).toBeInTheDocument();
     expect(screen.getByText("No devices are paired yet.")).toBeInTheDocument();
-    expect(
-      screen.queryByRole("button", { name: /add device/i }),
-    ).not.toBeInTheDocument();
+    // Add device needs the host running.
+    expect(screen.getByRole("button", { name: "Add device…" })).toBeDisabled();
   });
 
   it("turns the host on and shows its port and addresses", async () => {
@@ -171,6 +175,36 @@ describe("DevicesSection", () => {
     await waitFor(() =>
       expect(tauri.listPairedDevices).toHaveBeenCalledTimes(3),
     );
+  });
+
+  it("adds a device while the host runs, then shows it never seen", async () => {
+    tauri.getLibraryHostStatus.mockResolvedValue(running);
+    tauri.openPairingWindow.mockResolvedValue({
+      generation: 1,
+      uri: "spiral://pair?v=1",
+      qr: { size: 21, modules: new Array(441).fill(false) },
+      expiresInMs: 120_000,
+    });
+    tauri.closePairingWindow.mockResolvedValue(true);
+    await renderSection();
+    const add = screen.getByRole("button", { name: "Add device…" });
+    expect(add).toBeEnabled();
+    fireEvent.click(add);
+    expect(
+      await screen.findByRole("img", { name: "Pairing code" }),
+    ).toBeInTheDocument();
+
+    // The device pairs; the list reloads with it.
+    tauri.listPairedDevices.mockResolvedValue([neverSeen]);
+    const handler = events.handlers.get("library-host://pairing");
+    act(() =>
+      handler?.({
+        payload: { generation: 1, state: "closed", reason: "paired" },
+      }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    const list = await screen.findByRole("list", { name: "Paired devices" });
+    expect(list).toHaveTextContent("Never seen");
   });
 
   it("lists devices with their times, as plain text", async () => {

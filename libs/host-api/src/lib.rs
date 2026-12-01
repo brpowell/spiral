@@ -56,8 +56,8 @@ pub use identity::{HostIdentity, IdentityError, IDENTITY_FILE};
 pub use library::{is_artwork_hash, ArtworkOriginal, HostFuture, HostLibrary, HostLibraryError};
 pub use limits::HostLimits;
 pub use pairing::{
-    ApproveEveryDevice, ConfirmFuture, OpenedWindow, Pairing, PairingConfig, PairingConfirm,
-    PairingWindow, WindowStatus,
+    ApproveEveryDevice, CloseReason, ConfirmFuture, OpenedWindow, Pairing, PairingConfig,
+    PairingConfirm, PairingWindow, WindowState, WindowStatus,
 };
 pub use routes::{router, HostApi};
 pub use serve::{serve_connection, serve_tls, InvalidServeConfig, PeerIp, ServeConfig};

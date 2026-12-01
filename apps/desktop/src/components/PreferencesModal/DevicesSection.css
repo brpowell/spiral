@@ -74,3 +74,9 @@
   font-size: 0.78rem;
   color: var(--color-text-secondary);
 }
+
+.devices-section__add {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}

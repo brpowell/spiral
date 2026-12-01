@@ -9,8 +9,10 @@
 //! approve.
 //!
 //! The window closes when it expires, once a device presents the right
-//! secret (whatever the user then decides), after too many wrong secrets,
-//! or when the host closes it. Opening it again replaces the secret.
+//! secret and the user answers, after too many wrong secrets, or when the
+//! host closes it. Opening it again replaces the secret. A UI follows it
+//! with [`PairingWindow::subscribe`], which also says why it closed
+//! ([`CloseReason`]).
 
 use crate::devices::DeviceStore;
 use ring::rand::{SecureRandom, SystemRandom};
@@ -21,6 +23,7 @@ use std::io;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
+use tokio::sync::watch;
 use tokio::time::Instant;
 
 /// How long a pairing window stays open, how long the user has to confirm,
@@ -55,6 +58,8 @@ pub struct OpenedWindow {
     pub secret: PairingSecret,
     /// When it closes if no device pairs.
     pub expires_at: Instant,
+    /// This opening's [`WindowState::generation`].
+    pub generation: u64,
 }
 
 /// Where a window stands.
@@ -67,6 +72,43 @@ pub enum WindowStatus {
     },
     /// A device presented the secret and the host is asking the user.
     Confirming,
+}
+
+/// Why a window closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseReason {
+    /// Its time ran out before a device presented the secret. Only noticed
+    /// when something reads the window, such as [`PairingWindow::status`].
+    Expired,
+    /// [`max_wrong_secrets`](PairingConfig::max_wrong_secrets) wrong secrets.
+    TooManyWrongSecrets,
+    /// A device presented the secret, the user approved, and it was stored.
+    Paired,
+    /// A device presented the secret and the user declined.
+    Declined,
+    /// A device presented the secret and the user didn't answer within
+    /// [`confirm_timeout`](PairingConfig::confirm_timeout).
+    NotConfirmed,
+    /// A device presented the secret, then went away before it was paired.
+    DeviceLeft,
+    /// The user approved, but the device couldn't be stored.
+    Failed,
+    /// The host closed the window, or opened a new one.
+    Closed,
+}
+
+/// A window's status, with what a UI needs to follow it: sent by
+/// [`PairingWindow::subscribe`] on every change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WindowState {
+    /// Bumped by every open, so a UI can tell its own opening (see
+    /// [`OpenedWindow::generation`]) from a later one. A window keeps its
+    /// generation when it closes.
+    pub generation: u64,
+    pub status: WindowStatus,
+    /// Why this generation closed. `None` while it is open or confirming,
+    /// and before the first open.
+    pub close_reason: Option<CloseReason>,
 }
 
 /// Why a device's attempt was refused.
@@ -97,9 +139,29 @@ enum Phase {
 
 struct State {
     phase: Phase,
-    /// Bumped by every open and close, so a claim can tell whether the
-    /// window it consumed is still the current one.
+    /// Bumped by every open, so a claim can tell whether the window it
+    /// consumed is still the current one (it must also still confirm).
     generation: u64,
+    close_reason: Option<CloseReason>,
+}
+
+impl State {
+    fn snapshot(&self) -> WindowState {
+        WindowState {
+            generation: self.generation,
+            status: match self.phase {
+                Phase::Closed => WindowStatus::Closed,
+                Phase::Open { expires_at, .. } => WindowStatus::Open { expires_at },
+                Phase::Confirming { .. } => WindowStatus::Confirming,
+            },
+            close_reason: self.close_reason,
+        }
+    }
+
+    fn close(&mut self, reason: CloseReason) {
+        self.phase = Phase::Closed;
+        self.close_reason = Some(reason);
+    }
 }
 
 /// The pairing window. Share one between the host's UI, which opens and
@@ -107,6 +169,8 @@ struct State {
 pub struct PairingWindow {
     config: PairingConfig,
     state: Mutex<State>,
+    /// The latest [`WindowState`], replaced under the `state` lock.
+    changes: watch::Sender<WindowState>,
     random: SystemRandom,
 }
 
@@ -128,14 +192,25 @@ impl Default for PairingWindow {
 impl PairingWindow {
     /// A closed window.
     pub fn new(config: PairingConfig) -> Self {
+        let state = State {
+            phase: Phase::Closed,
+            generation: 0,
+            close_reason: None,
+        };
         PairingWindow {
             config,
-            state: Mutex::new(State {
-                phase: Phase::Closed,
-                generation: 0,
-            }),
+            changes: watch::Sender::new(state.snapshot()),
+            state: Mutex::new(state),
             random: SystemRandom::new(),
         }
+    }
+
+    /// The window's state now and on every change: open, confirming, and
+    /// closed with its [`CloseReason`]. Expiry is noticed lazily; call
+    /// [`status`](Self::status) at [`OpenedWindow::expires_at`] to have it
+    /// sent on time. Carries no secret.
+    pub fn subscribe(&self) -> watch::Receiver<WindowState> {
+        self.changes.subscribe()
     }
 
     pub fn config(&self) -> &PairingConfig {
@@ -159,9 +234,12 @@ impl PairingWindow {
             expires_at,
             wrong: 0,
         };
+        state.close_reason = None;
+        self.publish(&state);
         Ok(OpenedWindow {
             secret: PairingSecret::from_bytes(secret),
             expires_at,
+            generation: state.generation,
         })
     }
 
@@ -169,28 +247,28 @@ impl PairingWindow {
     /// whatever the user answers.
     pub fn close(&self) {
         let mut state = self.state();
-        state.generation += 1;
-        state.phase = Phase::Closed;
+        if matches!(state.phase, Phase::Closed) {
+            // Already closed: keep the reason it closed for.
+            return;
+        }
+        state.close(CloseReason::Closed);
+        self.publish(&state);
     }
 
     pub fn status(&self) -> WindowStatus {
         let mut state = self.state();
-        expire(&mut state);
-        match state.phase {
-            Phase::Closed => WindowStatus::Closed,
-            Phase::Open { expires_at, .. } => WindowStatus::Open { expires_at },
-            Phase::Confirming { .. } => WindowStatus::Confirming,
-        }
+        self.expire(&mut state);
+        state.snapshot().status
     }
 
     /// Checks `presented` against the secret, in constant time. The right
     /// secret is consumed at once: the window moves to confirming, and
-    /// closes when the returned [`Claim`] is finished or dropped. While it
+    /// closes when the returned [`Claim`] is answered or dropped. While it
     /// confirms, the same secret again is [`ClaimError::Busy`] and any other
     /// is [`ClaimError::Closed`], without counting toward the cap.
     pub(crate) fn claim(self: &Arc<Self>, presented: &PairingSecret) -> Result<Claim, ClaimError> {
         let mut state = self.state();
-        expire(&mut state);
+        self.expire(&mut state);
         let max_wrong = self.config.max_wrong_secrets;
         match &mut state.phase {
             Phase::Closed => Err(ClaimError::Closed),
@@ -205,6 +283,7 @@ impl PairingWindow {
                 if constant_time_eq::constant_time_eq_32(secret, presented.as_bytes()) {
                     let secret = *secret;
                     state.phase = Phase::Confirming { secret };
+                    self.publish(&state);
                     Ok(Claim {
                         window: Arc::clone(self),
                         generation: state.generation,
@@ -214,7 +293,8 @@ impl PairingWindow {
                     *wrong += 1;
                     if *wrong >= max_wrong {
                         tracing::warn!(attempts = *wrong, "too many wrong pairing secrets");
-                        state.phase = Phase::Closed;
+                        state.close(CloseReason::TooManyWrongSecrets);
+                        self.publish(&state);
                     }
                     Err(ClaimError::WrongSecret)
                 }
@@ -225,15 +305,34 @@ impl PairingWindow {
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
-}
 
-/// Closes an open window whose time is up.
-fn expire(state: &mut State) {
-    if let Phase::Open { expires_at, .. } = state.phase {
-        if Instant::now() >= expires_at {
-            tracing::info!("the pairing window expired");
-            state.phase = Phase::Closed;
+    /// Sends the state to subscribers. Called with the lock held, so they
+    /// see changes in order.
+    fn publish(&self, state: &State) {
+        self.changes.send_replace(state.snapshot());
+    }
+
+    /// Closes an open window whose time is up.
+    fn expire(&self, state: &mut State) {
+        if let Phase::Open { expires_at, .. } = state.phase {
+            if Instant::now() >= expires_at {
+                tracing::info!("the pairing window expired");
+                state.close(CloseReason::Expired);
+                self.publish(state);
+            }
         }
+    }
+
+    /// Closes the window `generation` opened, if it still confirms.
+    fn close_claimed(&self, generation: u64, reason: CloseReason) -> bool {
+        let mut state = self.state();
+        let current =
+            state.generation == generation && matches!(state.phase, Phase::Confirming { .. });
+        if current {
+            state.close(reason);
+            self.publish(&state);
+        }
+        current
     }
 }
 
@@ -244,22 +343,33 @@ pub(crate) struct Claim {
     finished: bool,
 }
 
-impl Claim {
-    /// Closes the window. `false` if the host closed or reopened it since
-    /// the secret was accepted, in which case this pairing must not go on.
-    pub fn finish(mut self) -> bool {
-        self.close()
-    }
+/// The user's answer to a [`Claim`]: `None` when they didn't answer in time.
+pub(crate) type Answer = Option<bool>;
 
-    fn close(&mut self) -> bool {
+impl Claim {
+    /// Settles the user's answer. A decline, or no answer, closes the window
+    /// with that reason. An approval keeps it busy while the device is
+    /// stored, and returns the [`Approval`] that closes it. `None` when the
+    /// pairing must not go on: refused, or the host closed or reopened the
+    /// window since the secret was accepted.
+    pub fn answer(mut self, answer: Answer) -> Option<Approval> {
         self.finished = true;
-        let mut state = self.window.state();
-        let current =
-            state.generation == self.generation && matches!(state.phase, Phase::Confirming { .. });
-        if current {
-            state.phase = Phase::Closed;
-        }
-        current
+        let reason = match answer {
+            Some(true) => {
+                let state = self.window.state();
+                let current = state.generation == self.generation
+                    && matches!(state.phase, Phase::Confirming { .. });
+                return current.then(|| Approval {
+                    window: Arc::clone(&self.window),
+                    generation: self.generation,
+                    paired: false,
+                });
+            }
+            Some(false) => CloseReason::Declined,
+            None => CloseReason::NotConfirmed,
+        };
+        self.window.close_claimed(self.generation, reason);
+        None
     }
 }
 
@@ -268,7 +378,34 @@ impl Drop for Claim {
     /// out) before it finished: close the window so it doesn't stay busy.
     fn drop(&mut self) {
         if !self.finished {
-            self.close();
+            self.window
+                .close_claimed(self.generation, CloseReason::DeviceLeft);
+        }
+    }
+}
+
+/// An approved [`Claim`] while the device is stored. Closes the window as
+/// [`CloseReason::Paired`] on [`paired`](Self::paired), or as
+/// [`CloseReason::Failed`] if dropped first.
+pub(crate) struct Approval {
+    window: Arc<PairingWindow>,
+    generation: u64,
+    paired: bool,
+}
+
+impl Approval {
+    pub fn paired(mut self) {
+        self.paired = true;
+        self.window
+            .close_claimed(self.generation, CloseReason::Paired);
+    }
+}
+
+impl Drop for Approval {
+    fn drop(&mut self) {
+        if !self.paired {
+            self.window
+                .close_claimed(self.generation, CloseReason::Failed);
         }
     }
 }
@@ -353,6 +490,10 @@ mod tests {
         PairingSecret::from_bytes([0; 32])
     }
 
+    fn reason(window: &PairingWindow) -> Option<CloseReason> {
+        window.subscribe().borrow().close_reason
+    }
+
     #[test]
     fn a_new_window_is_closed() {
         let window = window(PairingConfig::default());
@@ -372,7 +513,7 @@ mod tests {
         ));
         // Without the secret, confirming looks the same as closed.
         assert!(matches!(window.claim(&wrong()), Err(ClaimError::Closed)));
-        assert!(claim.finish());
+        claim.answer(Some(true)).unwrap().paired();
         assert_eq!(window.status(), WindowStatus::Closed);
         assert!(matches!(
             window.claim(&opened.secret),
@@ -396,13 +537,13 @@ mod tests {
         let second = window.open().unwrap();
         assert_ne!(first.secret, second.secret);
         // The old claim can't close the new window, and is told so.
-        assert!(!claim.finish());
+        assert!(claim.answer(Some(true)).is_none());
         assert!(matches!(window.status(), WindowStatus::Open { .. }));
         assert!(matches!(
             window.claim(&first.secret),
             Err(ClaimError::WrongSecret)
         ));
-        window.claim(&second.secret).unwrap().finish();
+        window.claim(&second.secret).unwrap().answer(Some(false));
     }
 
     #[test]
@@ -411,8 +552,9 @@ mod tests {
         let opened = window.open().unwrap();
         let claim = window.claim(&opened.secret).unwrap();
         window.close();
-        assert!(!claim.finish());
+        assert!(claim.answer(Some(true)).is_none());
         assert_eq!(window.status(), WindowStatus::Closed);
+        assert_eq!(reason(&window), Some(CloseReason::Closed));
     }
 
     #[test]
@@ -466,7 +608,7 @@ mod tests {
         let claim = window.claim(&opened.secret).unwrap();
         tokio::time::advance(Duration::from_secs(30)).await;
         assert_eq!(window.status(), WindowStatus::Confirming);
-        assert!(claim.finish());
+        assert!(claim.answer(Some(true)).is_some());
     }
 
     #[test]
@@ -476,5 +618,131 @@ mod tests {
         let b = window.open().unwrap().secret;
         assert_ne!(a, b);
         assert!(!format!("{window:?}").contains(&b.to_base64url()));
+    }
+
+    #[test]
+    fn subscribers_see_each_change_and_why_it_closed() {
+        let window = window(PairingConfig::default());
+        let mut changes = window.subscribe();
+        assert_eq!(
+            *changes.borrow_and_update(),
+            WindowState {
+                generation: 0,
+                status: WindowStatus::Closed,
+                close_reason: None,
+            }
+        );
+
+        let opened = window.open().unwrap();
+        let state = *changes.borrow_and_update();
+        assert_eq!(state.generation, opened.generation);
+        assert_eq!(
+            state.status,
+            WindowStatus::Open {
+                expires_at: opened.expires_at
+            }
+        );
+        assert_eq!(state.close_reason, None);
+
+        let claim = window.claim(&opened.secret).unwrap();
+        assert_eq!(changes.borrow_and_update().status, WindowStatus::Confirming);
+        claim.answer(Some(true)).unwrap().paired();
+        let state = *changes.borrow_and_update();
+        assert_eq!(state.status, WindowStatus::Closed);
+        assert_eq!(state.close_reason, Some(CloseReason::Paired));
+        // Still the generation the UI opened.
+        assert_eq!(state.generation, opened.generation);
+    }
+
+    #[test]
+    fn each_answer_closes_with_its_reason() {
+        let window = window(PairingConfig::default());
+        let cases: [(Answer, CloseReason); 2] = [
+            (Some(false), CloseReason::Declined),
+            (None, CloseReason::NotConfirmed),
+        ];
+        for (answer, expected) in cases {
+            let opened = window.open().unwrap();
+            assert!(window
+                .claim(&opened.secret)
+                .unwrap()
+                .answer(answer)
+                .is_none());
+            assert_eq!(window.status(), WindowStatus::Closed);
+            assert_eq!(reason(&window), Some(expected));
+        }
+    }
+
+    #[test]
+    fn an_approval_keeps_the_window_busy_until_stored() {
+        let window = window(PairingConfig::default());
+        let opened = window.open().unwrap();
+        let approval = window
+            .claim(&opened.secret)
+            .unwrap()
+            .answer(Some(true))
+            .unwrap();
+        assert_eq!(window.status(), WindowStatus::Confirming);
+        assert!(matches!(
+            window.claim(&opened.secret),
+            Err(ClaimError::Busy)
+        ));
+        // Storing failed.
+        drop(approval);
+        assert_eq!(window.status(), WindowStatus::Closed);
+        assert_eq!(reason(&window), Some(CloseReason::Failed));
+    }
+
+    #[test]
+    fn a_device_that_leaves_closes_the_window_as_left() {
+        let window = window(PairingConfig::default());
+        let opened = window.open().unwrap();
+        drop(window.claim(&opened.secret).unwrap());
+        assert_eq!(reason(&window), Some(CloseReason::DeviceLeft));
+    }
+
+    #[test]
+    fn too_many_wrong_secrets_say_so() {
+        let window = window(PairingConfig {
+            max_wrong_secrets: 1,
+            ..PairingConfig::default()
+        });
+        window.open().unwrap();
+        let _ = window.claim(&wrong());
+        assert_eq!(reason(&window), Some(CloseReason::TooManyWrongSecrets));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn expiry_is_sent_once_noticed() {
+        let window = window(PairingConfig::default());
+        let mut changes = window.subscribe();
+        window.open().unwrap();
+        changes.mark_unchanged();
+        tokio::time::advance(PairingConfig::default().window_ttl).await;
+        // Lazy: nothing is sent until something reads the window.
+        assert!(!changes.has_changed().unwrap());
+        assert_eq!(window.status(), WindowStatus::Closed);
+        assert!(changes.has_changed().unwrap());
+        assert_eq!(
+            changes.borrow_and_update().close_reason,
+            Some(CloseReason::Expired)
+        );
+    }
+
+    #[test]
+    fn closing_keeps_the_reason_of_a_window_already_closed() {
+        let window = window(PairingConfig::default());
+        let opened = window.open().unwrap();
+        window.claim(&opened.secret).unwrap().answer(Some(false));
+        let generation = window.subscribe().borrow().generation;
+        window.close();
+        let state = *window.subscribe().borrow();
+        assert_eq!(state.close_reason, Some(CloseReason::Declined));
+        assert_eq!(state.generation, generation);
+
+        window.open().unwrap();
+        assert_eq!(reason(&window), None);
+        window.close();
+        assert_eq!(reason(&window), Some(CloseReason::Closed));
     }
 }
