@@ -22,8 +22,21 @@ Every route needs `Authorization: Bearer <token>`.
 | `GET /v1/tracks/{id}/audio` | The track's audio file, with range requests (`206`) |
 | `GET /v1/artwork/{hash}?max=N` | An image by content hash, the original or resized |
 
-Errors are `{ "error": "..." }` with status 400, 401, 404, 405, 416, 500 or 501. A library that
-doesn't serve files answers 501 on the file routes.
+Errors are `{ "error": "..." }` with status 400, 401, 404, 405, 413, 416, 500, 501 or 503. A
+library that doesn't serve files answers 501 on the file routes.
+
+Limits, set with `HostApi::with_limits(HostLimits { .. })` (defaults in brackets):
+
+- A request must get its status and headers within `response_timeout` (30 s), or it is 503
+  `timed out`. The body isn't timed, so audio and large responses stream as long as needed.
+- At most `max_in_flight` (128) authenticated requests are handled at once. A request counts
+  until its headers are sent. One more is 503 `busy` with `Retry-After: 1`, never queued.
+- At most `max_snapshots` (2) snapshots and `max_audio_streams` (32) audio responses exist at
+  once, each counted until its body is sent or dropped. One more is 503 `busy` with
+  `Retry-After`.
+- A request body over `max_body_bytes` (4 KiB) is 413, checked before auth.
+- Auth runs before the in-flight, snapshot and audio limits, so a request without a valid token
+  is 401 and never takes a slot.
 
 Audio: a track that is unknown, missing on disk or outside its source's root is the same 404.
 
