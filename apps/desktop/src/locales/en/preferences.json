@@ -6,6 +6,7 @@
     "cd": "CD",
     "playback": "Playback",
     "listening": "Privacy",
+    "devices": "Devices",
     "metadata": "Metadata",
     "studio": "Studio",
     "updates": "Updates"
@@ -109,6 +110,34 @@
     "clearAllTitle": "Clear all listening history?",
     "clearAllConfirm": "Clear all history",
     "clearAllBody": "All personal insights will be permanently lost."
+  },
+  "devices": {
+    "allow": "Let devices on this network connect",
+    "allowDescription": "Devices you pair can browse and play this library while they're on the same network as this computer.",
+    "statusLabel": "Status",
+    "running": "On, port {{port}}",
+    "listeningOn": "Listening on",
+    "noAddresses": "No network connection found.",
+    "off": "Off. Paired devices can't connect.",
+    "starting": "Starting…",
+    "notRunning": "Not running",
+    "errors": {
+      "insecureFolder": "Spiral won't use its devices folder because another user could change it. {{reason}}",
+      "devicesInUse": "Another program has Spiral's paired devices open. Quit it, then turn this off and on again.",
+      "portInUse": "Port {{port}} is in use by another app. Quit that app, then turn this off and on again.",
+      "libraryMissing": "Spiral can't find the library database at {{path}}.",
+      "other": "Spiral couldn't start: {{message}}"
+    },
+    "paired": "Paired devices",
+    "none": "No devices are paired yet.",
+    "pairedAt": "Paired {{date}}",
+    "lastSeen": "Last seen {{date}}",
+    "neverSeen": "Never seen",
+    "revoke": "Revoke…",
+    "revokeAria": "Revoke {{name}}",
+    "revokeTitle": "Revoke this device?",
+    "revokeBody": "{{name}} will no longer be able to connect. To use it again, pair it again.",
+    "revokeConfirm": "Revoke"
   },
   "metadata": {
     "cdFetch": "Fetch album metadata when inserting a CD",

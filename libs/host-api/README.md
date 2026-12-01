@@ -69,6 +69,10 @@ show_qr_code(&invite.to_uri());
   closes after the 401.
 - **No trust by address.** A request from loopback or the LAN gets nothing without a token. The
   peer's IP is used only to limit how many untrusted connections it may open.
+- **Files by id or hash only, and never the host's own.** `Library.db` names the files, so a
+  crafted one could point a source at `/`. `SqliteHostLibrary` serves track audio only for
+  the extensions in `AUDIO_EXTENSIONS`, and nothing inside a folder given to
+  `with_private_dirs`. A host passes the folders that hold its state, such as its key's.
 
 ## Pairing
 

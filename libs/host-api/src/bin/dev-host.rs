@@ -424,7 +424,8 @@ async fn main() -> ExitCode {
         }
     };
     let library = match SqliteHostLibrary::open(&args.db, &args.spiral_folder).await {
-        Ok(library) => library,
+        // Whatever the database says, never serve the key or the cache.
+        Ok(library) => library.with_private_dirs([&args.identity_dir, &args.cache_dir]),
         Err(e) => {
             eprintln!("can't open {}: {e}", args.db.display());
             return ExitCode::FAILURE;

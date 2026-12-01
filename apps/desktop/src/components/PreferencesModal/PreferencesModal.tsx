@@ -80,6 +80,7 @@ import {
   IconReset,
 } from "@/components/icons";
 import { LibraryRelocateDialog } from "./LibraryRelocateDialog";
+import { DevicesSection } from "./DevicesSection";
 import { SourcesSection } from "./SourcesSection";
 import {
   PREFERENCES_SECTIONS,
@@ -677,6 +678,12 @@ export function PreferencesModal() {
                     })}
                   </ContextMenu>
                 </div>
+              </div>
+            )}
+
+            {activeSection === "devices" && (
+              <div className="preferences__panel">
+                <DevicesSection />
               </div>
             )}
 

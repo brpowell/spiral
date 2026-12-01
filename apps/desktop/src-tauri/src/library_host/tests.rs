@@ -1,0 +1,448 @@
+use super::*;
+use crate::source_test_support::TempDir;
+use spiral_host_api::Authenticator;
+use std::net::{Shutdown, TcpStream};
+use std::time::Instant;
+
+/// Settings kept in memory, shared with the test.
+#[derive(Clone)]
+struct SharedSettings(Arc<Mutex<HostWanted>>);
+
+impl SharedSettings {
+    fn update(&self, change: impl FnOnce(&mut HostWanted)) {
+        change(&mut self.0.lock().unwrap());
+    }
+
+    fn port(&self) -> Option<u16> {
+        self.0.lock().unwrap().port
+    }
+}
+
+impl HostSettings for SharedSettings {
+    fn wanted(&self) -> HostWanted {
+        self.0.lock().unwrap().clone()
+    }
+
+    fn save_port(&self, port: u16) -> Result<(), String> {
+        self.0.lock().unwrap().port = Some(port);
+        Ok(())
+    }
+}
+
+struct Fixture {
+    tmp: TempDir,
+    settings: SharedSettings,
+    host: Arc<LibraryHost>,
+    published: Arc<Mutex<Vec<HostStatus>>>,
+    default_port: u16,
+}
+
+impl Fixture {
+    /// A host switched on, over the library `Spiral A`, whose first start
+    /// tries a port that is free now.
+    fn new(label: &str) -> Self {
+        Self::with(label, |_| {})
+    }
+
+    fn with(label: &str, change: impl FnOnce(&mut HostWanted)) -> Self {
+        let tmp = TempDir::new(&format!("library-host-{label}"));
+        let library_root = library(&tmp, "Spiral A");
+        let mut wanted = HostWanted {
+            enabled: true,
+            port: None,
+            library_root,
+        };
+        change(&mut wanted);
+        let settings = SharedSettings(Arc::new(Mutex::new(wanted)));
+        let default_port = free_port();
+        let config = HostConfig {
+            host_dir: tmp.0.join("app-data/host"),
+            cache_dir: tmp.0.join("cache/host-artwork"),
+            private_dirs: vec![tmp.0.join("app-data"), tmp.0.join("cache")],
+            host_name: "Test Mac".into(),
+            default_port,
+            serve: ServeConfig {
+                drain_timeout: Duration::from_millis(300),
+                ..ServeConfig::default()
+            },
+        };
+        let published = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&published);
+        let host = Arc::new(LibraryHost::new(
+            config,
+            settings.clone(),
+            DeclineEveryDevice,
+            move |status: &HostStatus| sink.lock().unwrap().push(status.clone()),
+        ));
+        Fixture {
+            tmp,
+            settings,
+            host,
+            published,
+            default_port,
+        }
+    }
+
+    fn host_dir(&self) -> PathBuf {
+        self.tmp.0.join("app-data/host")
+    }
+
+    fn last_published(&self) -> Option<HostStatus> {
+        self.published.lock().unwrap().last().cloned()
+    }
+}
+
+/// A Spiral folder named `name` with a fresh `Library.db`.
+fn library(tmp: &TempDir, name: &str) -> PathBuf {
+    let root = tmp.dir(name);
+    crate::db::open_library(&settings::database_path_for_root(&root)).unwrap();
+    root
+}
+
+/// Tests that bind ports take turns, so one's fallback ports are never
+/// another's default.
+static PORTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// A port nothing listens on right now, with the [`FALLBACK_PORTS`] after it
+/// free too. Picked at random below the ephemeral range, where the OS hands
+/// out ports in order to everything else.
+fn free_port() -> u16 {
+    use std::hash::{BuildHasher, RandomState};
+    let random = RandomState::new();
+    for attempt in 0u32.. {
+        let port = 20_000 + (random.hash_one(attempt) % 20_000) as u16;
+        let free = (port..=port + FALLBACK_PORTS).all(|p| {
+            std::net::TcpListener::bind(("0.0.0.0", p)).is_ok()
+                && std::net::TcpListener::bind(("::", p)).is_ok()
+        });
+        if free {
+            return port;
+        }
+    }
+    unreachable!()
+}
+
+/// Whether something accepts TCP connections on `port` over IPv4 loopback.
+fn accepts(port: u16) -> bool {
+    TcpStream::connect_timeout(
+        &SocketAddr::from(([127, 0, 0, 1], port)),
+        Duration::from_secs(1),
+    )
+    .is_ok()
+}
+
+fn assert_running(status: &HostStatus, port: u16) {
+    assert!(status.enabled, "{status:?}");
+    assert!(status.running, "{status:?}");
+    assert_eq!(status.port, Some(port), "{status:?}");
+    assert_eq!(status.error, None, "{status:?}");
+    assert!(accepts(port), "port {port} accepts connections");
+}
+
+#[test]
+fn the_desktop_serve_config_is_valid() {
+    let config = ServeConfig {
+        drain_timeout: DRAIN_TIMEOUT,
+        ..ServeConfig::default()
+    };
+    config.validate().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn starts_when_switched_on_and_stops_when_switched_off() {
+    let _ports = PORTS.lock().await;
+    let fx = Fixture::new("on-off");
+    let status = fx.host.apply().await;
+    assert_running(&status, fx.default_port);
+    assert_eq!(fx.last_published(), Some(status.clone()));
+    assert_eq!(fx.host.status().port, Some(fx.default_port));
+
+    // Applying again leaves it running on the same port.
+    assert_running(&fx.host.apply().await, fx.default_port);
+
+    fx.settings.update(|w| w.enabled = false);
+    let status = fx.host.apply().await;
+    assert!(!status.enabled && !status.running, "{status:?}");
+    // The saved port stays, so devices find it there next time.
+    assert_eq!(status.port, Some(fx.default_port));
+    assert!(!accepts(fx.default_port), "the port closes");
+    assert_eq!(fx.last_published(), Some(status));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn off_by_default_it_opens_nothing() {
+    let _ports = PORTS.lock().await;
+    let fx = Fixture::with("off", |w| w.enabled = false);
+    let status = fx.host.apply().await;
+    assert_eq!(
+        status,
+        HostStatus {
+            enabled: false,
+            ..HostStatus::default()
+        }
+    );
+    assert!(!fx.host_dir().join(spiral_host_api::DEVICES_FILE).exists());
+    assert!(!fx.host_dir().join(spiral_host_api::IDENTITY_FILE).exists());
+    assert_eq!(fx.settings.port(), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_library_change_restarts_it_on_the_new_library() {
+    let _ports = PORTS.lock().await;
+    let fx = Fixture::new("restart");
+    assert_running(&fx.host.apply().await, fx.default_port);
+    let first = fx.tmp.0.join("Spiral A");
+    assert_eq!(fx.host.serving().await, Some((first, fx.default_port)));
+
+    let second = library(&fx.tmp, "Spiral B");
+    fx.settings.update(|w| w.library_root = second.clone());
+    assert_running(&fx.host.apply().await, fx.default_port);
+    assert_eq!(
+        fx.host.serving().await,
+        Some((second.clone(), fx.default_port))
+    );
+
+    // A restart on the same library starts it afresh, on the same port.
+    assert_running(&fx.host.restart().await, fx.default_port);
+    assert_eq!(fx.host.serving().await, Some((second, fx.default_port)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_missing_library_shows_in_status_and_frees_the_port() {
+    let _ports = PORTS.lock().await;
+    let fx = Fixture::new("missing");
+    assert_running(&fx.host.apply().await, fx.default_port);
+
+    let gone = fx.tmp.0.join("Not There");
+    fx.settings.update(|w| w.library_root = gone.clone());
+    let status = fx.host.restart().await;
+    assert!(status.enabled && !status.running, "{status:?}");
+    assert_eq!(
+        status.error,
+        Some(HostError::LibraryMissing {
+            path: settings::database_path_for_root(&gone)
+                .display()
+                .to_string()
+        })
+    );
+    assert!(!accepts(fx.default_port));
+    assert_eq!(fx.host.serving().await, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_port_is_kept_for_the_next_start() {
+    let _ports = PORTS.lock().await;
+    let fx = Fixture::new("port-kept");
+    assert_eq!(fx.settings.port(), None);
+    assert_running(&fx.host.apply().await, fx.default_port);
+    assert_eq!(fx.settings.port(), Some(fx.default_port));
+
+    fx.host.stop().await;
+    assert!(!accepts(fx.default_port));
+    assert_running(&fx.host.apply().await, fx.default_port);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_taken_default_port_moves_to_a_free_one_and_keeps_it() {
+    let _ports = PORTS.lock().await;
+    let fx = Fixture::new("default-taken");
+    let _taken = std::net::TcpListener::bind(("::", fx.default_port))
+        .or_else(|_| std::net::TcpListener::bind(("0.0.0.0", fx.default_port)))
+        .unwrap();
+    let status = fx.host.apply().await;
+    let port = status.port.unwrap();
+    assert_ne!(port, fx.default_port);
+    assert_running(&status, port);
+    assert_eq!(fx.settings.port(), Some(port));
+
+    // After a restart it comes back on the port it picked.
+    fx.host.stop().await;
+    assert_running(&fx.host.apply().await, port);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_taken_saved_port_is_reported_not_moved() {
+    let _ports = PORTS.lock().await;
+    let saved = free_port();
+    let fx = Fixture::with("saved-taken", |w| w.port = Some(saved));
+    let taken = std::net::TcpListener::bind(("0.0.0.0", saved)).unwrap();
+    let status = fx.host.apply().await;
+    assert!(status.enabled && !status.running, "{status:?}");
+    assert_eq!(status.port, Some(saved));
+    assert_eq!(status.error, Some(HostError::PortInUse { port: saved }));
+    assert_eq!(fx.settings.port(), Some(saved), "the saved port stays");
+
+    // Once it's free, the next try starts there.
+    drop(taken);
+    assert_running(&fx.host.apply().await, saved);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_insecure_host_folder_shows_in_status() {
+    let _ports = PORTS.lock().await;
+    use std::os::unix::fs::PermissionsExt;
+    let fx = Fixture::new("insecure");
+    std::fs::create_dir_all(fx.host_dir()).unwrap();
+    std::fs::set_permissions(fx.host_dir(), std::fs::Permissions::from_mode(0o777)).unwrap();
+    let status = fx.host.apply().await;
+    assert!(status.enabled && !status.running, "{status:?}");
+    assert!(
+        matches!(status.error, Some(HostError::InsecureFolder { .. })),
+        "{status:?}"
+    );
+    assert!(!accepts(fx.default_port));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn devices_open_elsewhere_show_in_status() {
+    let _ports = PORTS.lock().await;
+    let fx = Fixture::new("in-use");
+    // As if dev-host had the same folder.
+    let elsewhere = DeviceStore::open(&fx.host_dir()).unwrap();
+    let status = fx.host.apply().await;
+    assert!(
+        matches!(status.error, Some(HostError::DevicesInUse { .. })),
+        "{status:?}"
+    );
+    assert!(!status.running);
+    assert!(matches!(
+        fx.host.list_devices().await,
+        Err(HostError::DevicesInUse { .. })
+    ));
+
+    drop(elsewhere);
+    assert_running(&fx.host.apply().await, fx.default_port);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_finishes_within_the_drain_bound() {
+    let _ports = PORTS.lock().await;
+    let fx = Fixture::new("drain");
+    assert_running(&fx.host.apply().await, fx.default_port);
+    // Connections that never finish their handshake, and one half-closed.
+    let idle: Vec<TcpStream> = (0..4)
+        .map(|_| TcpStream::connect(("127.0.0.1", fx.default_port)).unwrap())
+        .collect();
+    idle[0].shutdown(Shutdown::Write).unwrap();
+
+    let started = Instant::now();
+    let status = fx.host.stop().await;
+    assert!(
+        started.elapsed() <= fx.host.stop_bound(),
+        "stopped in {:?}",
+        started.elapsed()
+    );
+    assert!(status.enabled && !status.running, "{status:?}");
+    assert!(!accepts(fx.default_port));
+}
+
+#[test]
+fn a_blocking_stop_on_quit_returns_within_the_bound() {
+    let _ports = PORTS.blocking_lock();
+    let fx = Fixture::new("quit");
+    let status = tauri::async_runtime::block_on(fx.host.apply());
+    assert_running(&status, fx.default_port);
+    let _idle = TcpStream::connect(("127.0.0.1", fx.default_port)).unwrap();
+
+    let started = Instant::now();
+    assert!(fx.host.stop_blocking(), "finished in time");
+    assert!(started.elapsed() <= fx.host.stop_bound() + Duration::from_millis(100));
+    assert!(!accepts(fx.default_port));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn revoke_goes_through_the_one_shared_store() {
+    let _ports = PORTS.lock().await;
+    let fx = Fixture::new("revoke");
+    assert_running(&fx.host.apply().await, fx.default_port);
+    let store = fx.host.devices().await.unwrap();
+    assert!(Arc::ptr_eq(&store, &fx.host.devices().await.unwrap()));
+    // The server holds the same store: a second one can't open.
+    assert!(matches!(
+        DeviceStore::open(&fx.host_dir()),
+        Err(DeviceStoreError::InUse { .. })
+    ));
+
+    let issued = store.issue("Bryan's iPhone").unwrap();
+    assert_eq!(
+        fx.host.list_devices().await.unwrap(),
+        vec![PairedDeviceInfo {
+            id: issued.device.id.clone(),
+            name: "Bryan's iPhone".into(),
+            paired_at_ms: issued.device.created_at_ms,
+            last_seen_at_ms: None,
+        }]
+    );
+    let auth = DeviceAuth::new(Arc::clone(&store));
+    assert!(auth.authenticate(&issued.token).await.is_some());
+
+    assert!(fx
+        .host
+        .revoke_device(issued.device.id.clone())
+        .await
+        .unwrap());
+    assert!(fx.host.list_devices().await.unwrap().is_empty());
+    assert!(auth.authenticate(&issued.token).await.is_none());
+    assert!(!fx.host.revoke_device(issued.device.id).await.unwrap());
+}
+
+#[test]
+fn errors_serialize_with_their_kind() {
+    let json = serde_json::to_value(HostError::PortInUse { port: 47474 }).unwrap();
+    assert_eq!(
+        json,
+        serde_json::json!({ "kind": "portInUse", "port": 47474 })
+    );
+    let json = serde_json::to_value(HostStatus {
+        enabled: true,
+        error: Some(HostError::LibraryMissing {
+            path: "/x/Library.db".into(),
+        }),
+        ..HostStatus::default()
+    })
+    .unwrap();
+    assert_eq!(
+        json,
+        serde_json::json!({
+            "enabled": true,
+            "running": false,
+            "port": null,
+            "addresses": [],
+            "error": { "kind": "libraryMissing", "path": "/x/Library.db" },
+        })
+    );
+}
+
+#[test]
+fn lan_addresses_leave_out_loopback_and_link_local() {
+    for ip in [
+        "127.0.0.1",
+        "169.254.1.2",
+        "::1",
+        "fe80::1",
+        "0.0.0.0",
+        "ff02::1",
+    ] {
+        assert!(!is_lan_address(&ip.parse().unwrap()), "{ip}");
+    }
+    for ip in ["192.168.1.20", "10.0.0.2", "fd00::20", "2001:db8::1"] {
+        assert!(is_lan_address(&ip.parse().unwrap()), "{ip}");
+    }
+    let listed = lan_addresses(false);
+    assert!(listed.len() <= MAX_ADDRESSES);
+    assert!(listed.iter().all(|a| !a.contains(':')), "{listed:?}");
+}
+
+#[test]
+fn computer_names_drop_dot_local_and_blank() {
+    assert_eq!(
+        clean_computer_name("Studio-Mac.local\n").as_deref(),
+        Some("Studio-Mac")
+    );
+    assert_eq!(
+        clean_computer_name("Bryan's MacBook Pro").as_deref(),
+        Some("Bryan's MacBook Pro")
+    );
+    assert_eq!(clean_computer_name("  \n"), None);
+}

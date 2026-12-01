@@ -8,6 +8,7 @@ import {
   IconOpenFolder,
   IconPalette,
   IconRefresh,
+  IconSmartphone,
 } from "@/components/icons";
 
 export type PreferencesSectionId =
@@ -15,6 +16,7 @@ export type PreferencesSectionId =
   | "cd"
   | "playback"
   | "listening"
+  | "devices"
   | "metadata"
   | "studio"
   | "updates";
@@ -45,6 +47,11 @@ export const PREFERENCES_SECTIONS: PreferencesSectionConfig[] = [
     id: "listening",
     label: t("preferences:sections.listening"),
     icon: <IconGlasses />,
+  },
+  {
+    id: "devices",
+    label: t("preferences:sections.devices"),
+    icon: <IconSmartphone />,
   },
   {
     id: "metadata",

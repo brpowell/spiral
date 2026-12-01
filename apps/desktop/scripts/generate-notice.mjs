@@ -54,7 +54,13 @@ const twemojiNoticePath = path.join(
  *   `eco:name`   exact name in one ecosystem (`npm:` or `cargo:`)
  *   trailing `*` prefix match (`@spiral/*` for the whole npm scope)
  */
-const IGNORE_PACKAGES = ["@spiral/*", "cargo:Spiral", "spk-format"];
+const IGNORE_PACKAGES = [
+  "@spiral/*",
+  "cargo:Spiral",
+  "spk-format",
+  "cargo:spiral-host-api",
+  "cargo:spiral-sync",
+];
 
 /**
  * @param {string} name

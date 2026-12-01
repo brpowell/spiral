@@ -37,6 +37,7 @@ mod ids;
 mod image_crop;
 mod import_files;
 mod itunes_smpb;
+mod library_host;
 mod library_organize;
 mod library_paths;
 mod library_relocate;
@@ -190,6 +191,10 @@ pub fn run() {
             let conn = db::open_library(&db_path).expect("failed to open database");
             app.manage(DbState(Mutex::new(conn)));
             app.manage(RatingSync::new());
+            // Off by default; when on, it serves the library just opened.
+            if let Err(err) = library_host::init(app.handle()) {
+                eprintln!("library host on startup: {err}");
+            }
             commands::organize::init(app.handle());
 
             #[cfg(desktop)]
@@ -380,6 +385,10 @@ pub fn run() {
             commands::library_settings::pick_library_folder,
             commands::library_settings::inspect_library_destination,
             commands::library_settings::relocate_library,
+            commands::library_host::get_library_host_status,
+            commands::library_host::set_library_host_enabled,
+            commands::library_host::list_paired_devices,
+            commands::library_host::revoke_paired_device,
             commands::playback_session::get_playback_session,
             commands::playback_session::save_playback_session,
             commands::track_list_preferences::get_track_list_preferences,
@@ -443,5 +452,10 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
 
-    app.run(|_app, _event| {});
+    app.run(|app, event| {
+        if let tauri::RunEvent::Exit = event {
+            // Lets paired devices' requests finish, within the drain bound.
+            library_host::shutdown_on_exit(app);
+        }
+    });
 }
