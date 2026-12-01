@@ -34,8 +34,9 @@ pub trait Authenticator: Send + Sync + 'static {
     fn authenticate<'a>(&'a self, token: &'a str) -> AuthFuture<'a>;
 }
 
-/// One fixed token for development, until pairing issues per-device tokens.
-/// Every request that presents it is the device `dev`.
+/// One fixed token for development and tools such as curl. Every request
+/// that presents it is the device `dev`. Paired devices use
+/// [`DeviceAuth`](crate::DeviceAuth).
 pub struct DevTokenAuth {
     token: String,
 }
@@ -107,7 +108,8 @@ pub(crate) async fn require_auth(
     }
 }
 
-fn unauthorized() -> Response {
+/// 401 with `WWW-Authenticate: Bearer`.
+pub(crate) fn unauthorized() -> Response {
     let mut response = error_response(StatusCode::UNAUTHORIZED, "unauthorized").into_response();
     response
         .headers_mut()

@@ -9,12 +9,13 @@
 //! The key belongs to the install, not the library: the host keeps it outside
 //! the Spiral folder, so a copied library never gives two hosts one identity.
 //!
-//! Whoever can replace the key can impersonate the host, so on Unix the key
-//! is only loaded from a folder owned by the current user that no one else
-//! can write, from a regular file (not a symlink) owned by the current user
-//! with mode 0600. Anything else is an error, and the key is left as it is.
-//! On Windows the key relies on the folder's ACL: keep it in a per-user
-//! folder such as the app's local app data.
+//! Whoever can replace the key can impersonate the host, so it is a private
+//! file (see `private_files`): on Unix it is only loaded from a folder owned
+//! by the current user that no one else can write, from a regular file (not
+//! a symlink) owned by the current user with mode 0600. Anything else is an
+//! error, and the key is left as it is. On Windows the key relies on the
+//! folder's ACL: keep it in a per-user folder such as the app's local app
+//! data.
 
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine;
@@ -28,6 +29,10 @@ use std::fmt;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+use crate::private_files::{
+    check_folder, create_private_dir, open_private_file, sync_dir, FileError,
+};
 
 /// The key file [`HostIdentity::load_or_create`] uses.
 pub const IDENTITY_FILE: &str = "identity.key";
@@ -80,6 +85,15 @@ impl std::error::Error for IdentityError {
     }
 }
 
+impl From<FileError> for IdentityError {
+    fn from(e: FileError) -> Self {
+        match e {
+            FileError::Io { path, source } => IdentityError::Io { path, source },
+            FileError::Insecure { path, reason } => IdentityError::Insecure { path, reason },
+        }
+    }
+}
+
 /// The host's key, a certificate minted from it, and the key's pin.
 pub struct HostIdentity {
     key_der: PrivatePkcs8KeyDer<'static>,
@@ -120,10 +134,7 @@ impl HostIdentity {
             Some(parent) if !parent.as_os_str().is_empty() => parent,
             _ => Path::new("."),
         };
-        create_private_dir(dir).map_err(|source| IdentityError::Io {
-            path: dir.to_path_buf(),
-            source,
-        })?;
+        create_private_dir(dir)?;
         check_folder(dir)?;
         if let Some(pem) = read_key_file(path)? {
             return Self::from_pem(path, &pem);
@@ -244,80 +255,22 @@ impl HostIdentity {
     }
 }
 
-/// Creates `dir` and any missing parents; on Unix, the ones it creates are
-/// 0700. An existing folder is left as it is.
-fn create_private_dir(dir: &Path) -> io::Result<()> {
-    let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(dir)
-}
-
-/// Flushes the new directory entry, so a crash right after first run
-/// doesn't lose the key the host already handed out. Best effort.
-fn sync_dir(dir: &Path) {
-    #[cfg(unix)]
-    if let Err(e) = std::fs::File::open(dir).and_then(|d| d.sync_all()) {
-        tracing::debug!(dir = %dir.display(), error = %e, "couldn't sync the identity folder");
-    }
-    #[cfg(not(unix))]
-    let _ = dir;
-}
-
 /// A key file is a few hundred bytes; anything this big isn't one.
 const MAX_KEY_FILE: u64 = 64 * 1024;
 
-/// The key file's contents, or `None` if there is no file. On Unix it must
-/// be a regular file, not a symlink, owned by the current user, mode 0600.
+/// The key file's contents, or `None` if there is no file. It must pass
+/// [`open_private_file`]'s checks.
 fn read_key_file(path: &Path) -> Result<Option<Vec<u8>>, IdentityError> {
-    let io_err = |source| IdentityError::Io {
-        path: path.to_path_buf(),
-        source,
+    let Some(file) = open_private_file(path)? else {
+        return Ok(None);
     };
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NOFOLLOW);
-    let file = match options.open(path) {
-        Ok(file) => file,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        #[cfg(unix)]
-        Err(e) if e.raw_os_error() == Some(libc::ELOOP) => {
-            return Err(insecure(
-                path,
-                "it is a symbolic link; replace it with the key file itself",
-            ))
-        }
-        Err(e) => return Err(io_err(e)),
-    };
-    let meta = file.metadata().map_err(io_err)?;
-    if !meta.is_file() {
-        return Err(insecure(path, "it is not a regular file"));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if meta.uid() != current_uid() {
-            return Err(insecure(
-                path,
-                "it is owned by another user; only the user running the host may own it",
-            ));
-        }
-        if meta.mode() & 0o077 != 0 {
-            return Err(insecure(
-                path,
-                &format!(
-                    "other users can read or write it (mode {:o}); run `chmod 600` on it",
-                    meta.mode() & 0o777
-                ),
-            ));
-        }
-    }
     let mut pem = Vec::new();
     file.take(MAX_KEY_FILE + 1)
         .read_to_end(&mut pem)
-        .map_err(io_err)?;
+        .map_err(|source| IdentityError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
     if pem.len() as u64 > MAX_KEY_FILE {
         return Err(IdentityError::InvalidKey {
             path: path.to_path_buf(),
@@ -325,53 +278,6 @@ fn read_key_file(path: &Path) -> Result<Option<Vec<u8>>, IdentityError> {
         });
     }
     Ok(Some(pem))
-}
-
-/// On Unix, refuses a key folder that another user owns or can write, since
-/// they could swap the key.
-fn check_folder(dir: &Path) -> Result<(), IdentityError> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let meta = std::fs::metadata(dir).map_err(|source| IdentityError::Io {
-            path: dir.to_path_buf(),
-            source,
-        })?;
-        if !meta.is_dir() {
-            return Err(insecure(dir, "it is not a folder"));
-        }
-        if meta.uid() != current_uid() {
-            return Err(insecure(
-                dir,
-                "the folder is owned by another user; use a folder of your own",
-            ));
-        }
-        if meta.mode() & 0o022 != 0 {
-            return Err(insecure(
-                dir,
-                &format!(
-                    "other users can write to the folder (mode {:o}); run `chmod 700` on it",
-                    meta.mode() & 0o777
-                ),
-            ));
-        }
-    }
-    #[cfg(not(unix))]
-    let _ = dir;
-    Ok(())
-}
-
-fn insecure(path: &Path, reason: &str) -> IdentityError {
-    IdentityError::Insecure {
-        path: path.to_path_buf(),
-        reason: reason.to_string(),
-    }
-}
-
-#[cfg(unix)]
-fn current_uid() -> u32 {
-    // SAFETY: geteuid has no preconditions and can't fail.
-    unsafe { libc::geteuid() }
 }
 
 #[cfg(test)]

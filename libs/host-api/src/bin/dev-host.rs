@@ -3,11 +3,18 @@
 //! ```text
 //! dev-host --db <Library.db> [--spiral-folder <dir>] [--cache-dir <dir>]
 //!          [--identity-dir <dir>] [--addr 127.0.0.1:7878] [--token-file <file>]
+//!          [--pair]
 //! ```
 //!
 //! The token comes from `--token-file` or else `SPIRAL_DEV_TOKEN`, never from
 //! the command line, where other processes could read it. There is no
 //! default, and it must be at least 22 characters (128 bits as base64).
+//!
+//! With `--pair`, devices pair over `POST /v1/pair` and are kept in
+//! `devices.db` in the identity folder. A pairing window opens at start-up
+//! and its invite URI is printed; each request is confirmed on stdin. Paired
+//! devices' tokens work, and so does the dev token if one is set (it is
+//! optional then): a request may present either.
 //! The TLS key lives in `--identity-dir` and resized artwork goes to
 //! `--cache-dir`, by default `identity` and `cache` in a per-user
 //! `spiral-dev-host` data folder (never the shared temp folder, where
@@ -15,17 +22,27 @@
 //! folder. On start it prints the key's pin for `curl --pinnedpubkey`.
 
 use spiral_host_api::{
-    router, serve_tls, DevTokenAuth, HostApi, HostIdentity, ServeConfig, SqliteHostLibrary,
+    router, serve_tls, AuthFuture, Authenticator, ConfirmFuture, DevTokenAuth, DeviceAuth,
+    DeviceStore, HostApi, HostIdentity, Pairing, PairingConfirm, PairingWindow, ServeConfig,
+    SqliteHostLibrary,
 };
+use spiral_sync::PairingInvite;
 use std::ffi::OsString;
-use std::net::SocketAddr;
+use std::io::Write;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
+use tokio::sync::{mpsc, Mutex};
 
 const USAGE: &str = "usage: dev-host --db <Library.db> [--spiral-folder <dir>] \
                      [--cache-dir <dir>] [--identity-dir <dir>] [--addr <ip:port>] \
-                     [--token-file <file>]\n\
-                     The token comes from --token-file or SPIRAL_DEV_TOKEN.";
+                     [--token-file <file>] [--pair]\n\
+                     The token comes from --token-file or SPIRAL_DEV_TOKEN; with --pair it \
+                     is optional.";
+
+/// The name paired devices are told the host goes by.
+const HOST_NAME: &str = "dev-host";
 
 const TOKEN_ENV: &str = "SPIRAL_DEV_TOKEN";
 
@@ -40,6 +57,7 @@ struct Args {
     identity_dir: PathBuf,
     addr: SocketAddr,
     token_file: Option<PathBuf>,
+    pair: bool,
 }
 
 /// Parses the arguments after the program name. `state_dir` is where the
@@ -55,11 +73,16 @@ fn parse_args(
     let mut identity_dir = None;
     let mut addr: SocketAddr = "127.0.0.1:7878".parse().unwrap();
     let mut token_file = None;
+    let mut pair = false;
     let mut args = args.into_iter();
     while let Some(flag) = args.next() {
         let flag = flag.to_string_lossy().into_owned();
         if flag == "-h" || flag == "--help" {
             return Err(USAGE.into());
+        }
+        if flag == "--pair" {
+            pair = true;
+            continue;
         }
         let mut value = || args.next().ok_or_else(|| format!("{flag} needs a value"));
         match flag.as_str() {
@@ -97,6 +120,7 @@ fn parse_args(
         identity_dir: default_in(identity_dir, state_dir, "identity", "--identity-dir")?,
         addr,
         token_file,
+        pair,
     })
 }
 
@@ -136,6 +160,19 @@ fn default_state_dir() -> Option<PathBuf> {
 /// value of `SPIRAL_DEV_TOKEN` (`env`). Surrounding whitespace is dropped,
 /// and a token shorter than [`MIN_TOKEN_LEN`] is refused.
 fn load_token(token_file: Option<&Path>, env: Option<OsString>) -> Result<String, String> {
+    load_optional_token(token_file, env)?.ok_or_else(|| {
+        format!(
+            "refusing to start without a token: set {TOKEN_ENV} or pass --token-file. \
+             Make one with `openssl rand -base64 32`."
+        )
+    })
+}
+
+/// Like [`load_token`], but no token at all is `None` rather than an error.
+fn load_optional_token(
+    token_file: Option<&Path>,
+    env: Option<OsString>,
+) -> Result<Option<String>, String> {
     let token = match token_file {
         Some(path) => std::fs::read_to_string(path)
             .map_err(|e| format!("--token-file {}: {e}", path.display()))?
@@ -153,10 +190,10 @@ fn load_token(token_file: Option<&Path>, env: Option<OsString>) -> Result<String
     };
     let token = token.trim();
     if token.is_empty() {
-        return Err(format!(
-            "refusing to start without a token: set {TOKEN_ENV} or pass --token-file. \
-             Make one with `openssl rand -base64 32`."
-        ));
+        return match token_file {
+            Some(path) => Err(format!("--token-file {} is empty", path.display())),
+            None => Ok(None),
+        };
     }
     if token.chars().count() < MIN_TOKEN_LEN {
         return Err(format!(
@@ -164,7 +201,7 @@ fn load_token(token_file: Option<&Path>, env: Option<OsString>) -> Result<String
              characters, such as `openssl rand -base64 32`"
         ));
     }
-    Ok(token.to_string())
+    Ok(Some(token.to_string()))
 }
 
 /// Refuses `dir` inside the Spiral folder, which belongs to the library and
@@ -202,9 +239,15 @@ fn resolve(path: &Path) -> std::io::Result<PathBuf> {
     }
 }
 
-/// Everything that can fail before serving, as the message to print.
-fn prepare(args: &Args) -> Result<(String, HostIdentity), String> {
-    let token = load_token(args.token_file.as_deref(), std::env::var_os(TOKEN_ENV))?;
+/// Everything that can fail before serving, as the message to print. The
+/// dev token is optional with `--pair`.
+fn prepare(args: &Args) -> Result<(Option<String>, HostIdentity), String> {
+    let env = std::env::var_os(TOKEN_ENV);
+    let token = if args.pair {
+        load_optional_token(args.token_file.as_deref(), env)?
+    } else {
+        Some(load_token(args.token_file.as_deref(), env)?)
+    };
     // The cache holds resized artwork; the desktop app owns the Spiral
     // folder's `Artwork/`. The key must never travel with a copied library.
     check_outside_spiral_folder("--cache-dir", &args.cache_dir, &args.spiral_folder)?;
@@ -213,6 +256,141 @@ fn prepare(args: &Args) -> Result<(String, HostIdentity), String> {
         .map_err(|e| format!("can't create --cache-dir {}: {e}", args.cache_dir.display()))?;
     let identity = HostIdentity::load_or_create(&args.identity_dir).map_err(|e| e.to_string())?;
     Ok((token, identity))
+}
+
+/// The API with pairing: devices in `devices.db` in the identity folder,
+/// a window opened now, and its invite printed.
+fn pairing_api(
+    args: &Args,
+    identity: &HostIdentity,
+    library: SqliteHostLibrary,
+    token: Option<String>,
+) -> Result<HostApi, String> {
+    let devices = Arc::new(DeviceStore::open(&args.identity_dir).map_err(|e| e.to_string())?);
+    let window = Arc::new(PairingWindow::default());
+    let opened = window
+        .open()
+        .map_err(|e| format!("can't open a pairing window: {e}"))?;
+    let invite = PairingInvite {
+        hosts: invite_hosts(args.addr),
+        port: args.addr.port(),
+        spki_sha256: identity.spki_sha256(),
+        secret: opened.secret.clone(),
+    };
+    let paired = devices.list().map_err(|e| e.to_string())?;
+    println!(
+        "devices: {} ({} paired)",
+        devices.path().display(),
+        paired.len()
+    );
+    println!(
+        "pairing open for {} s; restart dev-host to pair another device",
+        window.config().window_ttl.as_secs()
+    );
+    println!("invite: {}", invite.to_uri());
+    println!(
+        "pair with curl: curl -k --pinnedpubkey '{}' -H 'Content-Type: application/json' \
+         -d '{{\"secret\":\"{}\",\"device_name\":\"curl\"}}' https://{}/v1/pair",
+        identity.curl_pin(),
+        opened.secret.to_base64url(),
+        args.addr
+    );
+    let auth = DevHostAuth {
+        devices: DeviceAuth::new(Arc::clone(&devices)),
+        dev: token.map(DevTokenAuth::new),
+    };
+    let pairing = Pairing::new(window, devices, StdinConfirm::spawn(), HOST_NAME);
+    Ok(HostApi::new(library, auth, args.cache_dir.clone()).with_pairing(pairing))
+}
+
+/// The addresses an invite lists: `addr`'s IP, or for a wildcard address
+/// the one this machine would reach the network from (no packet is sent),
+/// else loopback.
+fn invite_hosts(addr: SocketAddr) -> Vec<IpAddr> {
+    let ip = addr.ip();
+    if !ip.is_unspecified() {
+        return vec![ip];
+    }
+    let (probe, loopback): (SocketAddr, IpAddr) = match ip {
+        IpAddr::V4(_) => (
+            (Ipv4Addr::new(192, 0, 2, 1), 9).into(),
+            Ipv4Addr::LOCALHOST.into(),
+        ),
+        IpAddr::V6(_) => (
+            (Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1), 9).into(),
+            Ipv6Addr::LOCALHOST.into(),
+        ),
+    };
+    let local = UdpSocket::bind((ip, 0))
+        .and_then(|socket| {
+            socket.connect(probe)?;
+            socket.local_addr()
+        })
+        .map(|local| local.ip());
+    match local {
+        Ok(local) if !local.is_unspecified() => vec![local],
+        _ => vec![loopback],
+    }
+}
+
+/// A paired device's token, or the dev token when one is set. Device tokens
+/// are tried first; a request presenting the dev token is the device `dev`.
+struct DevHostAuth {
+    devices: DeviceAuth,
+    dev: Option<DevTokenAuth>,
+}
+
+impl Authenticator for DevHostAuth {
+    fn authenticate<'a>(&'a self, token: &'a str) -> AuthFuture<'a> {
+        Box::pin(async move {
+            if let Some(device) = self.devices.authenticate(token).await {
+                return Some(device);
+            }
+            match &self.dev {
+                Some(dev) => dev.authenticate(token).await,
+                None => None,
+            }
+        })
+    }
+}
+
+/// Asks on the terminal: `Pair "<name>"? [y/N]`. Anything but `y` or `yes`
+/// declines. Lines typed before the question are ignored.
+struct StdinConfirm {
+    lines: Mutex<mpsc::UnboundedReceiver<String>>,
+}
+
+impl StdinConfirm {
+    /// Reads stdin on a thread of its own for as long as dev-host runs.
+    fn spawn() -> Self {
+        let (sender, lines) = mpsc::unbounded_channel();
+        std::thread::spawn(move || {
+            for line in std::io::stdin().lines() {
+                let Ok(line) = line else { break };
+                if sender.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        StdinConfirm {
+            lines: Mutex::new(lines),
+        }
+    }
+}
+
+impl PairingConfirm for StdinConfirm {
+    fn confirm<'a>(&'a self, device_name: &'a str) -> ConfirmFuture<'a> {
+        Box::pin(async move {
+            let mut lines = self.lines.lock().await;
+            while lines.try_recv().is_ok() {}
+            // The name has no control characters, so it can't drive the
+            // terminal.
+            print!("Pair \"{device_name}\"? [y/N] ");
+            let _ = std::io::stdout().flush();
+            let answer = lines.recv().await.unwrap_or_default();
+            matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+        })
+    }
 }
 
 #[tokio::main]
@@ -269,16 +447,24 @@ async fn main() -> ExitCode {
     let pin = identity.curl_pin();
     println!("dev-host listening on https://{}", args.addr);
     println!("pin: {pin}");
-    println!(
-        "try: curl -k --pinnedpubkey '{pin}' -H \"Authorization: Bearer ${TOKEN_ENV}\" \
-         https://{}/v1/sync/state",
-        args.addr
-    );
-    let app = router(HostApi::new(
-        library,
-        DevTokenAuth::new(token),
-        args.cache_dir,
-    ));
+    let api = if args.pair {
+        match pairing_api(&args, &identity, library, token) {
+            Ok(api) => api,
+            Err(message) => {
+                eprintln!("{message}");
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        println!(
+            "try: curl -k --pinnedpubkey '{pin}' -H \"Authorization: Bearer ${TOKEN_ENV}\" \
+             https://{}/v1/sync/state",
+            args.addr
+        );
+        let token = token.expect("a token is required without --pair");
+        HostApi::new(library, DevTokenAuth::new(token), args.cache_dir)
+    };
+    let app = router(api);
     let shutdown = async {
         let _ = tokio::signal::ctrl_c().await;
         tracing::info!("shutting down");
@@ -312,6 +498,7 @@ mod tests {
                 identity_dir: "/state/identity".into(),
                 addr: "127.0.0.1:7878".parse().unwrap(),
                 token_file: None,
+                pair: false,
             }
         );
         // A bare file name lives in the current folder.
@@ -336,6 +523,7 @@ mod tests {
             "/identity",
             "--token-file",
             "/secret",
+            "--pair",
         ])
         .unwrap();
         assert_eq!(args.addr, "0.0.0.0:9000".parse().unwrap());
@@ -344,6 +532,58 @@ mod tests {
         assert_eq!(args.cache_dir, Path::new("/cache"));
         assert_eq!(args.identity_dir, Path::new("/identity"));
         assert_eq!(args.token_file.as_deref(), Some(Path::new("/secret")));
+        assert!(args.pair);
+    }
+
+    #[test]
+    fn with_pair_the_token_is_optional_but_still_checked() {
+        assert_eq!(load_optional_token(None, None).unwrap(), None);
+        assert_eq!(load_optional_token(None, Some("".into())).unwrap(), None);
+        assert!(load_optional_token(None, Some("short".into())).is_err());
+        let dir = tempfile::tempdir().unwrap();
+        let empty = dir.path().join("token");
+        std::fs::write(&empty, "\n").unwrap();
+        assert!(load_optional_token(Some(&empty), None).is_err());
+        assert_eq!(
+            load_optional_token(None, Some("a".repeat(22).into())).unwrap(),
+            Some("a".repeat(22))
+        );
+    }
+
+    #[test]
+    fn the_invite_lists_a_reachable_address() {
+        let given: SocketAddr = "192.168.1.20:7878".parse().unwrap();
+        assert_eq!(invite_hosts(given), [given.ip()]);
+        for wildcard in ["0.0.0.0:7878", "[::]:7878"] {
+            let hosts = invite_hosts(wildcard.parse().unwrap());
+            assert_eq!(hosts.len(), 1);
+            assert!(!hosts[0].is_unspecified(), "{hosts:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn either_token_works_with_pair() {
+        let dir = tempfile::tempdir().unwrap();
+        let devices = Arc::new(DeviceStore::open(dir.path()).unwrap());
+        let issued = devices.issue("Phone").unwrap();
+        let dev_token = "d".repeat(22);
+        let auth = DevHostAuth {
+            devices: DeviceAuth::new(Arc::clone(&devices)),
+            dev: Some(DevTokenAuth::new(dev_token.clone())),
+        };
+        let id = |token: &str| {
+            let token = token.to_string();
+            let auth = &auth;
+            async move { auth.authenticate(&token).await.map(|d| d.device_id) }
+        };
+        assert_eq!(id(&issued.token).await, Some(issued.device.id));
+        assert_eq!(id(&dev_token).await, Some("dev".into()));
+        assert_eq!(id("wrong").await, None);
+        let devices_only = DevHostAuth {
+            devices: DeviceAuth::new(devices),
+            dev: None,
+        };
+        assert_eq!(devices_only.authenticate(&dev_token).await, None);
     }
 
     #[test]

@@ -3,7 +3,13 @@
 //! [`router`] builds the API over a [`HostLibrary`] (where the data comes
 //! from) and an [`Authenticator`] (who may ask). Every route, unknown paths
 //! included, requires a bearer token, so an unauthenticated request gets 401
-//! before it can learn which paths exist.
+//! before it can learn which paths exist. The one exception is
+//! `POST /v1/pair`, present only when the host sets up [`Pairing`]: it
+//! checks a one-time secret of its own and answers 401 while the
+//! [`PairingWindow`] is closed.
+//!
+//! Paired devices live in a [`DeviceStore`]; [`DeviceAuth`] accepts their
+//! tokens.
 //!
 //! The crate never binds an address. A host hands [`serve_tls`] any
 //! [`axum::serve::Listener`] it opened, with the TLS config of its
@@ -14,6 +20,8 @@
 //! Routes, all under `/v1`. Sync routes (`/v1/sync/*`) answer JSON and are how
 //! a client mirrors the catalog. Content routes serve files to any client.
 //!
+//! - `POST /v1/pair`: a [`PairRequest`](spiral_sync::PairRequest) in, a
+//!   [`PairResponse`](spiral_sync::PairResponse) out. No bearer token.
 //! - `GET /v1/sync/state`: the [`HostState`](spiral_sync::HostState).
 //! - `GET /v1/sync/snapshot`: the [`Snapshot`](spiral_sync::Snapshot).
 //! - `GET /v1/sync/changes?library_id=&since=`: the
@@ -28,18 +36,29 @@
 mod admission;
 mod artwork;
 mod auth;
+mod devices;
 mod identity;
 mod library;
 mod limits;
+mod pairing;
+mod private_files;
 mod routes;
 mod serve;
 mod sqlite;
 
 pub use admission::ConnectionTrust;
 pub use auth::{AuthFuture, AuthedDevice, Authenticator, DevTokenAuth};
+pub use devices::{
+    token_sha256, DeviceAuth, DeviceStore, DeviceStoreError, IssuedDevice, PairedDevice,
+    DEVICES_FILE,
+};
 pub use identity::{HostIdentity, IdentityError, IDENTITY_FILE};
 pub use library::{is_artwork_hash, ArtworkOriginal, HostFuture, HostLibrary, HostLibraryError};
 pub use limits::HostLimits;
+pub use pairing::{
+    ApproveEveryDevice, ConfirmFuture, OpenedWindow, Pairing, PairingConfig, PairingConfirm,
+    PairingWindow, WindowStatus,
+};
 pub use routes::{router, HostApi};
 pub use serve::{serve_connection, serve_tls, InvalidServeConfig, PeerIp, ServeConfig};
 pub use sqlite::SqliteHostLibrary;

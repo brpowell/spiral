@@ -1,19 +1,21 @@
 //! The router and its handlers.
 
+use crate::admission::ConnectionTrust;
 use crate::artwork::{self, ResizedBody};
-use crate::auth::{require_auth, Authenticator};
+use crate::auth::{require_auth, unauthorized, Authenticator};
 use crate::library::{is_artwork_hash, ArtworkOriginal, HostLibrary, HostLibraryError};
 use crate::limits::{self, HostLimits};
+use crate::pairing::{ClaimError, Pairing, WindowStatus};
 use axum::body::Body;
-use axum::extract::rejection::{PathRejection, QueryRejection};
-use axum::extract::{DefaultBodyLimit, Path as UrlPath, Query, Request, State};
+use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
+use axum::extract::{DefaultBodyLimit, Extension, Path as UrlPath, Query, Request, State};
 use axum::http::header::{CACHE_CONTROL, CONTENT_RANGE, CONTENT_TYPE, ETAG, IF_NONE_MATCH};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{middleware, Json, Router};
 use serde::{Deserialize, Serialize};
-use spiral_sync::{LibraryId, Rev, SyncCursor};
+use spiral_sync::{clean_device_name, LibraryId, PairRequest, PairResponse, Rev, SyncCursor};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::Semaphore;
@@ -33,6 +35,9 @@ pub struct HostApi {
     /// Timeout, concurrency and body size limits. [`HostApi::new`] uses
     /// [`HostLimits::default`].
     pub limits: HostLimits,
+    /// Device pairing. Without it there is no `POST /v1/pair`, and that
+    /// path answers 401 like any unknown one.
+    pub pairing: Option<Pairing>,
 }
 
 impl HostApi {
@@ -49,12 +54,23 @@ impl HostApi {
             auth: Arc::new(auth),
             cache_dir: cache_dir.into(),
             limits: HostLimits::default(),
+            pairing: None,
         }
     }
 
     /// The same API with other limits.
     pub fn with_limits(self, limits: HostLimits) -> Self {
         HostApi { limits, ..self }
+    }
+
+    /// The same API with `POST /v1/pair`, which adds devices to
+    /// `pairing.devices` while `pairing.window` is open. Pair it with a
+    /// [`DeviceAuth`](crate::DeviceAuth) over the same store.
+    pub fn with_pairing(self, pairing: Pairing) -> Self {
+        HostApi {
+            pairing: Some(pairing),
+            ..self
+        }
     }
 }
 
@@ -75,11 +91,14 @@ const RESIZE_PERMITS: usize = 2;
 
 /// The host API. Authentication wraps every route and the fallback, so an
 /// unknown path answers 401 to a request without a valid token, not 404.
+/// `POST /v1/pair`, when [`HostApi::pairing`] is set, is the one route
+/// outside it.
 ///
 /// Layers, outermost first: the body size check (413), the response timeout
 /// (503), authentication (401), then the in-flight limit (503), so a request
 /// without a valid token never takes a permit. The snapshot and audio limits
-/// are taken in their handlers.
+/// are taken in their handlers. The pairing route has the body size check
+/// and a timeout of its own, long enough for the user to confirm.
 pub fn router(api: HostApi) -> Router {
     let v1 = Router::new()
         // Replication: a client mirrors the catalog from these.
@@ -93,14 +112,14 @@ pub fn router(api: HostApi) -> Router {
     artwork::sweep_stale_temp_files(&api.cache_dir);
     let limits = api.limits;
     let state = AppState {
-        library: api.library,
+        library: Arc::clone(&api.library),
         cache_dir: api.cache_dir.into(),
         resize_permits: Arc::new(Semaphore::new(RESIZE_PERMITS)),
         snapshot_permits: Arc::new(Semaphore::new(limits.max_snapshots)),
         audio_permits: Arc::new(Semaphore::new(limits.max_audio_streams)),
     };
     let in_flight = Arc::new(Semaphore::new(limits.max_in_flight));
-    Router::new()
+    let mut app = Router::new()
         .nest("/v1", v1)
         .fallback(not_found)
         .with_state(state)
@@ -112,12 +131,121 @@ pub fn router(api: HostApi) -> Router {
         .layer(middleware::from_fn_with_state(
             limits.response_timeout,
             limits::limit_time,
-        ))
-        .layer(DefaultBodyLimit::max(limits.max_body_bytes))
+        ));
+    if let Some(pairing) = api.pairing {
+        // The handler gives up on the user after `confirm_timeout`; the
+        // rest covers the library and store calls around it.
+        let timeout = pairing.window.config().confirm_timeout + limits.response_timeout;
+        let pair_route = Router::new()
+            .route("/v1/pair", post(pair).fallback(method_not_allowed))
+            .with_state(PairState {
+                pairing,
+                library: api.library,
+            })
+            .layer(middleware::from_fn_with_state(timeout, limits::limit_time));
+        app = app.merge(pair_route);
+    }
+    app.layer(DefaultBodyLimit::max(limits.max_body_bytes))
         .layer(middleware::from_fn_with_state(
             limits.max_body_bytes,
             limits::limit_body,
         ))
+}
+
+#[derive(Clone)]
+struct PairState {
+    pairing: Pairing,
+    library: Arc<dyn HostLibrary>,
+}
+
+/// `POST /v1/pair`: trades the pairing window's secret, and the user's
+/// approval on the host, for a device id and token.
+///
+/// - 401 while the window is closed or expired, and for a wrong secret,
+///   which counts toward the window's cap. The same answer either way, so
+///   a prober learns nothing.
+/// - 400 for a malformed body or a name that is empty once cleaned (415
+///   without a JSON content type). These don't consume the secret.
+/// - 409 while another device that presented the secret waits for the
+///   user. The secret is spent, so trying again won't help: the host has
+///   to open a new window.
+/// - 403 when the user declines, doesn't answer within
+///   [`confirm_timeout`](crate::PairingConfig::confirm_timeout), or the
+///   host closes or reopens the window meanwhile.
+/// - 200 with a [`PairResponse`] once approved and stored.
+///
+/// The right secret closes the window whatever happens next, and marks the
+/// connection trusted before asking the user, so the untrusted-connection
+/// timeout doesn't cut it off while they decide.
+async fn pair(
+    State(state): State<PairState>,
+    trust: Option<Extension<ConnectionTrust>>,
+    body: Result<Json<PairRequest>, JsonRejection>,
+) -> Result<Response, ApiError> {
+    let window = &state.pairing.window;
+    if window.status() == WindowStatus::Closed {
+        return Ok(unauthorized());
+    }
+    let Json(request) = match body {
+        Ok(body) => body,
+        Err(rejection) => {
+            // Keep 413 and 415; malformed JSON and wrong fields are both 400.
+            let status = match rejection.status() {
+                status @ (StatusCode::PAYLOAD_TOO_LARGE | StatusCode::UNSUPPORTED_MEDIA_TYPE) => {
+                    status
+                }
+                _ => StatusCode::BAD_REQUEST,
+            };
+            return Ok(error_response(status, &rejection.body_text()));
+        }
+    };
+    let name = clean_device_name(&request.device_name)
+        .ok_or_else(|| ApiError::BadRequest("device_name is empty".into()))?;
+    let claim = match window.claim(&request.secret) {
+        Ok(claim) => claim,
+        Err(ClaimError::Closed | ClaimError::WrongSecret) => return Ok(unauthorized()),
+        Err(ClaimError::Busy) => {
+            return Ok(error_response(
+                StatusCode::CONFLICT,
+                "another device is already pairing",
+            ))
+        }
+    };
+    // The secret is the proof; the peer's address never is.
+    if let Some(Extension(trust)) = trust {
+        trust.mark_trusted();
+    }
+    tracing::info!(device = %name, "pairing secret accepted, asking the host to confirm");
+    let confirm_timeout = window.config().confirm_timeout;
+    let approved =
+        match tokio::time::timeout(confirm_timeout, state.pairing.confirm.confirm(&name)).await {
+            Ok(approved) => approved,
+            Err(_) => {
+                tracing::info!(device = %name, "pairing wasn't confirmed in time");
+                false
+            }
+        };
+    // Closes the window, and says whether it is still the one this secret
+    // opened: a host that closed or reopened it meanwhile has moved on.
+    let current = claim.finish();
+    if !approved || !current {
+        tracing::info!(device = %name, approved, current, "pairing refused");
+        return Ok(error_response(
+            StatusCode::FORBIDDEN,
+            "pairing was not approved",
+        ));
+    }
+    let library_id = state.library.host_state().await?.library_id;
+    let devices = Arc::clone(&state.pairing.devices);
+    let issued = blocking(move || devices.issue(&name).map_err(HostLibraryError::storage)).await?;
+    tracing::info!(device = %issued.device.name, id = %issued.device.id, "device paired");
+    Ok(Json(PairResponse {
+        device_id: issued.device.id,
+        token: issued.token,
+        library_id,
+        host_name: state.pairing.host_name.clone(),
+    })
+    .into_response())
 }
 
 async fn sync_state(State(state): State<AppState>) -> Result<Response, ApiError> {
