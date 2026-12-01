@@ -8,12 +8,15 @@
 //!
 //! Pairing (`PairingInvite`, `PairRequest`, `PairResponse`) is how a client
 //! gets the host's key pin and its own bearer token in the first place.
+//! [`discovery`] is how a paired client finds its host again on the LAN: a
+//! hint only, never trusted as identity.
 //!
 //! This crate holds plain data and logic only: no transport, UI or runtime.
 //! Requests and responses are serde types, so any transport can carry them.
 //! The `host` feature adds `host_db`, which reads them from a host's SQLite
 //! library; clients leave it off.
 
+pub mod discovery;
 #[cfg(feature = "host")]
 pub mod host_db;
 mod ids;

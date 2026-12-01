@@ -17,6 +17,7 @@ The HTTP API a Spiral library host serves to its clients, such as the iOS app.
 | `HostIdentity` | The host's TLS key and certificate. |
 | `serve_tls(...)` | Serves the router over TLS on a listener the host opened. |
 | `serve_connection(io, router)` | Serves one stream that is already connected, such as a USB tunnel. |
+| `Advertiser` | Announces a running host over Bonjour (feature `bonjour`). A hint only; see Discovery. |
 
 A host wires them together like this:
 
@@ -73,6 +74,27 @@ show_qr_code(&invite.to_uri());
   crafted one could point a source at `/`. `SqliteHostLibrary` serves track audio only for
   the extensions in `AUDIO_EXTENSIONS`, and nothing inside a folder given to
   `with_private_dirs`. A host passes the folders that hold its state, such as its key's.
+
+## Discovery
+
+With the `bonjour` cargo feature, `Advertiser` announces a running host on the LAN through its
+own mDNS responder (`mdns-sd`). The feature is off by default because it opens UDP 5353 and runs
+a thread; `dev-host` turns it on.
+
+- Service type `_spiral._tcp`, on the interfaces the listeners are bound to, never loopback.
+- The instance name is the host's display name, cut to 63 bytes. If the name is taken on the
+  LAN, the responder renames it (`Studio Mac (2)`) and logs the new name.
+- TXT records, defined in `spiral_sync::discovery`, and nothing else:
+  - `v=1`
+  - `ph=<pin hint>`: the first 8 bytes of the SPKI SHA-256 (the pin), unpadded base64url.
+- `Advertiser::stop` unregisters with goodbye packets and returns within 1 second. Dropping it
+  sends the goodbye without waiting.
+- A failure to advertise is never fatal. Log it and serve anyway.
+
+**Discovery is only a hint.** Anyone on the LAN can advertise any name and any TXT records. A
+paired client uses an advertisement only to find its host's current address, for example after
+a DHCP change, and the pin hint only to pick its host out of several before connecting. It
+trusts the host only if the key in the TLS handshake matches the full pin it saved at pairing.
 
 ## Pairing
 
@@ -227,6 +249,7 @@ cargo run -p spiral-host-api --features dev-host --bin dev-host -- --db /path/to
 | `--addr` | `127.0.0.1:7878` |
 | `--token-file` | None. Read instead of `SPIRAL_DEV_TOKEN`. |
 | `--pair` | Off. Lets devices pair (see below). |
+| `--advertise` | Off. Advertises over Bonjour while it runs. Needs a LAN `--addr`, such as `0.0.0.0:7878`. |
 
 - The per-user data folder is `spiral-dev-host` in `~/Library/Application Support` (macOS),
   `$XDG_DATA_HOME` or `~/.local/share` (Linux) or `%LOCALAPPDATA%` (Windows). It is never the
@@ -280,4 +303,15 @@ curl -k --pinnedpubkey "$PIN" -H 'Content-Type: application/json' \
 
 curl -k --pinnedpubkey "$PIN" -H "Authorization: Bearer <token>" \
   https://127.0.0.1:7878/v1/sync/state
+```
+
+### Advertising with dev-host
+
+```bash
+cargo run -p spiral-host-api --features dev-host --bin dev-host -- \
+  --db /path/to/Library.db --addr 0.0.0.0:7878 --advertise
+
+# In another terminal: it appears, then goes away on Ctrl-C.
+dns-sd -B _spiral._tcp
+dns-sd -L dev-host _spiral._tcp   # shows v=1 ph=<pin hint>
 ```
