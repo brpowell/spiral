@@ -77,17 +77,26 @@ show_qr_code(&invite.to_uri());
 
 ## Discovery
 
-With the `bonjour` cargo feature, `Advertiser` announces a running host on the LAN through its
-own mDNS responder (`mdns-sd`). The feature is off by default because it opens UDP 5353 and runs
-a thread; `dev-host` turns it on.
+With the `bonjour` cargo feature, `Advertiser` announces a running host on the LAN through the
+operating system's own mDNS responder. The process never opens UDP 5353 or reads mDNS traffic
+itself. The feature is off by default; `dev-host` turns it on.
 
-- Service type `_spiral._tcp`, on the interfaces the listeners are bound to, never loopback.
+| Platform | How |
+| --- | --- |
+| macOS | `DNSServiceRegister` from `dns_sd.h` (libSystem), one registration per interface on a shared connection |
+| Windows 10 1809+ | `DnsServiceRegister` / `DnsServiceDeRegister` (dnsapi) |
+| Linux and others | Not supported yet: `start` returns `AdvertiseError::Unsupported` and logs it once. The pairing invite carries the addresses. |
+
+- Service type `_spiral._tcp`, only on interfaces that hold a LAN address a listener serves.
+  Never loopback, link-local only interfaces, VPNs or tunnels (`utun`, WireGuard and the like).
+  The interfaces are picked at start; the desktop host restarts the advertiser with the server.
 - The instance name is the host's display name, cut to 63 bytes. If the name is taken on the
   LAN, the responder renames it (`Studio Mac (2)`) and logs the new name.
 - TXT records, defined in `spiral_sync::discovery`, and nothing else:
   - `v=1`
   - `ph=<pin hint>`: the first 8 bytes of the SPKI SHA-256 (the pin), unpadded base64url.
-- `Advertiser::stop` unregisters with goodbye packets and returns within 1 second. Dropping it
+- `Advertiser::stop` unregisters, so the system responder sends goodbye packets, and returns
+  within 1 second. Dropping it
   sends the goodbye without waiting.
 - A failure to advertise is never fatal. Log it and serve anyway.
 

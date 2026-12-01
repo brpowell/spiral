@@ -10,9 +10,19 @@
 //! [`spiral_sync::discovery`], which clients link too. [`txt_records`] builds
 //! the records; the `Advertiser` (cargo feature `bonjour`) publishes them.
 //!
+//! The `Advertiser` registers the service with the operating system's own
+//! mDNS responder and never reads LAN mDNS traffic itself:
+//!
+//! - macOS: `DNSServiceRegister` (`dns_sd.h`, in libSystem).
+//! - Windows 10 1809 and later: `DnsServiceRegister` (dnsapi).
+//! - Elsewhere, Linux included: not supported yet; `start` returns
+//!   `AdvertiseError::Unsupported`. Devices still find the host through the
+//!   addresses in the pairing invite.
+//!
 //! [`HostIdentity::spki_sha256`]: crate::HostIdentity::spki_sha256
 
 use spiral_sync::discovery::{pin_hint, DISCOVERY_VERSION, TXT_PIN_HINT, TXT_VERSION};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 /// The TXT records a host advertises: `v` and the pin hint, nothing else.
 /// Nothing in them names the user; only the instance name, the host's
@@ -43,41 +53,164 @@ pub fn instance_name(name: &str) -> String {
     }
 }
 
+/// The TXT records as DNS TXT RDATA: each `key=value` behind its length
+/// byte, as `DNSServiceRegister` takes them.
+pub fn txt_record_data(spki_sha256: &[u8; 32]) -> Vec<u8> {
+    let mut data = Vec::new();
+    for (key, value) in txt_records(spki_sha256) {
+        let entry = format!("{key}={value}");
+        // Both entries are a few bytes: far below the 255-byte limit.
+        data.push(u8::try_from(entry.len()).expect("a TXT entry fits in 255 bytes"));
+        data.extend_from_slice(entry.as_bytes());
+    }
+    data
+}
+
+/// Whether a device on the LAN could reach the host at `ip`: not loopback,
+/// unspecified, multicast or link-local (a link-local address needs a scope
+/// id a device can't use).
+pub fn is_lan_address(ip: &IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            !v4.is_loopback() && !v4.is_link_local() && !v4.is_unspecified() && !v4.is_multicast()
+        }
+        IpAddr::V6(v6) => {
+            !v6.is_loopback()
+                && !v6.is_unspecified()
+                && !v6.is_multicast()
+                && (v6.segments()[0] & 0xffc0) != 0xfe80
+        }
+    }
+}
+
+/// One address of one network interface, as the advertiser sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InterfaceAddress {
+    pub name: String,
+    /// The OS's interface index. Interfaces without one are skipped.
+    pub index: Option<u32>,
+    pub ip: IpAddr,
+    /// A point-to-point link, such as a VPN tunnel.
+    pub point_to_point: bool,
+}
+
+/// An interface the host advertises on, with its first LAN address of each
+/// family.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LanInterface {
+    pub name: String,
+    pub index: u32,
+    pub v4: Option<Ipv4Addr>,
+    pub v6: Option<Ipv6Addr>,
+}
+
+/// Interface name prefixes of tunnels and VPNs, which some don't flag as
+/// point-to-point: macOS `utun`, `ipsec`, `gif`, `stf`; WireGuard, ZeroTier,
+/// Tailscale; TUN/TAP and PPP.
+const TUNNEL_PREFIXES: &[&str] = &[
+    "utun",
+    "tun",
+    "tap",
+    "ppp",
+    "ipsec",
+    "gif",
+    "stf",
+    "wg",
+    "zt",
+    "tailscale",
+];
+
+fn is_tunnel(address: &InterfaceAddress) -> bool {
+    let name = address.name.to_ascii_lowercase();
+    address.point_to_point
+        || TUNNEL_PREFIXES
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+}
+
+/// The interfaces to advertise on: those holding a LAN address (see
+/// [`is_lan_address`]) that a listener in `listen` serves, leaving out
+/// loopback, tunnels and VPNs. An unspecified listener (`0.0.0.0`, `::`)
+/// serves every address of its family; any other serves its own address.
+/// Sorted by index.
+pub fn lan_interfaces(listen: &[IpAddr], addresses: &[InterfaceAddress]) -> Vec<LanInterface> {
+    let served = |ip: &IpAddr| {
+        listen
+            .iter()
+            .any(|l| l == ip || (l.is_unspecified() && l.is_ipv4() == ip.is_ipv4()))
+    };
+    let mut interfaces: Vec<LanInterface> = Vec::new();
+    for address in addresses {
+        let Some(index) = address.index.filter(|&index| index != 0) else {
+            continue;
+        };
+        if !is_lan_address(&address.ip) || is_tunnel(address) || !served(&address.ip) {
+            continue;
+        }
+        let at = match interfaces.iter().position(|i| i.index == index) {
+            Some(at) => at,
+            None => {
+                interfaces.push(LanInterface {
+                    name: address.name.clone(),
+                    index,
+                    v4: None,
+                    v6: None,
+                });
+                interfaces.len() - 1
+            }
+        };
+        let interface = &mut interfaces[at];
+        match address.ip {
+            IpAddr::V4(v4) => {
+                interface.v4.get_or_insert(v4);
+            }
+            IpAddr::V6(v6) => {
+                interface.v6.get_or_insert(v6);
+            }
+        }
+    }
+    interfaces.sort_by_key(|i| i.index);
+    interfaces
+}
+
 #[cfg(feature = "bonjour")]
 pub use bonjour::{AdvertiseConfig, AdvertiseError, Advertiser, ADVERTISE_STOP_TIMEOUT};
 
 #[cfg(feature = "bonjour")]
 mod bonjour {
-    use super::{instance_name, txt_records};
-    use mdns_sd::{DaemonEvent, IfKind, ServiceDaemon, ServiceInfo};
+    use super::{instance_name, lan_interfaces, InterfaceAddress, LanInterface};
     use spiral_sync::discovery::SERVICE_TYPE;
     use std::fmt;
     use std::net::IpAddr;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
+
+    #[cfg(target_os = "macos")]
+    use super::dns_sd as system;
+    #[cfg(not(any(target_os = "macos", windows)))]
+    use super::unsupported as system;
+    #[cfg(windows)]
+    use super::windows as system;
 
     /// The longest [`Advertiser::stop`] takes.
     pub const ADVERTISE_STOP_TIMEOUT: Duration = Duration::from_secs(1);
-
-    /// The daemon sends each goodbye twice, the second 120 ms after the first,
-    /// in case a peer missed it. Stop waits this long so the repeat goes out.
-    const GOODBYE_REPEAT: Duration = Duration::from_millis(150);
 
     /// What to advertise.
     #[derive(Debug, Clone)]
     pub struct AdvertiseConfig {
         /// The host's display name, such as the computer's name. It becomes the
         /// instance name, cut to 63 bytes. If another service on the LAN has
-        /// it, the daemon appends " (2)" and so on, and logs the new name.
+        /// it, the system's responder appends " (2)" and so on, and the new
+        /// name is logged.
         pub name: String,
         /// The TCP port the host serves on.
         pub port: u16,
         /// The host key's pin; only its [`pin_hint`](spiral_sync::discovery::pin_hint)
         /// is advertised.
         pub spki_sha256: [u8; 32],
-        /// The addresses the host's listeners are bound to. An unspecified
-        /// address (`0.0.0.0`, `::`) advertises on every interface of that
-        /// family; any other on the interface that has it. Loopback is never
-        /// advertised.
+        /// The addresses the host's listeners are bound to. It advertises on
+        /// the interfaces that hold a LAN address they serve (see
+        /// [`lan_interfaces`](super::lan_interfaces)): never loopback, VPNs
+        /// or tunnels.
         pub listen: Vec<IpAddr>,
     }
 
@@ -87,8 +220,12 @@ mod bonjour {
         /// The host listens on loopback only, so there is nothing to
         /// advertise on the LAN.
         LoopbackOnly,
-        /// The mDNS daemon refused, such as when it couldn't open its sockets.
-        Mdns(mdns_sd::Error),
+        /// No interface holds a LAN address the host listens on.
+        NoLanInterface,
+        /// This platform has no system mDNS responder Spiral can use yet.
+        Unsupported,
+        /// The system's mDNS responder refused, such as when it isn't running.
+        Responder(String),
     }
 
     impl fmt::Display for AdvertiseError {
@@ -97,27 +234,39 @@ mod bonjour {
                 AdvertiseError::LoopbackOnly => {
                     f.write_str("the host listens on loopback only; nothing to advertise")
                 }
-                AdvertiseError::Mdns(e) => write!(f, "mDNS: {e}"),
+                AdvertiseError::NoLanInterface => {
+                    f.write_str("no network interface has a LAN address the host listens on")
+                }
+                AdvertiseError::Unsupported => {
+                    f.write_str("advertising isn't supported on this platform yet")
+                }
+                AdvertiseError::Responder(e) => write!(f, "system mDNS responder: {e}"),
             }
         }
     }
 
     impl std::error::Error for AdvertiseError {}
 
-    impl From<mdns_sd::Error> for AdvertiseError {
-        fn from(error: mdns_sd::Error) -> Self {
-            AdvertiseError::Mdns(error)
-        }
+    /// What the system responder is asked to register, on each interface.
+    pub(super) struct Service {
+        /// The instance name, already cut to one label.
+        pub instance: String,
+        #[cfg(any(target_os = "macos", windows))]
+        pub port: u16,
+        #[cfg(any(target_os = "macos", windows))]
+        pub spki_sha256: [u8; 32],
+        pub interfaces: Vec<LanInterface>,
     }
 
     /// Advertises a running host as [`SERVICE_TYPE`] until it is stopped or
     /// dropped. See the [module docs](super): this is a hint, never identity.
     ///
-    /// It runs its own mDNS responder thread (from `mdns-sd`), which follows
-    /// interface and address changes by itself. A host should log a failure
-    /// to start and serve anyway.
+    /// The system's mDNS responder publishes the records and answers queries;
+    /// this process never reads mDNS traffic. The interfaces are picked when
+    /// it starts: restart it to follow a network change. A host should log a
+    /// failure to start and serve anyway.
     pub struct Advertiser {
-        daemon: Option<ServiceDaemon>,
+        registration: Option<system::Registration>,
         fullname: String,
     }
 
@@ -130,166 +279,78 @@ mod bonjour {
     }
 
     impl Advertiser {
-        /// Starts advertising. Doesn't block on the network: the daemon probes
-        /// and announces on its own thread.
+        /// Starts advertising. Doesn't block on the network: the system's
+        /// responder probes and announces on its own.
         pub fn start(config: &AdvertiseConfig) -> Result<Self, AdvertiseError> {
-            let interfaces = interfaces(&config.listen).ok_or(AdvertiseError::LoopbackOnly)?;
-            let daemon = ServiceDaemon::new()?;
-            let started = Self::register(&daemon, config, interfaces);
-            match started {
-                Ok(fullname) => Ok(Advertiser {
-                    daemon: Some(daemon),
-                    fullname,
-                }),
-                Err(e) => {
-                    let _ = daemon.shutdown();
-                    Err(e.into())
-                }
+            if config.listen.iter().all(IpAddr::is_loopback) {
+                return Err(AdvertiseError::LoopbackOnly);
             }
-        }
-
-        fn register(
-            daemon: &ServiceDaemon,
-            config: &AdvertiseConfig,
-            interfaces: Vec<IfKind>,
-        ) -> Result<String, mdns_sd::Error> {
-            // Only the listeners' interfaces, never loopback. Later selections win.
-            daemon.disable_interface(IfKind::All)?;
-            daemon.enable_interface(interfaces)?;
-            let mut loopback = vec![IfKind::LoopbackV4, IfKind::LoopbackV6];
-            loopback.extend(loopback_interfaces().into_iter().map(IfKind::Name));
-            daemon.disable_interface(loopback)?;
-            log_events(daemon.monitor()?);
-
-            let records = txt_records(&config.spki_sha256);
-            let info = ServiceInfo::new(
-                &format!("{SERVICE_TYPE}.local."),
-                &instance_name(&config.name),
-                &host_name(&config.spki_sha256),
-                (),
-                config.port,
-                &records[..],
-            )?
-            .enable_addr_auto();
-            let fullname = info.get_fullname().to_string();
-            daemon.register(info)?;
-            tracing::info!(service = %fullname, port = config.port, "advertising over Bonjour");
-            Ok(fullname)
+            let interfaces = lan_interfaces(&config.listen, &interface_addresses());
+            if interfaces.is_empty() {
+                return Err(AdvertiseError::NoLanInterface);
+            }
+            let service = Service {
+                instance: instance_name(&config.name),
+                #[cfg(any(target_os = "macos", windows))]
+                port: config.port,
+                #[cfg(any(target_os = "macos", windows))]
+                spki_sha256: config.spki_sha256,
+                interfaces,
+            };
+            let names: Vec<&str> = service.interfaces.iter().map(|i| i.name.as_str()).collect();
+            let registration = system::Registration::start(&service)?;
+            let fullname = format!("{}.{SERVICE_TYPE}.local.", service.instance);
+            tracing::info!(
+                service = %fullname,
+                port = config.port,
+                interfaces = ?names,
+                "advertising over Bonjour"
+            );
+            Ok(Advertiser {
+                registration: Some(registration),
+                fullname,
+            })
         }
 
         /// The full service name, such as `Studio Mac._spiral._tcp.local.`, as
-        /// first registered (a conflict may rename it later).
+        /// asked for (a conflict on the LAN may rename it; that is logged).
         pub fn fullname(&self) -> &str {
             &self.fullname
         }
 
-        /// Unregisters, sending goodbye packets so browsers drop the host at
-        /// once, then stops the responder. Blocks for at most
-        /// [`ADVERTISE_STOP_TIMEOUT`]; past that it gives up on a clean exit
-        /// and lets the daemon thread finish alone.
+        /// Unregisters, so the system's responder sends goodbye packets and
+        /// browsers drop the host at once. Blocks for at most
+        /// [`ADVERTISE_STOP_TIMEOUT`].
         pub fn stop(mut self) {
-            if let Some(daemon) = self.daemon.take() {
-                stop_daemon(&daemon, &self.fullname, ADVERTISE_STOP_TIMEOUT);
+            if let Some(registration) = self.registration.take() {
+                registration.stop(ADVERTISE_STOP_TIMEOUT);
+                tracing::info!(service = %self.fullname, "stopped advertising");
             }
         }
     }
 
     impl Drop for Advertiser {
-        /// Without [`stop`](Advertiser::stop): unregisters and shuts down
-        /// without waiting. The goodbye still goes out once.
+        /// Without [`stop`](Advertiser::stop): unregisters without waiting.
+        /// The goodbye still goes out.
         fn drop(&mut self) {
-            if let Some(daemon) = self.daemon.take() {
-                let _ = daemon.unregister(&self.fullname);
-                let _ = daemon.shutdown();
+            if let Some(registration) = self.registration.take() {
+                registration.stop_detached();
             }
         }
     }
 
-    fn stop_daemon(daemon: &ServiceDaemon, fullname: &str, bound: Duration) {
-        let deadline = Instant::now() + bound;
-        let left = || deadline.saturating_duration_since(Instant::now());
-        match daemon.unregister(fullname) {
-            Ok(status) => {
-                if status.recv_timeout(left()).is_ok() {
-                    std::thread::sleep(GOODBYE_REPEAT.min(left()));
-                } else {
-                    tracing::warn!(service = %fullname, "mDNS unregister timed out");
-                }
-            }
-            Err(e) => tracing::warn!(service = %fullname, "mDNS unregister: {e}"),
-        }
-        match daemon.shutdown() {
-            Ok(done) => {
-                if done.recv_timeout(left()).is_err() {
-                    tracing::warn!("mDNS responder didn't stop in time");
-                }
-            }
-            Err(e) => tracing::warn!("mDNS shutdown: {e}"),
-        }
-        tracing::info!(service = %fullname, "stopped advertising");
-    }
-
-    /// The daemon's interface selection for the listeners' addresses, or
-    /// `None` if they are all loopback.
-    fn interfaces(listen: &[IpAddr]) -> Option<Vec<IfKind>> {
-        let kinds: Vec<IfKind> = listen
-            .iter()
-            .filter(|ip| !ip.is_loopback())
-            .map(|ip| match ip {
-                IpAddr::V4(v4) if v4.is_unspecified() => IfKind::IPv4,
-                IpAddr::V6(v6) if v6.is_unspecified() => IfKind::IPv6,
-                ip => IfKind::Addr(*ip),
-            })
-            .collect();
-        (!kinds.is_empty()).then_some(kinds)
-    }
-
-    /// The names of interfaces with a loopback address. macOS's `lo0` also
-    /// has `fe80::1`, which isn't a loopback address, so without these the
-    /// IPv6 side would advertise on `lo0`.
-    fn loopback_interfaces() -> Vec<String> {
-        let mut names: Vec<String> = if_addrs::get_if_addrs()
+    /// Every address of every interface, from the OS.
+    fn interface_addresses() -> Vec<InterfaceAddress> {
+        if_addrs::get_if_addrs()
             .unwrap_or_default()
             .into_iter()
-            .filter(|interface| interface.is_loopback())
-            .map(|interface| interface.name)
-            .collect();
-        names.sort();
-        names.dedup();
-        names
-    }
-
-    /// The SRV target, unique to this host key and naming no one:
-    /// `spiral-<first 4 bytes of the pin, hex>.local.`. Not the computer's
-    /// own host name, which the system's responder already owns.
-    fn host_name(spki_sha256: &[u8; 32]) -> String {
-        let hex: String = spki_sha256[..4]
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        format!("spiral-{hex}.local.")
-    }
-
-    /// Logs renames and errors from the daemon until it shuts down.
-    fn log_events(events: mdns_sd::Receiver<DaemonEvent>) {
-        let spawned = std::thread::Builder::new()
-            .name("spiral-mdns-log".into())
-            .spawn(move || {
-                while let Ok(event) = events.recv() {
-                    match event {
-                        DaemonEvent::NameChange(change) => tracing::info!(
-                            from = %change.original,
-                            to = %change.new_name,
-                            "mDNS name taken on the LAN; renamed"
-                        ),
-                        DaemonEvent::Error(e) => tracing::warn!("mDNS: {e}"),
-                        _ => {}
-                    }
-                }
-            });
-        if let Err(e) = spawned {
-            tracing::warn!("mDNS event log thread: {e}");
-        }
+            .map(|interface| InterfaceAddress {
+                ip: interface.ip(),
+                index: interface.index,
+                point_to_point: interface.is_p2p(),
+                name: interface.name,
+            })
+            .collect()
     }
 
     #[cfg(test)]
@@ -298,51 +359,46 @@ mod bonjour {
         use std::net::{Ipv4Addr, Ipv6Addr};
 
         #[test]
-        fn interfaces_follow_the_listeners_and_skip_loopback() {
-            let all = interfaces(&[
-                IpAddr::V4(Ipv4Addr::UNSPECIFIED),
-                IpAddr::V6(Ipv6Addr::UNSPECIFIED),
-            ])
-            .unwrap();
-            assert!(matches!(all[..], [IfKind::IPv4, IfKind::IPv6]));
-
-            let one: IpAddr = "192.168.1.20".parse().unwrap();
-            let picked = interfaces(&[one, IpAddr::V4(Ipv4Addr::LOCALHOST)]).unwrap();
-            assert!(matches!(picked[..], [IfKind::Addr(ip)] if ip == one));
-
-            assert!(interfaces(&[IpAddr::V4(Ipv4Addr::LOCALHOST)]).is_none());
-            assert!(interfaces(&[IpAddr::V6(Ipv6Addr::LOCALHOST)]).is_none());
-            assert!(interfaces(&[]).is_none());
-        }
-
-        #[test]
-        fn loopback_interfaces_are_found_by_name() {
-            // Every machine CI runs on has one.
-            assert!(!loopback_interfaces().is_empty());
-        }
-
-        #[test]
-        fn host_name_comes_from_the_pin() {
-            let mut pin = [0u8; 32];
-            pin[..4].copy_from_slice(&[0xde, 0xad, 0xbe, 0xef]);
-            assert_eq!(host_name(&pin), "spiral-deadbeef.local.");
-        }
-
-        #[test]
-        fn loopback_only_is_refused_before_any_socket() {
+        fn loopback_only_is_refused_before_anything_is_registered() {
             let config = AdvertiseConfig {
                 name: "Test".into(),
                 port: 47474,
                 spki_sha256: [1; 32],
-                listen: vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+                listen: vec![
+                    IpAddr::V4(Ipv4Addr::LOCALHOST),
+                    IpAddr::V6(Ipv6Addr::LOCALHOST),
+                ],
             };
             assert!(matches!(
                 Advertiser::start(&config),
                 Err(AdvertiseError::LoopbackOnly)
             ));
         }
+
+        #[cfg(not(any(target_os = "macos", windows)))]
+        #[test]
+        fn unsupported_platforms_say_so() {
+            let config = AdvertiseConfig {
+                name: "Test".into(),
+                port: 47474,
+                spki_sha256: [1; 32],
+                listen: vec![IpAddr::V4(Ipv4Addr::UNSPECIFIED)],
+            };
+            // A runner without a LAN interface stops one step earlier.
+            assert!(matches!(
+                Advertiser::start(&config),
+                Err(AdvertiseError::Unsupported | AdvertiseError::NoLanInterface)
+            ));
+        }
     }
 }
+
+#[cfg(all(feature = "bonjour", target_os = "macos"))]
+mod dns_sd;
+#[cfg(all(feature = "bonjour", not(any(target_os = "macos", windows))))]
+mod unsupported;
+#[cfg(all(feature = "bonjour", windows))]
+mod windows;
 
 #[cfg(test)]
 mod tests {
@@ -373,5 +429,113 @@ mod tests {
         assert!(cut.len() <= MAX_INSTANCE_NAME_BYTES);
         assert_eq!(cut, "é".repeat(31));
         assert_eq!(instance_name(&"a".repeat(70)).len(), 63);
+    }
+
+    #[test]
+    fn txt_record_data_is_length_prefixed_entries() {
+        let mut pin = [0u8; 32];
+        for (i, byte) in pin.iter_mut().enumerate() {
+            *byte = i as u8;
+        }
+        assert_eq!(txt_record_data(&pin), b"\x03v=1\x0eph=AAECAwQFBgc".to_vec());
+    }
+
+    fn address(name: &str, index: u32, ip: &str) -> InterfaceAddress {
+        InterfaceAddress {
+            name: name.into(),
+            index: Some(index),
+            ip: ip.parse().unwrap(),
+            point_to_point: false,
+        }
+    }
+
+    fn any() -> Vec<IpAddr> {
+        vec![
+            IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            IpAddr::V6(Ipv6Addr::UNSPECIFIED),
+        ]
+    }
+
+    #[test]
+    fn lan_interfaces_leave_out_loopback_link_local_and_tunnels() {
+        let addresses = [
+            address("lo0", 1, "127.0.0.1"),
+            address("lo0", 1, "::1"),
+            address("lo0", 1, "fe80::1"),
+            address("en0", 4, "fe80::1c2b:3c4d:5e6f:7a8b"),
+            address("en0", 4, "192.168.1.20"),
+            address("en0", 4, "fd12:3456::20"),
+            address("en0", 4, "192.168.1.21"),
+            address("utun3", 17, "100.64.0.5"),
+            address("wg0", 18, "10.8.0.2"),
+            address("awdl0", 11, "fe80::aa"),
+            InterfaceAddress {
+                point_to_point: true,
+                ..address("ppp0", 20, "10.0.0.9")
+            },
+            InterfaceAddress {
+                index: None,
+                ..address("en9", 0, "192.168.2.2")
+            },
+            address("en1", 6, "10.0.1.7"),
+        ];
+        let picked = lan_interfaces(&any(), &addresses);
+        assert_eq!(
+            picked,
+            vec![
+                LanInterface {
+                    name: "en0".into(),
+                    index: 4,
+                    v4: Some("192.168.1.20".parse().unwrap()),
+                    v6: Some("fd12:3456::20".parse().unwrap()),
+                },
+                LanInterface {
+                    name: "en1".into(),
+                    index: 6,
+                    v4: Some("10.0.1.7".parse().unwrap()),
+                    v6: None,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn lan_interfaces_follow_the_listeners() {
+        let addresses = [
+            address("en0", 4, "192.168.1.20"),
+            address("en0", 4, "fd12:3456::20"),
+            address("en1", 6, "10.0.1.7"),
+        ];
+        // IPv4 only: no IPv6 address is collected.
+        let v4_only = lan_interfaces(&[IpAddr::V4(Ipv4Addr::UNSPECIFIED)], &addresses);
+        assert_eq!(v4_only.len(), 2);
+        assert!(v4_only.iter().all(|i| i.v6.is_none()));
+        // One address: only the interface that holds it.
+        let one = lan_interfaces(&["10.0.1.7".parse().unwrap()], &addresses);
+        assert_eq!(one.len(), 1);
+        assert_eq!(one[0].name, "en1");
+        // Loopback, or an address no interface holds: nothing.
+        assert!(lan_interfaces(&[IpAddr::V4(Ipv4Addr::LOCALHOST)], &addresses).is_empty());
+        assert!(lan_interfaces(&["10.9.9.9".parse().unwrap()], &addresses).is_empty());
+        assert!(lan_interfaces(&[], &addresses).is_empty());
+    }
+
+    #[test]
+    fn lan_addresses_are_routable_unicast() {
+        for ip in ["192.168.1.2", "10.0.0.1", "fd00::1", "2001:db8::1"] {
+            assert!(is_lan_address(&ip.parse().unwrap()), "{ip}");
+        }
+        for ip in [
+            "127.0.0.1",
+            "169.254.1.1",
+            "0.0.0.0",
+            "224.0.0.251",
+            "::1",
+            "::",
+            "fe80::1",
+            "ff02::fb",
+        ] {
+            assert!(!is_lan_address(&ip.parse().unwrap()), "{ip}");
+        }
     }
 }

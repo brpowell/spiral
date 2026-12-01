@@ -270,9 +270,30 @@ async fn confirm_and_issue(
         return Err(ApiError::Forbidden("pairing was not approved"));
     };
     let library_id = state.library.host_state().await?.library_id;
+    if !approval.is_current() {
+        tracing::info!(device = %name, "the host closed the pairing window before the device was stored");
+        return Err(ApiError::Forbidden("pairing was not approved"));
+    }
+    // The approval moves into the blocking task, so the device is stored
+    // and the window checked again even if this handler is dropped
+    // meanwhile. A window closed or reopened while the device was stored
+    // refuses the pairing: the row goes, and its token never leaves.
     let devices = Arc::clone(&state.pairing.devices);
-    let issued = blocking(move || devices.issue(&name).map_err(HostLibraryError::storage)).await?;
-    approval.paired();
+    let issued = blocking(move || {
+        let issued = devices.issue(&name).map_err(HostLibraryError::storage)?;
+        if approval.paired() {
+            return Ok(Some(issued));
+        }
+        devices
+            .revoke(&issued.device.id)
+            .map_err(HostLibraryError::storage)?;
+        Ok(None)
+    })
+    .await?;
+    let Some(issued) = issued else {
+        tracing::info!("the host closed the pairing window while the device was stored");
+        return Err(ApiError::Forbidden("pairing was not approved"));
+    };
     tracing::info!(device = %issued.device.name, id = %issued.device.id, "device paired");
     Ok(Json(PairResponse {
         device_id: issued.device.id,
