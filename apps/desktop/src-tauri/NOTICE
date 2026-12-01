@@ -5,7 +5,7 @@ each distinct license text once, with the packages that use it and their
 copyright notices. The same information is shown in the app under
 About Spiral -> Licenses.
 
-Generated: 2026-12-01T20:08:54.115Z
+Generated: 2026-12-01T21:00:53.350Z
 
 Source code
 -----------
@@ -220,7 +220,7 @@ whatwg-url@5.0.0 — MIT
 zustand@5.0.13 — MIT
 zwitch@2.0.4 — MIT
 
-=== Cargo (671) ===
+=== Cargo (667) ===
 
 adler2@2.0.1 — 0BSD OR MIT OR Apache-2.0
 ahash@0.8.12 — MIT OR Apache-2.0
@@ -366,7 +366,6 @@ filetime@0.2.29 — MIT/Apache-2.0
 find-msvc-tools@0.1.11 — MIT OR Apache-2.0
 flacenc@0.5.1 — Apache-2.0
 flate2@1.1.10 — MIT OR Apache-2.0
-flume@0.12.0 — Apache-2.0/MIT
 fnv@1.0.7 — Apache-2.0 / MIT
 foldhash@0.2.0 — Zlib
 foreign-types@0.3.2 — MIT/Apache-2.0
@@ -488,7 +487,6 @@ malloc_buf@0.0.6 — MIT
 markup5ever@0.39.0 — MIT OR Apache-2.0
 matchit@0.8.4 — MIT AND BSD-3-Clause
 md-5@0.10.6 — MIT OR Apache-2.0
-mdns-sd@0.22.0 — Apache-2.0 OR MIT
 memchr@2.8.3 — Unlicense OR MIT
 memoffset@0.9.1 — MIT
 metaflac@0.2.8 — MIT
@@ -655,13 +653,11 @@ simdutf8@0.1.5 — MIT OR Apache-2.0
 siphasher@1.0.3 — MIT/Apache-2.0
 slab@0.4.12 — MIT
 smallvec@1.16.0 — MIT OR Apache-2.0
-socket-pktinfo@0.4.2 — MIT
 socket2@0.6.5 — MIT OR Apache-2.0
 softbuffer@0.4.8 — MIT OR Apache-2.0
 soup3@0.5.0 — MIT
 soup3-sys@0.5.0 — MIT
 souvlaki@0.8.3 — MIT
-spin@0.9.9 — MIT
 stable_deref_trait@1.2.1 — MIT OR Apache-2.0
 static_vcruntime@3.0.0 — MIT OR Apache-2.0 OR Zlib
 string_cache@0.9.0 — MIT OR Apache-2.0
@@ -898,7 +894,7 @@ License texts
 -------------
 
 ==============================================================================
-MIT License — used by 780 packages
+MIT License — used by 776 packages
 ==============================================================================
 
 adler2@2.0.1 (cargo)
@@ -1161,8 +1157,6 @@ find-msvc-tools@0.1.11 (cargo)
     Copyright (c) 2014 Alex Crichton
 flate2@1.1.10 (cargo)
     Copyright (c) 2014-2026 Alex Crichton
-flume@0.12.0 (cargo)
-    Authors (from package metadata): Joshua Barretto
 fnv@1.0.7 (cargo)
     Copyright (c) 2017 Contributors
 foreign-types@0.3.2 (cargo)
@@ -1391,8 +1385,6 @@ md-5@0.10.6 (cargo)
     Copyright (c) 2006-2009 Graydon Hoare
     Copyright (c) 2009-2013 Mozilla Foundation
     Copyright (c) 2016 Artyom Pavlov
-mdns-sd@0.22.0 (cargo)
-    Copyright (c) 2021-2022, Han Xu, keepsimple@gmail.com
 memchr@2.8.3 (cargo)
     Copyright (c) 2015 Andrew Gallant
 memoffset@0.9.1 (cargo)
@@ -1709,8 +1701,6 @@ slab@0.4.12 (cargo)
     Copyright (c) 2019 Carl Lerche
 smallvec@1.16.0 (cargo)
     Copyright (c) 2018 The Servo Project Developers
-socket-pktinfo@0.4.2 (cargo)
-    Copyright (c) 2025 Pixsper
 socket2@0.6.5 (cargo)
     Copyright (c) 2014 Alex Crichton
 softbuffer@0.4.8 (cargo)
@@ -1721,8 +1711,6 @@ soup3-sys@0.5.0 (cargo)
     Copyright (c) 2013-2017, The Gtk-rs Project Developers.
 souvlaki@0.8.3 (cargo)
     Copyright (c) 2021 Aldo Acevedo
-spin@0.9.9 (cargo)
-    Copyright (c) 2014 Mathijs van de Nes
 stable_deref_trait@1.2.1 (cargo)
     Copyright (c) 2017 Robert Grosse
 string_cache@0.9.0 (cargo)
@@ -2527,7 +2515,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-Apache License 2.0 — used by 398 packages
+Apache License 2.0 — used by 396 packages
 ==============================================================================
 
 adler2@2.0.1 (cargo)
@@ -2713,8 +2701,6 @@ flacenc@0.5.1 (cargo)
     (c) You must retain, in the Source form of any Derivative Works
 flate2@1.1.10 (cargo)
     (c) You must retain, in the Source form of any Derivative Works
-flume@0.12.0 (cargo)
-    (c) You must retain, in the Source form of any Derivative Works
 fnv@1.0.7 (cargo)
     (c) You must retain, in the Source form of any Derivative Works
 foreign-types@0.3.2 (cargo)
@@ -2865,9 +2851,6 @@ markup5ever@0.39.0 (cargo)
     (c) You must retain, in the Source form of any Derivative Works
 md-5@0.10.6 (cargo)
     (c) You must retain, in the Source form of any Derivative Works
-mdns-sd@0.22.0 (cargo)
-    (c) You must retain, in the Source form of any Derivative Works
-    Copyright [2021-2022] [Han Xu, keepsimple@gmail.com]
 mime@0.3.17 (cargo)
     (c) You must retain, in the Source form of any Derivative Works
 miniz_oxide@0.8.9 (cargo)

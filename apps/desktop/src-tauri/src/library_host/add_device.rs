@@ -167,10 +167,18 @@ impl LibraryHost {
     /// Opens the pairing window for Add device, replacing any earlier
     /// secret, and returns the invite. Only while the host runs.
     pub async fn open_pairing(&self) -> Result<PairingInviteInfo, HostError> {
-        let status = self.status();
+        // The identity first: `start` takes it while holding `running`.
+        let pin = self.identity().await?.spki_sha256();
+        // Held until the window is open, so a stop can't drain the server
+        // (closing the window) between this check and the open, which would
+        // leave a live secret on a stopped host.
+        let running = self.running.lock().await;
+        let status = match running.as_ref() {
+            Some(current) => super::running_status(current),
+            None => return Err(HostError::NotRunning),
+        };
         // Checked before opening, so a host without addresses opens nothing.
         invite_hosts(&status)?;
-        let pin = self.identity().await?.spki_sha256();
         let opened = self.window.open().map_err(|e| HostError::Other {
             message: e.to_string(),
         })?;
@@ -189,6 +197,7 @@ impl LibraryHost {
                 return Err(e);
             }
         };
+        drop(running);
         notice_expiry(Arc::clone(&self.window), opened.expires_at);
         Ok(PairingInviteInfo {
             generation: opened.generation,
@@ -207,12 +216,7 @@ impl LibraryHost {
     /// is left alone. `false` if there was nothing of that generation to
     /// close.
     pub fn close_pairing(&self, generation: u64) -> bool {
-        let current = *self.window.subscribe().borrow();
-        if current.generation != generation || current.status == WindowStatus::Closed {
-            return false;
-        }
-        self.window.close();
-        true
+        self.window.close_if(generation)
     }
 }
 

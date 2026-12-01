@@ -10,9 +10,10 @@ publish = false
 [features]
 # The `dev-host` binary and its log output. The library itself only emits `tracing` events.
 dev-host = ["bonjour", "dep:tracing-subscriber", "tokio/rt-multi-thread", "tokio/signal"]
-# `Advertiser`: Bonjour/mDNS advertising. Off by default: it opens UDP 5353 and runs a thread of
-# its own, which a host that never advertises (or a test) has no use for.
-bonjour = ["dep:mdns-sd", "dep:if-addrs"]
+# `Advertiser`: Bonjour/mDNS advertising through the operating system's own responder (macOS,
+# Windows; not Linux yet). Off by default: a host that never advertises (or a test) has no use
+# for it.
+bonjour = ["dep:if-addrs", "dep:windows-sys"]
 
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "http2", "json", "query", "tokio"] }
@@ -26,9 +27,7 @@ hyper-util = { version = "0.1", features = ["server-auto", "service", "tokio"] }
 # The host identity: a P-256 key and a self-signed certificate. ring only; no aws-lc-rs.
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 ring = "0.17"
-# Bonjour advertising, behind the `bonjour` feature. No async runtime of its own.
-mdns-sd = { version = "0.22", optional = true }
-# Finds loopback interfaces by name: lo0 also carries fe80::1, which isn't a loopback address.
+# Picks the interfaces to advertise on, behind the `bonjour` feature.
 if-addrs = { version = "0.15", optional = true }
 # Must match `spiral-sync`'s: the SQLite reader takes its `rusqlite::Connection`.
 rusqlite = { version = "0.32", features = ["bundled"] }
@@ -50,6 +49,10 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"], optional = tr
 # O_NOFOLLOW and geteuid, to check the identity key file.
 libc = "0.2"
 
+[target.'cfg(windows)'.dependencies]
+# DnsServiceRegister, for the `bonjour` feature (Windows 10 1809 and later).
+windows-sys = { version = "0.61", optional = true, features = ["Win32_Foundation", "Win32_NetworkManagement_Dns"] }
+
 [dev-dependencies]
 # A raw HTTP/2 client that can open a zero flow-control window.
 h2 = "0.4"
@@ -62,7 +65,6 @@ serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "test-util", "time"] }
 # Reads the SubjectPublicKeyInfo the TLS tests' client pins.
 webpki = { package = "rustls-webpki", version = "0.103", default-features = false, features = ["alloc", "ring"] }
-mdns-sd = "0.22"
 
 [lib]
 name = "spiral_host_api"

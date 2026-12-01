@@ -607,3 +607,45 @@ async fn add_device_opens_the_window_only_while_running_and_closes_it() {
     assert_eq!(state.status, WindowStatus::Closed);
     assert_eq!(state.close_reason, Some(CloseReason::Closed));
 }
+
+/// `open_pairing` racing a stop: the stop lands while the open waits for the
+/// identity (held here to land it deterministically; in the app the gap was
+/// the drain, while the published status still said running). The open must
+/// see the host stopped and open nothing, and the next start must not serve
+/// a window opened for the stopped host.
+#[tokio::test(flavor = "multi_thread")]
+async fn open_pairing_racing_a_stop_opens_nothing() {
+    use spiral_host_api::WindowStatus;
+    let _ports = PORTS.lock().await;
+    let fx = Fixture::new("race-stop");
+    let status = fx.host.apply().await;
+    assert_running(&status, fx.default_port);
+    fx.host.identity().await.unwrap();
+    let held = fx.host.identity.lock().await;
+    let host = Arc::clone(&fx.host);
+    let opening = tokio::spawn(async move { host.open_pairing().await.map(|i| i.generation) });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let stopped = fx.host.stop().await;
+    assert!(!stopped.running);
+    drop(held);
+    assert!(matches!(opening.await.unwrap(), Err(HostError::NotRunning)));
+    assert_eq!(fx.host.pairing_window().status(), WindowStatus::Closed);
+
+    assert_running(&fx.host.restart().await, fx.default_port);
+    assert_eq!(fx.host.pairing_window().status(), WindowStatus::Closed);
+    fx.host.stop().await;
+}
+
+/// A window opened while no server ran (it can't be through `open_pairing`,
+/// but the window is shared) is closed when a server starts.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_closes_a_window_left_open() {
+    use spiral_host_api::WindowStatus;
+    let _ports = PORTS.lock().await;
+    let fx = Fixture::new("start-closes");
+    fx.host.pairing_window().open().unwrap();
+    assert_running(&fx.host.apply().await, fx.default_port);
+    assert_eq!(fx.host.pairing_window().status(), WindowStatus::Closed);
+    fx.host.stop().await;
+}

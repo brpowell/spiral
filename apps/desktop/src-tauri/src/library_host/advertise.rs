@@ -34,7 +34,8 @@ pub trait Advertising: Send + 'static {
     fn stop(self: Box<Self>);
 }
 
-/// Advertises over Bonjour with `mdns-sd`, as `_spiral._tcp`.
+/// Advertises over Bonjour through the system's mDNS responder, as
+/// `_spiral._tcp`. Not on Linux yet: there it logs that and serves anyway.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Bonjour;
 
