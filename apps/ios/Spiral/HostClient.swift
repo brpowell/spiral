@@ -23,12 +23,39 @@ struct HostState: Decodable {
     }
 }
 
+/// `PairRefusedReason` in `libs/sync/src/pairing.rs`: why a pairing with the
+/// right secret was refused (the 403 body's `reason`).
+enum PairRefusedReason: Equatable {
+    case declined
+    case timedOut
+    case windowClosed
+    /// Missing, or from a newer host.
+    case unknown
+
+    init(wire: String?) {
+        switch wire {
+        case "declined": self = .declined
+        case "timed_out": self = .timedOut
+        case "window_closed": self = .windowClosed
+        default: self = .unknown
+        }
+    }
+
+    /// The reason in a 403 body, `{ "error": ..., "reason": ... }`.
+    static func from(body: Data) -> PairRefusedReason {
+        struct Refused: Decodable { let reason: String? }
+        return PairRefusedReason(wire: (try? JSONDecoder().decode(Refused.self, from: body))?.reason)
+    }
+}
+
 enum HostError: Error {
     /// The request never got an answer: no route, refused, timed out, or the
     /// TLS key didn't match the pin.
     case unreachable(URLError)
     /// The host answered with this status and `{ "error": ... }` message.
     case status(Int, String)
+    /// `POST /v1/pair` answered 403: the secret was right, but no pairing.
+    case pairRefused(PairRefusedReason)
 }
 
 /// Talks to one host, trusting only the key with `pin`.
@@ -96,8 +123,15 @@ final class HostClient {
             json: ["secret": base64url(secret), "device_name": deviceName],
             timeout: 100
         )
+        if status == 403 { throw HostError.pairRefused(PairRefusedReason.from(body: body)) }
         guard status == 200 else { throw HostError.status(status, Self.message(body)) }
         return try JSONDecoder().decode(PairResponse.self, from: body)
+    }
+
+    /// `DELETE /v1/devices/self`: the host removes this device, the one the
+    /// token belongs to. 204 once removed; 401 if it was removed already.
+    func unpairSelf(_ base: URL, token: String) async throws -> Int {
+        try await send("DELETE", "/v1/devices/self", to: base, token: token, timeout: 10).0
     }
 
     func syncState(_ base: URL, token: String, timeout: TimeInterval = 10) async throws -> HostState {

@@ -1,7 +1,8 @@
 //! Pairing races: the host closes or reopens the window after the user
-//! approved a device but before it was stored. The handler awaits
-//! `host_state()` and then stores the device in that gap; the device must be
-//! refused (403) and nothing stored.
+//! approved a device but before it was stored, or the request times out
+//! meanwhile. The handler awaits `host_state()` in that gap. A device is
+//! stored only by a pairing that answers 200: a refused (403) or timed-out
+//! one leaves no row, so the host never lists a device that can't connect.
 
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
@@ -9,7 +10,7 @@ use axum::Router;
 use serde_json::json;
 use spiral_host_api::{
     router, ApproveEveryDevice, CloseReason, DeviceAuth, DeviceStore, HostApi, HostFuture,
-    HostLibrary, HostLibraryError, Pairing, PairingConfig, PairingWindow, WindowStatus,
+    HostLibrary, HostLibraryError, HostLimits, Pairing, PairingConfig, PairingWindow, WindowStatus,
 };
 use spiral_sync::{
     ChangesResponse, HostState, LibraryId, PairResponse, PairingSecret, Rev, Snapshot, SyncCursor,
@@ -123,6 +124,8 @@ async fn a_close_after_approval_refuses_the_device() {
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     let body = to_bytes(response.into_body(), 1 << 16).await.unwrap();
     assert!(serde_json::from_slice::<PairResponse>(&body).is_err());
+    let refused: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(refused["reason"], "window_closed");
     assert!(fx.devices.list().unwrap().is_empty());
     assert_eq!(reason(&fx.window), Some(CloseReason::Closed));
 }
@@ -233,4 +236,164 @@ async fn a_close_before_the_answer_refuses() {
     let response = request.await.unwrap().unwrap();
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     assert!(devices.list().unwrap().is_empty());
+}
+
+/// The request times out while the approved device is being stored (here:
+/// while the library is slow to answer `host_state`). The route's timeout
+/// drops the handler; the window closes as failed and no device is left
+/// for the host to list as "Never seen".
+#[tokio::test]
+async fn a_pairing_that_times_out_while_stored_stores_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let devices = Arc::new(DeviceStore::open(dir.path()).unwrap());
+    let window = Arc::new(PairingWindow::new(PairingConfig {
+        confirm_timeout: Duration::from_millis(50),
+        ..PairingConfig::default()
+    }));
+    let reached = Arc::new(Notify::new());
+    // Never released: the library hangs until the request times out.
+    let release = Arc::new(Notify::new());
+    let app = router(
+        HostApi::new(
+            Gated {
+                reached: Arc::clone(&reached),
+                release,
+            },
+            DeviceAuth::new(Arc::clone(&devices)),
+            std::env::temp_dir().join("spiral-host-api-unused-cache"),
+        )
+        .with_limits(HostLimits {
+            response_timeout: Duration::from_millis(100),
+            ..HostLimits::default()
+        })
+        .with_pairing(Pairing::new(
+            Arc::clone(&window),
+            Arc::clone(&devices),
+            ApproveEveryDevice,
+            "host",
+        )),
+    );
+    let opened = window.open().unwrap();
+    let response = app.oneshot(pair(&opened.secret)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    tokio::time::timeout(Duration::from_secs(1), reached.notified())
+        .await
+        .expect("the approval got as far as storing");
+    assert!(devices.list().unwrap().is_empty());
+    assert_eq!(reason(&window), Some(CloseReason::Failed));
+}
+
+/// Closes racing pairings at every point: whatever the timing, a device is
+/// stored exactly when its pairing answers 200 and the window closes as
+/// paired.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_close_at_any_moment_never_leaves_a_device_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    let devices = Arc::new(DeviceStore::open(dir.path()).unwrap());
+    let window = Arc::new(PairingWindow::new(PairingConfig::default()));
+    let app = router(
+        HostApi::new(
+            Ready,
+            DeviceAuth::new(Arc::clone(&devices)),
+            std::env::temp_dir().join("spiral-host-api-unused-cache"),
+        )
+        .with_pairing(Pairing::new(
+            Arc::clone(&window),
+            Arc::clone(&devices),
+            ApproveEveryDevice,
+            "host",
+        )),
+    );
+    let mut paired = 0;
+    for round in 0..200u64 {
+        let opened = window.open().unwrap();
+        let request = tokio::spawn(app.clone().oneshot(pair(&opened.secret)));
+        let closer = {
+            let window = Arc::clone(&window);
+            tokio::spawn(async move {
+                for _ in 0..(round % 20) {
+                    tokio::task::yield_now().await;
+                }
+                window.close_if(opened.generation);
+            })
+        };
+        let status = request.await.unwrap().unwrap().status();
+        closer.await.unwrap();
+        let rows = devices.list().unwrap().len();
+        match status {
+            StatusCode::OK => {
+                paired += 1;
+                assert_eq!(reason(&window), Some(CloseReason::Paired));
+            }
+            StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED => {
+                assert_ne!(reason(&window), Some(CloseReason::Paired));
+            }
+            other => panic!("unexpected {other}"),
+        }
+        assert_eq!(rows, paired, "round {round}: {status}");
+    }
+}
+
+/// The request goes away (a disconnect, the response timeout) the moment
+/// the device is stored: the window says paired. By then the handler must
+/// be past its last await, so it still answers 200. A handler that could be
+/// dropped there would leave a device that never got its token, listed as
+/// "Never seen".
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_request_dropped_as_the_device_is_stored_still_answers() {
+    let dir = tempfile::tempdir().unwrap();
+    let devices = Arc::new(DeviceStore::open(dir.path()).unwrap());
+    let window = Arc::new(PairingWindow::new(PairingConfig::default()));
+    let app = router(
+        HostApi::new(
+            Ready,
+            DeviceAuth::new(Arc::clone(&devices)),
+            std::env::temp_dir().join("spiral-host-api-unused-cache"),
+        )
+        .with_pairing(Pairing::new(
+            Arc::clone(&window),
+            Arc::clone(&devices),
+            ApproveEveryDevice,
+            "host",
+        )),
+    );
+    for round in 1..=20 {
+        let opened = window.open().unwrap();
+        let mut changes = window.subscribe();
+        let request = tokio::spawn(app.clone().oneshot(pair(&opened.secret)));
+        let abort = request.abort_handle();
+        let dropper = tokio::spawn(async move {
+            let _ = changes
+                .wait_for(|state| state.close_reason == Some(CloseReason::Paired))
+                .await;
+            abort.abort();
+        });
+        let response = request
+            .await
+            .unwrap_or_else(|e| panic!("round {round}: dropped after storing: {e}"));
+        assert_eq!(response.unwrap().status(), StatusCode::OK);
+        dropper.await.unwrap();
+        assert_eq!(devices.list().unwrap().len(), round);
+    }
+}
+
+/// A library that answers at once.
+struct Ready;
+
+impl HostLibrary for Ready {
+    fn host_state(&self) -> HostFuture<'_, HostState> {
+        Box::pin(async {
+            Ok(HostState {
+                library_id: LibraryId::new("018d0000-0000-7000-8000-00000000f1f0"),
+                rev: Rev(1),
+                oldest_rev: Rev(0),
+            })
+        })
+    }
+    fn snapshot(&self) -> HostFuture<'_, Snapshot> {
+        Box::pin(async { Err(HostLibraryError::Unsupported) })
+    }
+    fn changes<'a>(&'a self, _: &'a SyncCursor) -> HostFuture<'a, ChangesResponse> {
+        Box::pin(async { Err(HostLibraryError::Unsupported) })
+    }
 }

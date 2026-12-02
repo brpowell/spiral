@@ -26,6 +26,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::sync::watch;
 
 /// The database [`DeviceStore::open`] uses.
 pub const DEVICES_FILE: &str = "devices.db";
@@ -178,6 +179,9 @@ pub struct DeviceStore {
     /// `conn` is locked, right after the row it mirrors.
     index: Mutex<HashMap<[u8; 32], Indexed>>,
     random: SystemRandom,
+    /// Bumped after every device added or removed (see
+    /// [`subscribe`](Self::subscribe)).
+    changes: watch::Sender<u64>,
     /// The exclusive lock on [`lock_path`], held while the store is open.
     /// Last, so the database closes before the lock is let go.
     _lock: File,
@@ -246,6 +250,7 @@ impl DeviceStore {
             conn: Mutex::new(conn),
             index: Mutex::new(index),
             random: SystemRandom::new(),
+            changes: watch::Sender::new(0),
             _lock: lock,
         })
     }
@@ -285,6 +290,7 @@ impl DeviceStore {
             },
         );
         drop(conn);
+        self.changed();
         Ok(IssuedDevice { device, token })
     }
 
@@ -331,7 +337,23 @@ impl DeviceStore {
             // The CHECK constraint rules this out; drop by id regardless.
             Err(_) => index.retain(|_, entry| entry.device_id != device_id),
         }
+        drop(index);
+        drop(conn);
+        self.changed();
         Ok(true)
+    }
+
+    /// A count bumped after every device added or removed, whoever did it:
+    /// pairing, the host's UI, or a device unpairing itself
+    /// (`DELETE /v1/devices/self`). A UI that lists devices reloads the
+    /// list when it changes. Last-seen times don't count as changes.
+    pub fn subscribe(&self) -> watch::Receiver<u64> {
+        self.changes.subscribe()
+    }
+
+    fn changed(&self) {
+        self.changes
+            .send_modify(|count| *count = count.wrapping_add(1));
     }
 
     /// The device whose token hashes to `hash`, from memory.
@@ -528,6 +550,22 @@ mod tests {
             Some(tablet.device.id.clone())
         );
         assert_eq!(store.list().unwrap(), [tablet.device]);
+    }
+
+    #[test]
+    fn subscribers_hear_of_every_device_added_or_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = DeviceStore::open(dir.path()).unwrap();
+        let mut changes = store.subscribe();
+        let issued = store.issue("Phone").unwrap();
+        assert!(changes.has_changed().unwrap());
+        changes.mark_unchanged();
+        store.store_last_seen(&issued.device.id, 1).unwrap();
+        assert!(!changes.has_changed().unwrap());
+        assert!(!store.revoke("no-such-device").unwrap());
+        assert!(!changes.has_changed().unwrap());
+        assert!(store.revoke(&issued.device.id).unwrap());
+        assert!(changes.has_changed().unwrap());
     }
 
     #[test]

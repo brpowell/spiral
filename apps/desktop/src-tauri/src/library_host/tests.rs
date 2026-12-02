@@ -62,6 +62,8 @@ struct Fixture {
     published: Arc<Mutex<Vec<HostStatus>>>,
     advertised: RecordingAdvertiser,
     default_port: u16,
+    /// Notified on every device added or removed.
+    devices_changed: Arc<tokio::sync::Notify>,
 }
 
 impl Fixture {
@@ -97,6 +99,7 @@ impl Fixture {
         let published = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&published);
         let advertised = RecordingAdvertiser::default();
+        let devices_changed = Arc::new(tokio::sync::Notify::new());
         let host = Arc::new(
             LibraryHost::new(
                 config,
@@ -104,9 +107,14 @@ impl Fixture {
                 ConfirmBridge::new(|_| {}),
                 move |status: &HostStatus| sink.lock().unwrap().push(status.clone()),
             )
-            .with_advertiser(advertised.clone()),
+            .with_advertiser(advertised.clone())
+            .with_devices_listener({
+                let changed = Arc::clone(&devices_changed);
+                move || changed.notify_one()
+            }),
         );
         Fixture {
+            devices_changed,
             tmp,
             settings,
             host,
@@ -425,6 +433,19 @@ async fn revoke_goes_through_the_one_shared_store() {
     assert!(!fx.host.revoke_device(issued.device.id).await.unwrap());
 }
 
+/// Settings reloads its list whenever a device comes or goes, whoever did
+/// it: here the store directly, as `DELETE /v1/devices/self` does.
+#[tokio::test]
+async fn device_changes_reach_the_listener() {
+    let fx = Fixture::new("devices-changed");
+    let store = fx.host.devices().await.unwrap();
+    let changed = || tokio::time::timeout(Duration::from_secs(2), fx.devices_changed.notified());
+    let issued = store.issue("iPhone").unwrap();
+    changed().await.expect("told of the new device");
+    assert!(store.revoke(&issued.device.id).unwrap());
+    changed().await.expect("told of the removed device");
+}
+
 #[test]
 fn errors_serialize_with_their_kind() {
     let json = serde_json::to_value(HostError::PortInUse { port: 47474 }).unwrap();
@@ -470,6 +491,51 @@ fn lan_addresses_leave_out_loopback_and_link_local() {
     let listed = lan_addresses(false);
     assert!(listed.len() <= MAX_ADDRESSES);
     assert!(listed.iter().all(|a| !a.contains(':')), "{listed:?}");
+}
+
+fn interface(name: &str, ip: &str) -> InterfaceAddress {
+    InterfaceAddress {
+        name: name.into(),
+        index: Some(4),
+        ip: ip.parse().unwrap(),
+        point_to_point: false,
+    }
+}
+
+/// The iPhone run found an invite listing the Xcode / CoreDevice tunnel's
+/// `fd47:e12a:4236::2` from `utun8`. Codes list what host-api's filter keeps.
+#[test]
+fn codes_leave_out_tunnels_vpns_link_local_and_loopback() {
+    let interfaces = [
+        interface("lo0", "127.0.0.1"),
+        interface("lo0", "::1"),
+        interface("en0", "fe80::1c2b:3c4d:5e6f:7a8b"),
+        interface("utun8", "fd47:e12a:4236::2"),
+        interface("utun4", "10.99.0.2"),
+        interface("wg0", "10.8.0.2"),
+        interface("en0", "2001:db8::20"),
+        interface("en0", "fd12:3456::20"),
+        interface("en0", "192.168.1.20"),
+        interface("en1", "10.0.1.7"),
+    ];
+    assert_eq!(
+        pick_lan_addresses(true, &interfaces),
+        ["192.168.1.20", "10.0.1.7", "fd12:3456::20", "2001:db8::20"]
+    );
+    assert_eq!(
+        pick_lan_addresses(false, &interfaces),
+        ["192.168.1.20", "10.0.1.7"]
+    );
+    let status = HostStatus {
+        enabled: true,
+        running: true,
+        port: Some(47474),
+        addresses: pick_lan_addresses(true, &interfaces),
+        error: None,
+    };
+    let (hosts, _) = add_device::invite_hosts(&status).unwrap();
+    assert_eq!(hosts.len(), 4);
+    assert!(hosts.iter().all(|ip| !ip.to_string().starts_with("fd47")));
 }
 
 #[test]

@@ -90,6 +90,9 @@ itself. The feature is off by default; `dev-host` turns it on.
 
 - Service type `_spiral._tcp`, only on interfaces that hold a LAN address a listener serves.
   Never loopback, link-local only interfaces, VPNs or tunnels (`utun`, WireGuard and the like).
+  Pairing invites and reconnect codes list addresses by the same rule
+  (`advertise::lan_addresses`), so they never send a device to a VPN or a tunnel such as
+  Xcode's CoreDevice link.
   The interfaces are picked at start; the desktop host restarts the advertiser with the server.
 - The instance name is the host's display name, cut to 63 bytes. If the name is taken on the
   LAN, the responder renames it (`Studio Mac (2)`) and logs the new name.
@@ -138,9 +141,24 @@ secret.
 | --- | --- |
 | 200 | Approved. The body is a `PairResponse`: `device_id`, `token`, `library_id`, `host_name`. |
 | 401 | Anything but a well-formed request with the right secret, in any window state: closed, expired, a wrong secret, a malformed body, a wrong content type, a name with nothing visible, or another method than POST. |
-| 403 | The user declined, didn't answer within 60 s, or the host closed the window meanwhile. |
+| 403 | The secret was right but the device wasn't paired. The body says why (below). |
 | 409 | The right secret, while a request with it waits for the user. |
 | 413 | Body over 4 KiB. |
+
+The 403 body is a `PairRefused` (in `spiral-sync`):
+
+```json
+{ "error": "pairing was not approved", "reason": "declined" }
+```
+
+| `reason` | When |
+| --- | --- |
+| `declined` | The user said no. |
+| `timed_out` | The user didn't answer within 60 s. |
+| `window_closed` | The host closed or reopened the window first: Add device closed, a new code, or the host stopped. Sent at once, not after the timeout. |
+
+Clients treat an unknown reason like a refusal with no detail. Only a request with the right
+secret gets a 403, so the reason tells nothing to anyone without it.
 
 Without the secret, every request gets the same 401, so a prober can't tell whether the window is
 open. Only well-formed wrong secrets count toward the cap; malformed requests don't, and don't
@@ -152,7 +170,11 @@ spend the secret.
 - **The user confirms.** The host's `PairingConfirm` shows "Pair <name>?". `clean_device_name`
   drops Unicode Cc, Cf, Zl and Zp characters and ones that render as nothing (Hangul fillers,
   the braille blank, variation selectors), keeps at most 2 combining marks per character, trims
-  it and cuts it to 64 characters. A name with no visible character left is refused.
+  it and cuts it to 64 grapheme clusters and 256 bytes, between clusters. A name with no visible
+  character left is refused.
+- **Only a 200 stores a device.** The device is stored and the window closed as paired in one
+  step under the window's lock, after the last await, so a decline, a timeout, a close or a
+  dropped request leaves no device row behind.
 - **A refusal closes the connection.** When a pairing fails after its secret was accepted, the
   connection loses the trust the secret gave it and closes once the answer has gone out
   (`Connection: close` on HTTP/1, a graceful GOAWAY on HTTP/2). It holds no token, so it can't
@@ -272,6 +294,16 @@ Sync routes (`/v1/sync/*`) let a client mirror the catalog. Content routes serve
 | `GET /v1/sync/changes?library_id=&since=` | Changes since `since`, or a resnapshot |
 | `GET /v1/tracks/{id}/audio` | The track's audio file. Supports range requests (`206`). |
 | `GET /v1/artwork/{hash}?max=N` | An image by content hash, original or resized |
+| `DELETE /v1/devices/self` | 204: the calling device unpairs itself (see below) |
+
+### Unpairing
+
+A device that forgets its host calls `DELETE /v1/devices/self` with its bearer token, so the
+host doesn't keep listing it. The host removes the device that token belongs to, and only that
+one: there is no id in the request. The token stops working at once, and the connection closes
+after the 204. A valid token that names no paired device (a development token, or a host
+without pairing) gets 404; no token or a wrong one gets the usual 401. `DeviceStore::subscribe`
+tells the host's UI to reload its device list.
 
 ### Errors
 

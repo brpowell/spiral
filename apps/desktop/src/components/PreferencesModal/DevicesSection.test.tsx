@@ -20,6 +20,7 @@ const tauri = vi.hoisted(() => ({
   answerPairingRequest: vi.fn(),
   getReconnectCode: vi.fn(),
   LIBRARY_HOST_STATUS_EVENT: "library-host://status",
+  LIBRARY_HOST_DEVICES_EVENT: "library-host://devices",
   PAIRING_WINDOW_EVENT: "library-host://pairing",
   PAIRING_REQUEST_EVENT: "library-host://pairing-request",
 }));
@@ -61,7 +62,7 @@ const phone: PairedDevice = {
   lastSeenAtMs: Date.UTC(2026, 2, 4, 12, 0),
 };
 
-/** Left behind by a pairing that timed out while storing. */
+/** Paired, but it never connected since. */
 const neverSeen: PairedDevice = {
   id: "dev-2",
   name: "<b>iPad</b>",
@@ -254,6 +255,11 @@ describe("DevicesSection", () => {
     expect(rows).toHaveLength(2);
 
     expect(within(rows[0]).getByText("Bryan's iPhone")).toBeInTheDocument();
+    // Long names are cut with an ellipsis; the full name is in the tooltip.
+    expect(within(rows[0]).getByText("Bryan's iPhone")).toHaveAttribute(
+      "title",
+      "Bryan's iPhone",
+    );
     expect(rows[0]).toHaveTextContent(/Paired Mar 3, 2026/);
     expect(rows[0]).toHaveTextContent(/Last seen Mar 4, 2026/);
 
@@ -261,6 +267,19 @@ describe("DevicesSection", () => {
     expect(within(rows[1]).getByText("<b>iPad</b>")).toBeInTheDocument();
     expect(rows[1].querySelector("b")).toBeNull();
     expect(rows[1]).toHaveTextContent("Never seen");
+  });
+
+  it("reloads the list when a device unpairs itself", async () => {
+    tauri.listPairedDevices.mockResolvedValue([phone, neverSeen]);
+    await renderSection();
+    expect(await screen.findByText("<b>iPad</b>")).toBeInTheDocument();
+    tauri.listPairedDevices.mockResolvedValue([phone]);
+    const handler = events.handlers.get("library-host://devices");
+    if (!handler) throw new Error("not listening for devices");
+    act(() => handler({ payload: null }));
+    await waitFor(() =>
+      expect(screen.queryByText("<b>iPad</b>")).not.toBeInTheDocument(),
+    );
   });
 
   it("revokes a device only after it is confirmed", async () => {

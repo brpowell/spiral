@@ -39,7 +39,7 @@ struct ContentView: View {
                     Section {
                         Button("Check connection") { Task { await model.checkConnection() } }
                             .disabled(model.isBusy)
-                        Button("Forget host", role: .destructive) { model.forget() }
+                        Button("Forget host", role: .destructive) { Task { await model.forget() } }
                             .disabled(model.isBusy)
                     }
                 }

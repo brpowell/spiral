@@ -99,8 +99,6 @@ tokio = { version = "1", features = ["macros", "net", "rt", "rt-multi-thread", "
 # The host's listeners: an IPv4 and an IPv6 socket, served as one.
 socket2 = "0.6"
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
-# The LAN addresses the host shows and devices connect to.
-if-addrs = "0.15"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"

@@ -8,6 +8,7 @@ import {
 } from "@/lib/devices/libraryHost";
 import {
   getLibraryHostStatus,
+  LIBRARY_HOST_DEVICES_EVENT,
   LIBRARY_HOST_STATUS_EVENT,
   listPairedDevices,
   revokePairedDevice,
@@ -83,9 +84,13 @@ export function DevicesSection() {
         void loadDevices();
       },
     );
+    const unlistenDevices = listen(LIBRARY_HOST_DEVICES_EVENT, () => {
+      if (active) void loadDevices();
+    });
     return () => {
       active = false;
       void unlisten.then((stop) => stop());
+      void unlistenDevices.then((stop) => stop());
     };
   }, [loadDevices]);
 
@@ -171,7 +176,9 @@ export function DevicesSection() {
                   <IconSmartphone />
                 </span>
                 <div className="devices-section__body">
-                  <span className="devices-section__name">{device.name}</span>
+                  <span className="devices-section__name" title={device.name}>
+                    {device.name}
+                  </span>
                   <span className="devices-section__meta">
                     {t("preferences:devices.pairedAt", {
                       date: formatDeviceTime(device.pairedAtMs),

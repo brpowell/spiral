@@ -128,23 +128,67 @@ fn is_tunnel(address: &InterfaceAddress) -> bool {
             .any(|prefix| name.starts_with(prefix))
 }
 
-/// The interfaces to advertise on: those holding a LAN address (see
-/// [`is_lan_address`]) that a listener in `listen` serves, leaving out
-/// loopback, tunnels and VPNs. An unspecified listener (`0.0.0.0`, `::`)
+/// Whether devices should be given `address`: a LAN address (see
+/// [`is_lan_address`]) on an interface that is no tunnel or VPN. The one
+/// filter for what the host advertises on ([`lan_interfaces`]) and what its
+/// pairing and reconnect codes list ([`lan_addresses`]).
+pub fn is_lan_interface_address(address: &InterfaceAddress) -> bool {
+    is_lan_address(&address.ip) && !is_tunnel(address)
+}
+
+/// Whether a listener in `listen` serves `ip`. An unspecified listener
+/// (`0.0.0.0`, `::`) serves every address of its family; any other serves
+/// its own address.
+fn is_served(listen: &[IpAddr], ip: &IpAddr) -> bool {
+    listen
+        .iter()
+        .any(|l| l == ip || (l.is_unspecified() && l.is_ipv4() == ip.is_ipv4()))
+}
+
+/// The addresses a pairing or reconnect code lists: every address that
+/// passes [`is_lan_interface_address`] and that a listener in `listen`
+/// serves, in the order given, without repeats. Never loopback,
+/// link-local, a tunnel's or a VPN's.
+pub fn lan_addresses(listen: &[IpAddr], addresses: &[InterfaceAddress]) -> Vec<IpAddr> {
+    let mut picked: Vec<IpAddr> = Vec::new();
+    for address in addresses {
+        if is_lan_interface_address(address)
+            && is_served(listen, &address.ip)
+            && !picked.contains(&address.ip)
+        {
+            picked.push(address.ip);
+        }
+    }
+    picked
+}
+
+/// Every address of every interface, from the OS.
+#[cfg(feature = "bonjour")]
+pub fn system_interface_addresses() -> Vec<InterfaceAddress> {
+    if_addrs::get_if_addrs()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|interface| InterfaceAddress {
+            ip: interface.ip(),
+            index: interface.index,
+            point_to_point: interface.is_p2p(),
+            name: interface.name,
+        })
+        .collect()
+}
+
+/// The interfaces to advertise on: those holding an address that passes
+/// [`is_lan_interface_address`] and that a listener in `listen` serves,
+/// leaving out loopback, tunnels and VPNs. An unspecified listener (`0.0.0.0`, `::`)
 /// serves every address of its family; any other serves its own address.
 /// Sorted by index.
 pub fn lan_interfaces(listen: &[IpAddr], addresses: &[InterfaceAddress]) -> Vec<LanInterface> {
-    let served = |ip: &IpAddr| {
-        listen
-            .iter()
-            .any(|l| l == ip || (l.is_unspecified() && l.is_ipv4() == ip.is_ipv4()))
-    };
     let mut interfaces: Vec<LanInterface> = Vec::new();
     for address in addresses {
         let Some(index) = address.index.filter(|&index| index != 0) else {
             continue;
         };
-        if !is_lan_address(&address.ip) || is_tunnel(address) || !served(&address.ip) {
+        if !is_lan_interface_address(address) || !is_served(listen, &address.ip) {
             continue;
         }
         let at = match interfaces.iter().position(|i| i.index == index) {
@@ -178,7 +222,7 @@ pub use bonjour::{AdvertiseConfig, AdvertiseError, Advertiser, ADVERTISE_STOP_TI
 
 #[cfg(feature = "bonjour")]
 mod bonjour {
-    use super::{instance_name, lan_interfaces, InterfaceAddress, LanInterface};
+    use super::{instance_name, lan_interfaces, system_interface_addresses, LanInterface};
     use spiral_sync::discovery::SERVICE_TYPE;
     use std::fmt;
     use std::net::IpAddr;
@@ -285,7 +329,7 @@ mod bonjour {
             if config.listen.iter().all(IpAddr::is_loopback) {
                 return Err(AdvertiseError::LoopbackOnly);
             }
-            let interfaces = lan_interfaces(&config.listen, &interface_addresses());
+            let interfaces = lan_interfaces(&config.listen, &system_interface_addresses());
             if interfaces.is_empty() {
                 return Err(AdvertiseError::NoLanInterface);
             }
@@ -337,20 +381,6 @@ mod bonjour {
                 registration.stop_detached();
             }
         }
-    }
-
-    /// Every address of every interface, from the OS.
-    fn interface_addresses() -> Vec<InterfaceAddress> {
-        if_addrs::get_if_addrs()
-            .unwrap_or_default()
-            .into_iter()
-            .map(|interface| InterfaceAddress {
-                ip: interface.ip(),
-                index: interface.index,
-                point_to_point: interface.is_p2p(),
-                name: interface.name,
-            })
-            .collect()
     }
 
     #[cfg(test)]
@@ -518,6 +548,48 @@ mod tests {
         assert!(lan_interfaces(&[IpAddr::V4(Ipv4Addr::LOCALHOST)], &addresses).is_empty());
         assert!(lan_interfaces(&["10.9.9.9".parse().unwrap()], &addresses).is_empty());
         assert!(lan_interfaces(&[], &addresses).is_empty());
+    }
+
+    #[test]
+    fn codes_list_lan_addresses_and_never_a_tunnel_or_vpn() {
+        let addresses = [
+            address("lo0", 1, "127.0.0.1"),
+            address("lo0", 1, "::1"),
+            address("en0", 4, "fe80::1c2b:3c4d:5e6f:7a8b"),
+            address("en0", 4, "192.168.1.20"),
+            address("en0", 4, "fd12:3456::20"),
+            address("en0", 4, "2001:db8::20"),
+            address("en0", 4, "169.254.3.4"),
+            // The Xcode / CoreDevice tunnel the iPhone run found.
+            address("utun8", 23, "fd47:e12a:4236::2"),
+            address("utun3", 17, "100.64.0.5"),
+            address("wg0", 18, "10.8.0.2"),
+            address("tailscale0", 19, "100.100.1.1"),
+            InterfaceAddress {
+                point_to_point: true,
+                ..address("vpn0", 20, "10.0.0.9")
+            },
+            address("en1", 6, "10.0.1.7"),
+            // A second interface on the same network repeats nothing.
+            address("en2", 7, "10.0.1.7"),
+        ];
+        let ips =
+            |list: &[&str]| -> Vec<IpAddr> { list.iter().map(|ip| ip.parse().unwrap()).collect() };
+        assert_eq!(
+            lan_addresses(&any(), &addresses),
+            ips(&["192.168.1.20", "fd12:3456::20", "2001:db8::20", "10.0.1.7"])
+        );
+        assert_eq!(
+            lan_addresses(&[IpAddr::V4(Ipv4Addr::UNSPECIFIED)], &addresses),
+            ips(&["192.168.1.20", "10.0.1.7"])
+        );
+        assert!(lan_addresses(&[IpAddr::V4(Ipv4Addr::LOCALHOST)], &addresses).is_empty());
+        for address in &addresses[..3] {
+            assert!(!is_lan_interface_address(address), "{address:?}");
+        }
+        for address in &addresses[6..12] {
+            assert!(!is_lan_interface_address(address), "{address:?}");
+        }
     }
 
     #[test]
