@@ -80,22 +80,29 @@ final class PairingModel: ObservableObject {
 
         phase = .waitingForConfirm("Confirm on your computer: pair \u{201C}\(name)\u{201D}?")
         note("Sent the pairing request to \(base.host() ?? "?"). Waiting for the computer.")
-        let started = Date()
         let response: PairResponse
         do {
             response = try await client.pair(base, secret: secret, deviceName: name)
+        } catch HostError.pairRefused(let reason) {
+            note("Pairing answered 403, reason \(reason).")
+            switch reason {
+            case .declined:
+                fail("The computer declined this phone. Scan a new code to try again.")
+            case .timedOut:
+                fail("No one confirmed on the computer within a minute. Scan a new code to try again.")
+            case .windowClosed:
+                fail("The computer closed Add device before this phone was paired. "
+                    + "Open it again and scan the new code.")
+            case .unknown:
+                fail("The computer didn't approve this phone. Scan a new code to try again.")
+            }
+            return
         } catch HostError.status(let status, let message) {
-            let waited = Int(Date().timeIntervalSince(started))
-            note("Pairing answered \(status) \u{201C}\(message)\u{201D} after \(waited) s.")
+            note("Pairing answered \(status) \u{201C}\(message)\u{201D}.")
             switch status {
             case 401:
                 fail("This code has expired or was already used. On the computer, open "
                     + "Add device again and scan the new code.")
-            case 403 where waited >= 55:
-                fail("No one confirmed on the computer within a minute. Scan a new code to try again.")
-            case 403:
-                fail("The computer didn't approve this phone. It was declined, or the "
-                    + "pairing window closed. Scan a new code to try again.")
             case 409:
                 fail("Another device is pairing with this code right now. Wait for it, "
                     + "then open Add device again for a new code.")
@@ -180,11 +187,30 @@ final class PairingModel: ObservableObject {
         await checkState(client: client, base: base, token: saved.token, verb: "Connected to")
     }
 
-    func forget() {
+    /// Asks the host to remove this phone (`DELETE /v1/devices/self`), then
+    /// forgets it here whatever the answer, so a host that can't be reached
+    /// never keeps the phone stuck to it.
+    func forget() async {
+        guard let saved, !isBusy else { return }
+        let client = HostClient(pin: saved.addresses.pin)
+        var removed = false
+        if case .reached(let base) = await reach(saved.addresses, client: client, token: nil) {
+            phase = .busy("Removing this phone from \(saved.hostName)…")
+            do {
+                let status = try await client.unpairSelf(base, token: saved.token)
+                note("DELETE /v1/devices/self answered \(status).")
+                // 401: the computer had removed it already.
+                removed = status == 204 || status == 401
+            } catch {
+                note("Couldn't remove this phone on the computer: \(error)")
+            }
+        }
         keychain.delete()
-        saved = nil
+        self.saved = nil
         phase = .idle
-        note("Forgot the saved host. The computer still lists this phone until it's removed there.")
+        note(removed
+            ? "Forgot \(saved.hostName), and it no longer lists this phone."
+            : "Forgot the saved host. The computer still lists this phone until it's removed there.")
     }
 
     // MARK: Helpers

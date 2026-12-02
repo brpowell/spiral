@@ -7,7 +7,9 @@ It reads a `spiral://pair?` or `spiral://reconnect?` code from the camera or a p
 doesn't handle `spiral://` links, so a web page or message can't start a pairing. It pins the host's
 key (SHA-256 of the P-256 SPKI, never system trust), pairs with `POST /v1/pair`, saves the host in
 the Keychain and checks `GET /v1/sync/state`. A code with the saved pin reconnects without pairing
-again, following `libs/host-api/README.md` › Reconnecting.
+again, following `libs/host-api/README.md` › Reconnecting. A refused pairing says why, from the
+403's `reason`. Forget host asks the host to remove this phone (`DELETE /v1/devices/self`) before
+forgetting it here.
 
 ## Build and test
 

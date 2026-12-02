@@ -127,3 +127,19 @@ final class ScannedCodeTests: XCTestCase {
 private func base64Std(_ url: String) -> String {
     url.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/") + "="
 }
+
+final class PairRefusedTests: XCTestCase {
+    func testReadsEachReason() {
+        let cases: [(String, PairRefusedReason)] = [
+            (#"{"error":"pairing was not approved","reason":"declined"}"#, .declined),
+            (#"{"error":"pairing was not approved","reason":"timed_out"}"#, .timedOut),
+            (#"{"error":"pairing was not approved","reason":"window_closed"}"#, .windowClosed),
+            (#"{"error":"pairing was not approved","reason":"something_new"}"#, .unknown),
+            (#"{"error":"pairing was not approved"}"#, .unknown),
+            ("not json", .unknown),
+        ]
+        for (body, reason) in cases {
+            XCTAssertEqual(PairRefusedReason.from(body: Data(body.utf8)), reason, body)
+        }
+    }
+}
