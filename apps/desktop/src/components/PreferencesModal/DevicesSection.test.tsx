@@ -29,7 +29,13 @@ const events = vi.hoisted(() => ({
   handlers: new Map<string, (event: { payload: unknown }) => void>(),
 }));
 
+const toasts = vi.hoisted(() => ({
+  showDevicePairedToast: vi.fn(),
+  showDeviceHostFailedToast: vi.fn(),
+}));
+
 vi.mock("@/lib/tauri", () => tauri);
+vi.mock("@/lib/devices/deviceToasts", () => toasts);
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(
     (name: string, handler: (event: { payload: unknown }) => void) => {
@@ -178,20 +184,21 @@ describe("DevicesSection", () => {
     expect(screen.getByRole("button", { name: "Add device…" })).toBeDisabled();
   });
 
-  it("shows why the host isn't running, in plain words", async () => {
+  it("says why the host isn't running in a toast, not inline", async () => {
+    const portInUse = { kind: "portInUse", port: 47474 } as const;
     tauri.getLibraryHostStatus.mockResolvedValue({
       ...off,
       enabled: true,
       port: 47474,
-      error: { kind: "portInUse", port: 47474 },
+      error: portInUse,
     });
     const toggle = await renderSection();
     expect(toggle).toBeChecked();
-    const alert = screen.getByRole("alert");
-    expect(alert).toHaveTextContent("Not running");
-    expect(alert).toHaveTextContent(
-      "Port 47474 is in use by another app. Quit that app, then turn this off and on again.",
+    await waitFor(() =>
+      expect(toasts.showDeviceHostFailedToast).toHaveBeenCalledWith(portInUse),
     );
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
   });
 
   it("follows status events", async () => {
@@ -207,13 +214,20 @@ describe("DevicesSection", () => {
         path: "/Music/Spiral/Library.db",
       },
     });
-    expect(screen.getByRole("alert")).toHaveTextContent(
-      "Spiral can't find the library database at /Music/Spiral/Library.db.",
-    );
+    const missing = {
+      kind: "libraryMissing",
+      path: "/Music/Spiral/Library.db",
+    } as const;
+    expect(toasts.showDeviceHostFailedToast).toHaveBeenCalledTimes(1);
+    expect(toasts.showDeviceHostFailedToast).toHaveBeenCalledWith(missing);
     // Each status change reloads the device list too.
     await waitFor(() =>
       expect(tauri.listPairedDevices).toHaveBeenCalledTimes(3),
     );
+
+    // The same error again doesn't toast again.
+    emitStatus({ ...off, enabled: true, error: missing });
+    expect(toasts.showDeviceHostFailedToast).toHaveBeenCalledTimes(1);
   });
 
   it("adds a device while the host runs, then shows it never seen", async () => {

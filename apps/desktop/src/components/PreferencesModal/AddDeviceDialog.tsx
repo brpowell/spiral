@@ -8,7 +8,7 @@ import {
 } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import { listen } from "@tauri-apps/api/event";
-import { showDevicePairedToast } from "@/lib/devices/devicePairedToast";
+import { showDevicePairedToast } from "@/lib/devices/deviceToasts";
 import {
   describeDevicesCommandError,
   describePairingCloseReason,

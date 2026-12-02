@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   devicePairedPayload,
+  deviceHostFailedPayload,
   removedFilesUnreachablePayload,
   sourceScanPayload,
 } from "./toastPayloads";
@@ -66,5 +67,29 @@ describe("devicePairedPayload", () => {
       key: "device-paired",
       label: "Device paired",
     });
+  });
+});
+
+describe("deviceHostFailedPayload", () => {
+  it("gives the known cause and its fix as the detail", () => {
+    expect(deviceHostFailedPayload({ kind: "portInUse", port: 47474 })).toEqual(
+      {
+        key: "device-host-error",
+        label: "Devices can't connect",
+        detail:
+          "Port 47474 is in use by another app. Quit that app, then turn this off and on again.",
+      },
+    );
+  });
+
+  it("keeps an unexpected error's raw message out of the toast", () => {
+    const payload = deviceHostFailedPayload({
+      kind: "other",
+      message: "os error 13: permission denied",
+    });
+    expect(payload.detail).toBe(
+      "Spiral couldn't start listening for devices. Turn it off and on again.",
+    );
+    expect(JSON.stringify(payload)).not.toContain("os error");
   });
 });

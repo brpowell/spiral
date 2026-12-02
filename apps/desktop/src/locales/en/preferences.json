@@ -116,7 +116,6 @@
     "allowDescription": "Sync and stream your library to other Spiral clients that you authorize.",
     "statusLabel": "Status",
     "starting": "Starting…",
-    "notRunning": "Not running",
     "errors": {
       "insecureFolder": "Spiral won't use its devices folder because another user could change it. {{reason}}",
       "devicesInUse": "Another program has Spiral's paired devices open. Quit it, then turn this off and on again.",

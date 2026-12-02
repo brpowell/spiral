@@ -196,6 +196,8 @@
     "exportFailed": "Failed to export"
   },
   "devices": {
-    "paired": "Device paired"
+    "paired": "Device paired",
+    "hostFailed": "Devices can't connect",
+    "hostFailedDetail": "Spiral couldn't start listening for devices. Turn it off and on again."
   }
 }

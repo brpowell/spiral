@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useId, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import { listen } from "@tauri-apps/api/event";
 import {
   describeDevicesCommandError,
-  describeLibraryHostError,
   formatDeviceTime,
 } from "@/lib/devices/libraryHost";
+import { showDeviceHostFailedToast } from "@/lib/devices/deviceToasts";
 import {
   getLibraryHostStatus,
   LIBRARY_HOST_DEVICES_EVENT,
@@ -15,7 +15,6 @@ import {
   setLibraryHostEnabled,
 } from "@/lib/tauri";
 import type { LibraryHostStatus, PairedDevice } from "@/types/libraryHost";
-import { Alert } from "@/components/common/Alert/Alert";
 import { AlertConfirmation } from "@/components/common/AlertConfirmation/AlertConfirmation";
 import { Button } from "@/components/common/Button/Button";
 import {
@@ -26,7 +25,7 @@ import {
   FormField,
 } from "@/components/common/Field/Field";
 import { Switch } from "@/components/common/Switch/Switch";
-import { IconSmartphone, IconWarning } from "@/components/icons";
+import { IconSmartphone } from "@/components/icons";
 import { AddDeviceDialog } from "./AddDeviceDialog";
 import { DeviceName } from "./DeviceName";
 import { ReconnectDeviceDialog } from "./ReconnectDeviceDialog";
@@ -34,7 +33,8 @@ import "./DevicesSection.css";
 
 /**
  * Preferences → Devices: whether devices on this network may connect to
- * the library, why the host isn't running, and the paired devices.
+ * the library, and the paired devices. A host that can't start says why in
+ * an error toast.
  *
  * Device names come from the devices; they are only ever rendered as text.
  */
@@ -53,6 +53,17 @@ export function DevicesSection() {
   const hostKey = running
     ? `${status?.port ?? ""}|${status?.addresses.join(",") ?? ""}`
     : "";
+
+  // A host that can't start says why in a toast, once per new error.
+  const toastedHostError = useRef<string | null>(null);
+  useEffect(() => {
+    const hostError = status?.enabled ? status.error : null;
+    const key = hostError ? JSON.stringify(hostError) : null;
+    if (hostError && key !== toastedHostError.current) {
+      showDeviceHostFailedToast(hostError);
+    }
+    toastedHostError.current = key;
+  }, [status]);
 
   // The reconnect code is only good while the host runs.
   useEffect(() => {
@@ -245,20 +256,10 @@ export function DevicesSection() {
   );
 }
 
+/** Only starting gets words: on and off show in the switch, and errors toast. */
 function HostStatusView({ status }: { status: LibraryHostStatus }) {
   const { t } = useTranslation("preferences");
-  // Running needs no words: the switch is on and Add device works.
-  if (status.running) return null;
-  if (status.enabled && status.error) {
-    return (
-      <Alert variant="error" icon={<IconWarning />}>
-        <strong>{t("preferences:devices.notRunning")}</strong>{" "}
-        {describeLibraryHostError(status.error)}
-      </Alert>
-    );
-  }
-  // Off needs no words either: the switch says so.
-  if (!status.enabled) return null;
+  if (!status.enabled || status.running || status.error) return null;
   return (
     <p className="preferences__hint" role="status">
       {t("preferences:devices.starting")}

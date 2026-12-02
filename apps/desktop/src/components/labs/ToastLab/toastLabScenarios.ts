@@ -32,6 +32,7 @@ import {
   playlistAddedPayload,
   queueAddedPayload,
   devicePairedPayload,
+  deviceHostFailedPayload,
   sourceScanPayload,
   sourceScanSettleOptions,
   themeActivateFailedPayload,
@@ -2035,9 +2036,23 @@ export const TOAST_LAB_SCENARIOS: ToastLabScenario[] = [
     id: "device-paired",
     group: "Devices",
     buttonLabel: "Device paired",
-    source: "devicePairedToast.ts",
+    source: "deviceToasts.ts",
     fire: ({ showToast, dismissMs }) => {
       showToast(devicePairedPayload("Bryan's iPhone", { dismissMs }));
+    },
+  },
+  {
+    id: "device-host-failed",
+    group: "Devices",
+    buttonLabel: "Device host → failed to start",
+    source: "deviceToasts.ts",
+    fire: ({ showErrorToast, dismissMs }) => {
+      showErrorToast(
+        deviceHostFailedPayload(
+          { kind: "portInUse", port: 47474 },
+          { dismissMs },
+        ),
+      );
     },
   },
 

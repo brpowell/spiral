@@ -31,7 +31,7 @@ const events = vi.hoisted(() => ({
 const toast = vi.hoisted(() => ({ showDevicePairedToast: vi.fn() }));
 
 vi.mock("@/lib/tauri", () => tauri);
-vi.mock("@/lib/devices/devicePairedToast", () => toast);
+vi.mock("@/lib/devices/deviceToasts", () => toast);
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(
     (name: string, handler: (event: { payload: unknown }) => void) => {
