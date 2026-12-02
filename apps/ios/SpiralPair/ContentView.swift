@@ -52,7 +52,7 @@ struct ContentView: View {
                     }
                 }
             }
-            .navigationTitle("Spiral Pair")
+            .navigationTitle("Spiral")
         }
         .sheet(isPresented: $scanning) {
             ScannerView { code in

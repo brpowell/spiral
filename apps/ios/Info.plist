@@ -7,8 +7,8 @@
 		<string>_spiral._tcp</string>
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Spiral Pair connects to the Spiral library on your computer over your local network.</string>
+	<string>Spiral connects to the library on your computer over your local network.</string>
 	<key>NSCameraUsageDescription</key>
-	<string>Spiral Pair scans the pairing code your computer shows.</string>
+	<string>Spiral scans the pairing code your computer shows.</string>
 </dict>
 </plist>

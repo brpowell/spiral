@@ -244,7 +244,7 @@ final class PairingModel: ObservableObject {
             return "Something answered, but with a different key than the code's, so it isn't that computer."
         }
         return "Check that both are on the same Wi-Fi and that Local Network access is on for "
-            + "Spiral Pair in Settings › Privacy & Security."
+            + "Spiral in Settings › Privacy & Security."
     }
 
     private func describe(_ addresses: HostAddresses) -> String {

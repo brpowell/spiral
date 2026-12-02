@@ -1,7 +1,7 @@
 # Spiral Pair (iOS)
 
 A minimal app for checking LAN pairing with the desktop library host (`libs/host-api`) on a real
-iPhone. It is not the start of the real iOS app.
+iPhone. It is not the start of the real iOS app. On the device it shows as "Spiral".
 
 It reads a `spiral://pair?` or `spiral://reconnect?` code from the camera or a pasted string. It
 doesn't handle `spiral://` links, so a web page or message can't start a pairing. It pins the host's
