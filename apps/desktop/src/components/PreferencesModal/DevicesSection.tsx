@@ -158,11 +158,6 @@ export function DevicesSection() {
             {t("preferences:devices.reconnectDevice")}
           </Button>
         ) : null}
-        {running ? null : (
-          <span className="preferences__hint">
-            {t("preferences:devices.addDeviceHint")}
-          </span>
-        )}
       </div>
 
       {devices && devices.length > 0 ? (
@@ -262,11 +257,11 @@ function HostStatusView({ status }: { status: LibraryHostStatus }) {
       </Alert>
     );
   }
+  // Off needs no words either: the switch says so.
+  if (!status.enabled) return null;
   return (
     <p className="preferences__hint" role="status">
-      {status.enabled
-        ? t("preferences:devices.starting")
-        : t("preferences:devices.off")}
+      {t("preferences:devices.starting")}
     </p>
   );
 }

@@ -100,12 +100,11 @@ describe("DevicesSection", () => {
     tauri.revokePairedDevice.mockResolvedValue(true);
   });
 
-  it("is off by default and says so", async () => {
+  it("is off by default, with only the switch to say so", async () => {
     const toggle = await renderSection();
     expect(toggle).not.toBeChecked();
-    expect(
-      screen.getByText("Off. Paired devices can't connect."),
-    ).toBeInTheDocument();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Turn this on/)).not.toBeInTheDocument();
     // With nothing paired, there is no list at all.
     expect(screen.queryByText("Paired devices")).not.toBeInTheDocument();
     // Add device needs the host running.
@@ -160,9 +159,7 @@ describe("DevicesSection", () => {
     expect(screen.getByRole("button", { name: "Add device…" })).toBeEnabled();
     expect(screen.queryByText(/47474/)).not.toBeInTheDocument();
     expect(screen.queryByText("192.168.1.20")).not.toBeInTheDocument();
-    expect(
-      screen.queryByText("Off. Paired devices can't connect."),
-    ).not.toBeInTheDocument();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
   });
 
   it("turns the host off", async () => {
@@ -176,10 +173,8 @@ describe("DevicesSection", () => {
 
     fireEvent.click(toggle);
     expect(tauri.setLibraryHostEnabled).toHaveBeenCalledWith(false);
-    expect(
-      await screen.findByText("Off. Paired devices can't connect."),
-    ).toBeInTheDocument();
-    expect(toggle).not.toBeChecked();
+    await waitFor(() => expect(toggle).not.toBeChecked());
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Add device…" })).toBeDisabled();
   });
 

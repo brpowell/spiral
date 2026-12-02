@@ -115,7 +115,6 @@
     "allow": "Allow devices on the same network to connect",
     "allowDescription": "Sync and stream your library to other Spiral clients that you authorize.",
     "statusLabel": "Status",
-    "off": "Off. Paired devices can't connect.",
     "starting": "Starting…",
     "notRunning": "Not running",
     "errors": {
@@ -137,7 +136,6 @@
     "revokeBody": "<name></name> will no longer be able to connect. To use it again, pair it again.",
     "revokeConfirm": "Revoke",
     "addDevice": "Add device…",
-    "addDeviceHint": "Turn this on to add a device.",
     "reconnectDevice": "Reconnect a device…",
     "reconnect": {
       "title": "Reconnect a device",
