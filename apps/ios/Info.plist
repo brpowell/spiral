@@ -10,21 +10,5 @@
 	<string>Spiral Pair connects to the Spiral library on your computer over your local network.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Spiral Pair scans the pairing code your computer shows.</string>
-	<key>NSAppTransportSecurity</key>
-	<dict>
-		<key>NSAllowsLocalNetworking</key>
-		<true/>
-	</dict>
-	<key>CFBundleURLTypes</key>
-	<array>
-		<dict>
-			<key>CFBundleURLName</key>
-			<string>com.spiralpowered.music.ios.code</string>
-			<key>CFBundleURLSchemes</key>
-			<array>
-				<string>spiral</string>
-			</array>
-		</dict>
-	</array>
 </dict>
 </plist>

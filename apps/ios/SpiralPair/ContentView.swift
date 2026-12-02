@@ -61,7 +61,6 @@ struct ContentView: View {
             }
             .ignoresSafeArea()
         }
-        .onOpenURL { url in use(url.absoluteString) }
         .onAppear { model.startBrowsing() }
     }
 
