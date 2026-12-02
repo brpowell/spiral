@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_spiral._tcp</string>
+	</array>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Spiral connects to the library on your computer over your local network.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Spiral scans the pairing code your computer shows.</string>
+</dict>
+</plist>
