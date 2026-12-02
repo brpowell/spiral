@@ -18,6 +18,15 @@ When a developer is driving the session, the commit is theirs:
 
 Scheduled jobs that run an agent unattended and commit and open a PR have no developer behind them, so their commits may be attributed to the agent. A developer who reviews and merges the PR then owns it.
 
+### PR descriptions
+
+Write the description for a human reviewer who has a few minutes, not as a changelog of the diff. The code and commit messages already carry the details. Follow the sections in the [PR template](.github/PULL_REQUEST_TEMPLATE.md), and keep each one short:
+
+- **Lead with the point.** One or two sentences on what changed and why. Bold the few details a reviewer must not miss (a behavior change, a migration, a breaking change). Bold sparingly; if everything is bold, nothing is.
+- **Say how it was tested.** Name the commands you ran and anything you checked by hand. Be honest about what you did not test.
+- **List follow-ups.** Call out known gaps, deferred work and open questions for the reviewer. Leave the section out if there are none.
+- **Avoid word salad.** Skip per-function walkthroughs, lists of every error variant, pasted check output and restating the diff. Prefer short bullets and plain language over long paragraphs. If a section runs past a handful of lines, cut it down.
+
 ### Pull request disclosure
 
 When an agent was involved, end the PR body with a `Disclosures` section. Add one bullet for each situation that applies:
