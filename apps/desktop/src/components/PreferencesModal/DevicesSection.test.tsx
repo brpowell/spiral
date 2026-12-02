@@ -255,6 +255,11 @@ describe("DevicesSection", () => {
     expect(rows).toHaveLength(2);
 
     expect(within(rows[0]).getByText("Bryan's iPhone")).toBeInTheDocument();
+    // Long names are cut with an ellipsis; the full name is in the tooltip.
+    expect(within(rows[0]).getByText("Bryan's iPhone")).toHaveAttribute(
+      "title",
+      "Bryan's iPhone",
+    );
     expect(rows[0]).toHaveTextContent(/Paired Mar 3, 2026/);
     expect(rows[0]).toHaveTextContent(/Last seen Mar 4, 2026/);
 

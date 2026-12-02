@@ -176,7 +176,9 @@ export function DevicesSection() {
                   <IconSmartphone />
                 </span>
                 <div className="devices-section__body">
-                  <span className="devices-section__name">{device.name}</span>
+                  <span className="devices-section__name" title={device.name}>
+                    {device.name}
+                  </span>
                   <span className="devices-section__meta">
                     {t("preferences:devices.pairedAt", {
                       date: formatDeviceTime(device.pairedAtMs),
