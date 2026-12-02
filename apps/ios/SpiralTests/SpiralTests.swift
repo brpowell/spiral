@@ -1,6 +1,6 @@
 import Security
 import XCTest
-@testable import SpiralPair
+@testable import Spiral
 
 final class PinTests: XCTestCase {
     /// A certificate `HostIdentity::load_or_create` minted, and the pin

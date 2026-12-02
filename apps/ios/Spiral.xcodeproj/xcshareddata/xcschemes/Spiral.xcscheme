@@ -3,7 +3,7 @@
    <BuildAction parallelizeBuildables = "YES" buildImplicitDependencies = "YES">
       <BuildActionEntries>
          <BuildActionEntry buildForTesting = "YES" buildForRunning = "YES" buildForProfiling = "YES" buildForArchiving = "YES" buildForAnalyzing = "YES">
-            <BuildableReference BuildableIdentifier = "primary" BlueprintIdentifier = "5A0000000000000000000101" BuildableName = "SpiralPair.app" BlueprintName = "SpiralPair" ReferencedContainer = "container:SpiralPair.xcodeproj">
+            <BuildableReference BuildableIdentifier = "primary" BlueprintIdentifier = "5A0000000000000000000101" BuildableName = "Spiral.app" BlueprintName = "Spiral" ReferencedContainer = "container:Spiral.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
       </BuildActionEntries>
@@ -11,14 +11,14 @@
    <TestAction buildConfiguration = "Debug" selectedDebuggerIdentifier = "Xcode.DebuggerFoundation.Debugger.LLDB" selectedLauncherIdentifier = "Xcode.DebuggerFoundation.Launcher.LLDB" shouldUseLaunchSchemeArgsEnv = "YES">
       <Testables>
          <TestableReference skipped = "NO">
-            <BuildableReference BuildableIdentifier = "primary" BlueprintIdentifier = "5A0000000000000000000102" BuildableName = "SpiralPairTests.xctest" BlueprintName = "SpiralPairTests" ReferencedContainer = "container:SpiralPair.xcodeproj">
+            <BuildableReference BuildableIdentifier = "primary" BlueprintIdentifier = "5A0000000000000000000102" BuildableName = "SpiralTests.xctest" BlueprintName = "SpiralTests" ReferencedContainer = "container:Spiral.xcodeproj">
             </BuildableReference>
          </TestableReference>
       </Testables>
    </TestAction>
    <LaunchAction buildConfiguration = "Debug" selectedDebuggerIdentifier = "Xcode.DebuggerFoundation.Debugger.LLDB" selectedLauncherIdentifier = "Xcode.DebuggerFoundation.Launcher.LLDB" launchStyle = "0" useCustomWorkingDirectory = "NO" ignoresPersistentStateOnLaunch = "NO" debugDocumentVersioning = "YES" debugServiceExtension = "internal" allowLocationSimulation = "YES">
       <BuildableProductRunnable runnableDebuggingMode = "0">
-         <BuildableReference BuildableIdentifier = "primary" BlueprintIdentifier = "5A0000000000000000000101" BuildableName = "SpiralPair.app" BlueprintName = "SpiralPair" ReferencedContainer = "container:SpiralPair.xcodeproj">
+         <BuildableReference BuildableIdentifier = "primary" BlueprintIdentifier = "5A0000000000000000000101" BuildableName = "Spiral.app" BlueprintName = "Spiral" ReferencedContainer = "container:Spiral.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
    </LaunchAction>

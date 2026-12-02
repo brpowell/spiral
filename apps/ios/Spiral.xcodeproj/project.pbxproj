@@ -12,25 +12,25 @@
 			containerPortal = 5A0000000000000000000001 /* Project object */;
 			proxyType = 1;
 			remoteGlobalIDString = 5A0000000000000000000101;
-			remoteInfo = SpiralPair;
+			remoteInfo = Spiral;
 		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
-		5A0000000000000000000011 /* SpiralPair.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = SpiralPair.app; sourceTree = BUILT_PRODUCTS_DIR; };
-		5A0000000000000000000012 /* SpiralPairTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = SpiralPairTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		5A0000000000000000000011 /* Spiral.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Spiral.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		5A0000000000000000000012 /* SpiralTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = SpiralTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		5A0000000000000000000013 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
-		5A0000000000000000000021 /* SpiralPair */ = {
+		5A0000000000000000000021 /* Spiral */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
-			path = SpiralPair;
+			path = Spiral;
 			sourceTree = "<group>";
 		};
-		5A0000000000000000000022 /* SpiralPairTests */ = {
+		5A0000000000000000000022 /* SpiralTests */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
-			path = SpiralPairTests;
+			path = SpiralTests;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -57,8 +57,8 @@
 			isa = PBXGroup;
 			children = (
 				5A0000000000000000000013 /* Info.plist */,
-				5A0000000000000000000021 /* SpiralPair */,
-				5A0000000000000000000022 /* SpiralPairTests */,
+				5A0000000000000000000021 /* Spiral */,
+				5A0000000000000000000022 /* SpiralTests */,
 				5A0000000000000000000003 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -66,8 +66,8 @@
 		5A0000000000000000000003 /* Products */ = {
 			isa = PBXGroup;
 			children = (
-				5A0000000000000000000011 /* SpiralPair.app */,
-				5A0000000000000000000012 /* SpiralPairTests.xctest */,
+				5A0000000000000000000011 /* Spiral.app */,
+				5A0000000000000000000012 /* SpiralTests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -75,9 +75,9 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
-		5A0000000000000000000101 /* SpiralPair */ = {
+		5A0000000000000000000101 /* Spiral */ = {
 			isa = PBXNativeTarget;
-			buildConfigurationList = 5A0000000000000000000402 /* Build configuration list for PBXNativeTarget "SpiralPair" */;
+			buildConfigurationList = 5A0000000000000000000402 /* Build configuration list for PBXNativeTarget "Spiral" */;
 			buildPhases = (
 				5A0000000000000000000200 /* Sources */,
 				5A0000000000000000000201 /* Frameworks */,
@@ -88,16 +88,16 @@
 			dependencies = (
 			);
 			fileSystemSynchronizedGroups = (
-				5A0000000000000000000021 /* SpiralPair */,
+				5A0000000000000000000021 /* Spiral */,
 			);
-			name = SpiralPair;
-			productName = SpiralPair;
-			productReference = 5A0000000000000000000011 /* SpiralPair.app */;
+			name = Spiral;
+			productName = Spiral;
+			productReference = 5A0000000000000000000011 /* Spiral.app */;
 			productType = "com.apple.product-type.application";
 		};
-		5A0000000000000000000102 /* SpiralPairTests */ = {
+		5A0000000000000000000102 /* SpiralTests */ = {
 			isa = PBXNativeTarget;
-			buildConfigurationList = 5A0000000000000000000403 /* Build configuration list for PBXNativeTarget "SpiralPairTests" */;
+			buildConfigurationList = 5A0000000000000000000403 /* Build configuration list for PBXNativeTarget "SpiralTests" */;
 			buildPhases = (
 				5A0000000000000000000210 /* Sources */,
 				5A0000000000000000000211 /* Frameworks */,
@@ -109,11 +109,11 @@
 				5A0000000000000000000302 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
-				5A0000000000000000000022 /* SpiralPairTests */,
+				5A0000000000000000000022 /* SpiralTests */,
 			);
-			name = SpiralPairTests;
-			productName = SpiralPairTests;
-			productReference = 5A0000000000000000000012 /* SpiralPairTests.xctest */;
+			name = SpiralTests;
+			productName = SpiralTests;
+			productReference = 5A0000000000000000000012 /* SpiralTests.xctest */;
 			productType = "com.apple.product-type.bundle.unit-test";
 		};
 /* End PBXNativeTarget section */
@@ -135,7 +135,7 @@
 					};
 				};
 			};
-			buildConfigurationList = 5A0000000000000000000401 /* Build configuration list for PBXProject "SpiralPair" */;
+			buildConfigurationList = 5A0000000000000000000401 /* Build configuration list for PBXProject "Spiral" */;
 			developmentRegion = en;
 			hasScannedForEncodings = 0;
 			knownRegions = (
@@ -149,8 +149,8 @@
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
-				5A0000000000000000000101 /* SpiralPair */,
-				5A0000000000000000000102 /* SpiralPairTests */,
+				5A0000000000000000000101 /* Spiral */,
+				5A0000000000000000000102 /* SpiralTests */,
 			);
 		};
 /* End PBXProject section */
@@ -192,7 +192,7 @@
 /* Begin PBXTargetDependency section */
 		5A0000000000000000000302 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
-			target = 5A0000000000000000000101 /* SpiralPair */;
+			target = 5A0000000000000000000101 /* Spiral */;
 			targetProxy = 5A0000000000000000000301 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
@@ -295,7 +295,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.spiralpowered.music.tests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				TARGETED_DEVICE_FAMILY = 1;
-				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/SpiralPair.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/SpiralPair";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Spiral.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Spiral";
 			};
 			name = Debug;
 		};
@@ -309,14 +309,14 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.spiralpowered.music.tests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				TARGETED_DEVICE_FAMILY = 1;
-				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/SpiralPair.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/SpiralPair";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Spiral.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Spiral";
 			};
 			name = Release;
 		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
-		5A0000000000000000000401 /* Build configuration list for PBXProject "SpiralPair" */ = {
+		5A0000000000000000000401 /* Build configuration list for PBXProject "Spiral" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				5A0000000000000000000501 /* Debug */,
@@ -325,7 +325,7 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
-		5A0000000000000000000402 /* Build configuration list for PBXNativeTarget "SpiralPair" */ = {
+		5A0000000000000000000402 /* Build configuration list for PBXNativeTarget "Spiral" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				5A0000000000000000000511 /* Debug */,
@@ -334,7 +334,7 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
-		5A0000000000000000000403 /* Build configuration list for PBXNativeTarget "SpiralPairTests" */ = {
+		5A0000000000000000000403 /* Build configuration list for PBXNativeTarget "SpiralTests" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				5A0000000000000000000521 /* Debug */,

@@ -85,7 +85,7 @@ struct ContentView: View {
 }
 
 @main
-struct SpiralPairApp: App {
+struct SpiralApp: App {
     var body: some Scene {
         WindowGroup { ContentView() }
     }
