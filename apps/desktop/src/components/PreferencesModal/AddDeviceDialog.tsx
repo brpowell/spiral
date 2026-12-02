@@ -1,11 +1,21 @@
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { Trans, useTranslation } from "react-i18next";
 import { listen } from "@tauri-apps/api/event";
+import { showDevicePairedToast } from "@/lib/devices/devicePairedToast";
 import {
   describeDevicesCommandError,
   describePairingCloseReason,
   formatCountdown,
+  pairingCloseTone,
   sameDeviceName,
+  type PairingCloseTone,
 } from "@/lib/devices/libraryHost";
 import {
   answerPairingRequest,
@@ -30,7 +40,13 @@ import {
   ModalHeader,
   ModalTitle,
 } from "@/components/common/Modal/Modal";
-import { IconWarning } from "@/components/icons";
+import {
+  IconClock,
+  IconErrorAlert,
+  IconInfo,
+  IconWarning,
+} from "@/components/icons";
+import { DeviceName } from "./DeviceName";
 import { HostQrCode } from "./HostQrCode";
 import "./AddDeviceDialog.css";
 
@@ -40,14 +56,22 @@ type Phase =
   | { kind: "open"; invite: PairingInvite; expiresAt: number }
   /** Answered; waiting for the host to finish. */
   | { kind: "answered" }
-  | { kind: "closed"; reason: PairingCloseReason };
+  /** Closed without pairing; a pairing closes the dialog instead. */
+  | { kind: "closed"; reason: Exclude<PairingCloseReason, "paired"> };
 
 interface PairingRequest {
   id: number;
   name: string;
   /** A paired device already goes by this name. */
   duplicate: boolean;
+  /** When the host stops waiting for the answer. */
+  expiresAt: number;
 }
+
+/** The code's countdown turns to a warning for its last seconds. */
+const CODE_LOW_MS = 15_000;
+/** So does the answer's. */
+const ANSWER_LOW_MS = 10_000;
 
 export interface AddDeviceDialogProps {
   open: boolean;
@@ -59,8 +83,8 @@ export interface AddDeviceDialogProps {
 /**
  * Settings › Devices › Add device: opens the pairing window, shows its
  * invite as a QR code with a countdown, asks "Pair <name>?" when a device
- * presents it, and says why the window closed. Closing the dialog closes
- * the window.
+ * presents it, and says why the window closed. A pairing closes the dialog
+ * and says so in a toast. Closing the dialog closes the window.
  *
  * The invite's secret stays in this component's state. Device names come
  * from the device: they are rendered as isolated plain text.
@@ -74,7 +98,6 @@ export function AddDeviceDialog({
   const titleId = useId();
   const [phase, setPhase] = useState<Phase>({ kind: "opening" });
   const [request, setRequest] = useState<PairingRequest | null>(null);
-  const [pairedName, setPairedName] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
 
   /** The generation this dialog opened, while its window may be open. */
@@ -86,6 +109,10 @@ export function AddDeviceDialog({
 
   const onDevicesChangedRef = useRef(onDevicesChanged);
   onDevicesChangedRef.current = onDevicesChanged;
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  /** The name approved last, for the toast once the host stores it. */
+  const pairedNameRef = useRef<string | null>(null);
 
   /**
    * Drops any open still in flight, declines a waiting device and closes
@@ -104,7 +131,7 @@ export function AddDeviceDialog({
     const attempt = ++attemptRef.current;
     setPhase({ kind: "opening" });
     setRequest(null);
-    setPairedName(null);
+    pairedNameRef.current = null;
     try {
       const invite = await openPairingWindow();
       if (attempt !== attemptRef.current) {
@@ -148,8 +175,13 @@ export function AddDeviceDialog({
         if (generation !== generationRef.current || state !== "closed") return;
         generationRef.current = null;
         setRequest(null);
-        setPhase({ kind: "closed", reason: reason ?? "closed" });
         onDevicesChangedRef.current();
+        if (reason === "paired") {
+          showDevicePairedToast(pairedNameRef.current);
+          onCloseRef.current();
+          return;
+        }
+        setPhase({ kind: "closed", reason: reason ?? "closed" });
       },
     );
     return () => {
@@ -178,7 +210,13 @@ export function AddDeviceDialog({
           void answerPairingRequest(payload.id, false).catch(() => {});
           return;
         }
-        setRequest({ id: payload.id, name: payload.name, duplicate: false });
+        setNow(Date.now());
+        setRequest({
+          id: payload.id,
+          name: payload.name,
+          duplicate: false,
+          expiresAt: Date.now() + payload.expiresInMs,
+        });
         void listPairedDevices()
           .then((devices) => {
             if (!active) return;
@@ -198,8 +236,8 @@ export function AddDeviceDialog({
     };
   }, [open]);
 
-  // The countdown.
-  const counting = phase.kind === "open" && request == null;
+  // The code's countdown, and the answer's while a device waits.
+  const counting = phase.kind === "open";
   useEffect(() => {
     if (!counting) return;
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
@@ -208,7 +246,7 @@ export function AddDeviceDialog({
 
   const answer = (approved: boolean) => {
     if (!request) return;
-    if (approved) setPairedName(request.name);
+    if (approved) pairedNameRef.current = request.name;
     setRequest(null);
     setPhase({ kind: "answered" });
     void answerPairingRequest(request.id, approved).catch(() => {});
@@ -219,6 +257,22 @@ export function AddDeviceDialog({
     onClose();
   };
 
+  // Every step keeps the QR code step's height, so the dialog doesn't change
+  // size (and move) as it goes from the code to the prompt to the result.
+  const stageRef = useRef<HTMLDivElement>(null);
+  const [stageMinHeight, setStageMinHeight] = useState<number | null>(null);
+  const showingCode = phase.kind === "open" && request == null;
+  useLayoutEffect(() => {
+    const stage = stageRef.current;
+    if (!showingCode || !stage) return;
+    const height = stage.offsetHeight;
+    setStageMinHeight((current) => Math.max(current ?? 0, height));
+  }, [showingCode]);
+
+  // A same-name device is likely an impostor: declining is the safe answer,
+  // so it takes the emphasis.
+  const declineFirst = request?.duplicate ?? false;
+
   return (
     <Modal open={open} onClose={close} size="sm" labelledBy={titleId}>
       <ModalHeader>
@@ -226,45 +280,54 @@ export function AddDeviceDialog({
           {t("preferences:devices.add.title")}
         </ModalTitle>
       </ModalHeader>
-      <ModalBody className="add-device">
-        {request ? (
-          <PairingPrompt request={request} />
-        ) : (
-          <PhaseView phase={phase} now={now} pairedName={pairedName} />
-        )}
+      <ModalBody>
+        <div
+          ref={stageRef}
+          className={[
+            "add-device",
+            "add-device__stage",
+            !request && phase.kind !== "open" && "add-device--centered",
+          ]
+            .filter(Boolean)
+            .join(" ")}
+          style={
+            stageMinHeight != null ? { minHeight: stageMinHeight } : undefined
+          }
+        >
+          {request ? (
+            <PairingPrompt request={request} now={now} />
+          ) : (
+            <PhaseView phase={phase} now={now} />
+          )}
+        </div>
       </ModalBody>
-      <ModalFooter
-        onCancel={request ? undefined : close}
-        cancelLabel={t("common:close")}
-      >
+      <ModalFooter>
         {request ? (
           <>
-            <Button variant="secondary" onClick={() => answer(false)}>
+            <Button
+              variant={declineFirst ? "primary" : "secondary"}
+              onClick={() => answer(false)}
+            >
               {t("preferences:devices.add.decline")}
             </Button>
-            <Button variant="primary" onClick={() => answer(true)}>
+            <Button
+              variant={declineFirst ? "secondary" : "primary"}
+              onClick={() => answer(true)}
+            >
               {t("preferences:devices.add.approve")}
             </Button>
           </>
-        ) : phase.kind === "closed" || phase.kind === "failed" ? (
-          <Button variant="secondary" onClick={() => void start()}>
-            {t("preferences:devices.add.newCode")}
+        ) : (
+          <Button variant="secondary" onClick={close}>
+            {t("common:close")}
           </Button>
-        ) : null}
+        )}
       </ModalFooter>
     </Modal>
   );
 }
 
-function PhaseView({
-  phase,
-  now,
-  pairedName,
-}: {
-  phase: Phase;
-  now: number;
-  pairedName: string | null;
-}) {
+function PhaseView({ phase, now }: { phase: Phase; now: number }) {
   const { t } = useTranslation("preferences");
   switch (phase.kind) {
     case "opening":
@@ -281,11 +344,10 @@ function PhaseView({
       );
     case "failed":
       return (
-        <Alert variant="error" icon={<IconWarning />}>
-          {phase.message}
-        </Alert>
+        <PairingResult tone="error" message={phase.message} role="alert" />
       );
-    case "open":
+    case "open": {
+      const left = phase.expiresAt - now;
       return (
         <>
           <p className="add-device__instructions">
@@ -295,11 +357,14 @@ function PhaseView({
             matrix={phase.invite.qr}
             label={t("preferences:devices.add.qrLabel")}
           />
-          <p className="add-device__countdown" role="timer" aria-live="off">
+          <Countdown
+            className="add-device__countdown--code"
+            low={left <= CODE_LOW_MS}
+          >
             {t("preferences:devices.add.expiresIn", {
-              time: formatCountdown(phase.expiresAt - now),
+              time: formatCountdown(left),
             })}
-          </p>
+          </Countdown>
           {import.meta.env.DEV ? (
             <details className="add-device__dev">
               <summary>{t("preferences:devices.add.devLink")}</summary>
@@ -308,32 +373,89 @@ function PhaseView({
           ) : null}
         </>
       );
+    }
     case "closed":
-      if (phase.reason === "paired") {
-        return (
-          <p className="add-device__result" role="status">
-            {pairedName != null ? (
-              <Trans
-                t={t}
-                i18nKey="preferences:devices.add.paired"
-                components={{ name: <DeviceName name={pairedName} /> }}
-              />
-            ) : (
-              t("preferences:devices.add.pairedUnnamed")
-            )}
-          </p>
-        );
-      }
       return (
-        <p className="add-device__result" role="status">
-          {describePairingCloseReason(phase.reason)}
-        </p>
+        <PairingResult
+          tone={pairingCloseTone(phase.reason)}
+          reason={phase.reason}
+          message={describePairingCloseReason(phase.reason)}
+        />
       );
   }
 }
 
-function PairingPrompt({ request }: { request: PairingRequest }) {
+/** Why the window closed, or why it couldn't open: an icon in its tone. */
+function PairingResult({
+  tone,
+  reason,
+  message,
+  role = "status",
+}: {
+  tone: PairingCloseTone;
+  reason?: Exclude<PairingCloseReason, "paired">;
+  message: string;
+  role?: "status" | "alert";
+}) {
+  const icon =
+    tone === "neutral" ? (
+      <IconInfo />
+    ) : reason === "expired" || reason === "notConfirmed" ? (
+      <IconClock />
+    ) : tone === "warning" ? (
+      <IconWarning />
+    ) : (
+      <IconErrorAlert />
+    );
+  return (
+    <div
+      className={`add-device__result add-device__result--${tone}`}
+      role={role}
+      data-tone={tone}
+    >
+      <span className="add-device__result-icon" aria-hidden>
+        {icon}
+      </span>
+      <p className="add-device__result-message">{message}</p>
+    </div>
+  );
+}
+
+function Countdown({
+  className,
+  low,
+  children,
+}: {
+  className: string;
+  low: boolean;
+  children: string;
+}) {
+  return (
+    <p
+      className={[
+        "add-device__countdown",
+        className,
+        low && "add-device__countdown--low",
+      ]
+        .filter(Boolean)
+        .join(" ")}
+      role="timer"
+      aria-live="off"
+    >
+      {children}
+    </p>
+  );
+}
+
+function PairingPrompt({
+  request,
+  now,
+}: {
+  request: PairingRequest;
+  now: number;
+}) {
   const { t } = useTranslation("preferences");
+  const left = request.expiresAt - now;
   return (
     <div className="add-device__prompt" role="alert">
       <p className="add-device__question">
@@ -351,20 +473,14 @@ function PairingPrompt({ request }: { request: PairingRequest }) {
       <p className="preferences__hint">
         {t("preferences:devices.add.promptBody")}
       </p>
+      <Countdown
+        className="add-device__countdown--answer"
+        low={left <= ANSWER_LOW_MS}
+      >
+        {t("preferences:devices.add.answerWithin", {
+          time: formatCountdown(left),
+        })}
+      </Countdown>
     </div>
-  );
-}
-
-/**
- * A device's name: isolated from the text around it, so right-to-left or
- * control characters can't reorder the sentence, and cut with an ellipsis,
- * since 64 wide characters fit the length check. The full name is in the
- * tooltip.
- */
-function DeviceName({ name }: { name: string }) {
-  return (
-    <bdi className="add-device__name" title={name} data-testid="device-name">
-      {name}
-    </bdi>
   );
 }

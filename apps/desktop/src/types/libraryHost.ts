@@ -94,4 +94,11 @@ export interface PairingWindowEvent {
 /** A device asks to pair, or the question went away unanswered. */
 export type PairingRequestEvent =
   /** Chosen on the device: always render `name` as plain text. */
-  { kind: "ask"; id: number; name: string } | { kind: "dismiss"; id: number };
+  | {
+      kind: "ask";
+      id: number;
+      name: string;
+      /** How long the host waits for the answer before it gives up. */
+      expiresInMs: number;
+    }
+  | { kind: "dismiss"; id: number };

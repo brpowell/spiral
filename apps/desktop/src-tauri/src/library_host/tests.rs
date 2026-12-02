@@ -107,7 +107,7 @@ impl Fixture {
             LibraryHost::new(
                 config,
                 settings.clone(),
-                ConfirmBridge::new(|_| {}),
+                ConfirmBridge::new(Duration::from_secs(60), |_| {}),
                 move |status: &HostStatus| sink.lock().unwrap().push(status.clone()),
             )
             .with_advertiser(advertised.clone())

@@ -1,9 +1,25 @@
-/* Settings › Devices › Add device: the QR code, the countdown, the prompt. */
+/*
+ * Settings › Devices › Add device and Reconnect a device: the QR code, the
+ * countdowns, the prompt and the result.
+ */
 .add-device {
   display: flex;
   flex-direction: column;
   align-items: stretch;
   gap: 0.85rem;
+}
+
+/*
+ * Add device's steps. Once the QR code shows, the dialog holds its height
+ * (set inline); until then, about that height.
+ */
+.add-device__stage {
+  min-height: 19.75rem;
+}
+
+/* Steps without the code sit in the middle of that space. */
+.add-device--centered {
+  justify-content: center;
 }
 
 .add-device p {
@@ -15,10 +31,18 @@
 }
 
 .add-device__countdown {
-  align-self: center;
   font-size: 0.85rem;
   font-variant-numeric: tabular-nums;
   color: var(--color-text-secondary);
+  transition: color 0.2s ease;
+}
+
+.add-device__countdown--code {
+  align-self: center;
+}
+
+.add-device__countdown--low {
+  color: var(--color-alert-warning);
 }
 
 .add-device__dev {
@@ -38,30 +62,63 @@
   gap: 0.75rem;
 }
 
-.add-device__question,
+/* The question wraps; a name can't push it past three lines. */
+.add-device__question {
+  font-size: 0.95rem;
+  font-weight: var(--weight-medium);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
+}
+
+/* Why the window closed: an icon in its tone over the sentence. */
 .add-device__result {
   display: flex;
-  align-items: baseline;
-  min-width: 0;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.75rem;
+  text-align: center;
+  padding: 0 0.5rem;
+}
+
+.add-device__result-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 3rem;
+  height: 3rem;
+  border-radius: 999px;
+  border: 1px solid var(--result-border);
+  background: var(--result-bg);
+  color: var(--result-fg);
+}
+
+.add-device__result-icon svg {
+  width: 1.5rem;
+  height: 1.5rem;
+}
+
+.add-device__result-message {
   font-size: 0.95rem;
-  white-space: pre;
+  max-width: 22rem;
 }
 
-.add-device__question {
-  font-weight: var(--weight-medium);
+.add-device__result--neutral {
+  --result-fg: var(--color-alert-info);
+  --result-bg: var(--color-alert-info-bg);
+  --result-border: var(--color-alert-info-border);
 }
 
-/*
- * A device's name: plain text, isolated from the sentence around it, cut
- * with an ellipsis because the length check allows 64 very wide characters.
- */
-.add-device__name {
-  unicode-bidi: isolate;
-  display: inline-block;
-  min-width: 0;
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  vertical-align: bottom;
+.add-device__result--warning {
+  --result-fg: var(--color-alert-warning);
+  --result-bg: var(--color-alert-warning-bg);
+  --result-border: var(--color-alert-warning-border);
+}
+
+.add-device__result--error {
+  --result-fg: var(--color-danger);
+  --result-bg: var(--color-danger-bg);
+  --result-border: var(--color-danger-border);
 }

@@ -194,5 +194,8 @@
     "deleteFailed": "Failed to delete",
     "exported": "Exported {{name}} ({{version}})",
     "exportFailed": "Failed to export"
+  },
+  "devices": {
+    "paired": "Device paired"
   }
 }

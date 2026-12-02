@@ -31,6 +31,7 @@ import {
   importPickerFailedPayload,
   playlistAddedPayload,
   queueAddedPayload,
+  devicePairedPayload,
   sourceScanPayload,
   sourceScanSettleOptions,
   themeActivateFailedPayload,
@@ -2026,6 +2027,17 @@ export const TOAST_LAB_SCENARIOS: ToastLabScenario[] = [
       showErrorToast(
         updaterCheckErrorPayload("network offline (simulated)", { dismissMs }),
       );
+    },
+  },
+
+  // —— Devices ——
+  {
+    id: "device-paired",
+    group: "Devices",
+    buttonLabel: "Device paired",
+    source: "devicePairedToast.ts",
+    fire: ({ showToast, dismissMs }) => {
+      showToast(devicePairedPayload("Bryan's iPhone", { dismissMs }));
     },
   },
 

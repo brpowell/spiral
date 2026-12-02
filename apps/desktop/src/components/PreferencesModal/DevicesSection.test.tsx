@@ -292,6 +292,11 @@ describe("DevicesSection", () => {
     expect(dialog).toHaveTextContent(
       "Bryan's iPhone will no longer be able to connect.",
     );
+    // The name is isolated and cut to one line, as plain text.
+    const name = within(dialog).getByTestId("device-name");
+    expect(name.tagName).toBe("BDI");
+    expect(name).toHaveClass("device-name--truncate");
+    expect(name).toHaveAttribute("title", "Bryan's iPhone");
 
     // Cancel revokes nothing.
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));

@@ -1,0 +1,14 @@
+/* A device's name in a sentence: plain text, isolated from the words around it. */
+.device-name {
+  unicode-bidi: isolate;
+  overflow-wrap: anywhere;
+}
+
+.device-name--truncate {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+}

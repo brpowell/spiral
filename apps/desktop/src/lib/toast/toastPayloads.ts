@@ -655,6 +655,26 @@ export function cdImportFailedSettleOptions(options: {
   };
 }
 
+// —— Devices ——
+
+/**
+ * Settings › Devices › Add device: a device was approved and stored. The
+ * name comes from the device, so it is the plain-text detail.
+ */
+export function devicePairedPayload(
+  name: string | null,
+  options?: { dismissMs?: number | null },
+): ToastPayload {
+  return withOptionalDismiss(
+    {
+      key: "device-paired",
+      label: t("toasts:devices.paired"),
+      ...(name ? { detail: name } : {}),
+    },
+    options?.dismissMs,
+  );
+}
+
 // —— Updates ——
 
 export function availableUpdatePayload(

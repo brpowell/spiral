@@ -4,6 +4,7 @@ import { describeDevicesCommandError } from "@/lib/devices/libraryHost";
 import { getReconnectCode } from "@/lib/tauri";
 import type { ReconnectCode } from "@/types/libraryHost";
 import { Alert } from "@/components/common/Alert/Alert";
+import { Button } from "@/components/common/Button/Button";
 import {
   Modal,
   ModalBody,
@@ -103,8 +104,10 @@ export function ReconnectDeviceDialog({
           </>
         )}
       </ModalBody>
-      <ModalFooter onCancel={onClose} cancelLabel={t("common:close")}>
-        {null}
+      <ModalFooter>
+        <Button variant="secondary" onClick={onClose}>
+          {t("common:close")}
+        </Button>
       </ModalFooter>
     </Modal>
   );

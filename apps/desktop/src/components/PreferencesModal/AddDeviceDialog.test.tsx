@@ -28,7 +28,10 @@ const events = vi.hoisted(() => ({
   handlers: new Map<string, (event: { payload: unknown }) => void>(),
 }));
 
+const toast = vi.hoisted(() => ({ showDevicePairedToast: vi.fn() }));
+
 vi.mock("@/lib/tauri", () => tauri);
+vi.mock("@/lib/devices/devicePairedToast", () => toast);
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(
     (name: string, handler: (event: { payload: unknown }) => void) => {
@@ -117,13 +120,20 @@ describe("AddDeviceDialog", () => {
     expect(screen.getByText("Code expires in 2:00")).toBeInTheDocument();
   });
 
-  it("counts down to expiry", async () => {
+  it("counts down to expiry, as a warning at the end", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     await renderDialog();
     act(() => {
       vi.advanceTimersByTime(65_000);
     });
-    expect(screen.getByText("Code expires in 0:55")).toBeInTheDocument();
+    const timer = screen.getByText("Code expires in 0:55");
+    expect(timer).not.toHaveClass("add-device__countdown--low");
+    act(() => {
+      vi.advanceTimersByTime(42_000);
+    });
+    expect(screen.getByText(/^Code expires in 0:1[0-4]$/)).toHaveClass(
+      "add-device__countdown--low",
+    );
   });
 
   it("closes its window when the dialog closes", async () => {
@@ -180,19 +190,52 @@ describe("AddDeviceDialog", () => {
       "The code stopped working because devices can no longer connect.",
     ],
   ])("says why the window closed: %s", async (reason, message) => {
-    const { onDevicesChanged } = await renderDialog();
+    const { onDevicesChanged, onClose } = await renderDialog();
     closeWindow(reason);
     expect(screen.getByRole("status")).toHaveTextContent(message);
     expect(
       screen.queryByRole("img", { name: "Pairing code" }),
     ).not.toBeInTheDocument();
     expect(onDevicesChanged).toHaveBeenCalled();
-    // A new code is a click away.
-    tauri.openPairingWindow.mockResolvedValue(invite(4));
-    fireEvent.click(screen.getByRole("button", { name: "Show a new code" }));
-    expect(
-      await screen.findByRole("img", { name: "Pairing code" }),
-    ).toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(toast.showDevicePairedToast).not.toHaveBeenCalled();
+    // Only Close is left: no new code from here.
+    expect(screen.getAllByRole("button").map((b) => b.textContent)).toEqual([
+      "Close",
+    ]);
+  });
+
+  it.each<[Exclude<PairingCloseReason, "paired">, string]>([
+    ["declined", "neutral"],
+    ["expired", "warning"],
+    ["notConfirmed", "warning"],
+    ["deviceLeft", "warning"],
+    ["tooManyWrongCodes", "error"],
+    ["failed", "error"],
+    ["closed", "error"],
+  ])("gives the %s result its tone", async (reason, tone) => {
+    await renderDialog();
+    closeWindow(reason);
+    expect(screen.getByRole("status")).toHaveAttribute("data-tone", tone);
+  });
+
+  it("keeps the code step's height for the prompt and the result", async () => {
+    const offsetHeight = vi
+      .spyOn(HTMLElement.prototype, "offsetHeight", "get")
+      .mockReturnValue(320);
+    try {
+      await renderDialog();
+      const stage = () =>
+        document.querySelector<HTMLElement>(".add-device__stage");
+      expect(stage()?.style.minHeight).toBe("320px");
+      emitRequest({ kind: "ask", id: 20, name: "Phone", expiresInMs: 60_000 });
+      expect(stage()?.style.minHeight).toBe("320px");
+      closeWindow("notConfirmed");
+      expect(stage()?.style.minHeight).toBe("320px");
+      expect(stage()).toHaveClass("add-device--centered");
+    } finally {
+      offsetHeight.mockRestore();
+    }
   });
 
   it("ignores another generation's events", async () => {
@@ -209,16 +252,23 @@ describe("AddDeviceDialog", () => {
     render(
       <AddDeviceDialog open onClose={vi.fn()} onDevicesChanged={vi.fn()} />,
     );
-    expect(await screen.findByRole("alert")).toHaveTextContent(
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(
       "This computer has no network connection a device could reach.",
     );
+    expect(alert).toHaveAttribute("data-tone", "error");
   });
 
   describe("the prompt", () => {
-    it("approves, then says the device is paired", async () => {
+    it("approves, then closes and says so in a toast", async () => {
       tauri.listPairedDevices.mockResolvedValue([]);
-      const { onDevicesChanged } = await renderDialog();
-      emitRequest({ kind: "ask", id: 11, name: "Kitchen iPad" });
+      const { onDevicesChanged, onClose } = await renderDialog();
+      emitRequest({
+        kind: "ask",
+        id: 11,
+        name: "Kitchen iPad",
+        expiresInMs: 60_000,
+      });
       expect(screen.getByRole("alert")).toHaveTextContent("Pair Kitchen iPad?");
       // The countdown and code give way to the question.
       expect(
@@ -230,15 +280,47 @@ describe("AddDeviceDialog", () => {
       expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 
       closeWindow("paired");
-      expect(screen.getByRole("status")).toHaveTextContent(
-        "Kitchen iPad is paired.",
-      );
+      expect(toast.showDevicePairedToast).toHaveBeenCalledWith("Kitchen iPad");
+      expect(onClose).toHaveBeenCalledTimes(1);
       expect(onDevicesChanged).toHaveBeenCalled();
+    });
+
+    it("counts down the time left to answer", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      await renderDialog();
+      emitRequest({ kind: "ask", id: 18, name: "Phone", expiresInMs: 60_000 });
+      expect(screen.getByText("Answer within 1:00")).not.toHaveClass(
+        "add-device__countdown--low",
+      );
+      act(() => {
+        vi.advanceTimersByTime(52_000);
+      });
+      expect(screen.getByText(/^Answer within 0:0\d$/)).toHaveClass(
+        "add-device__countdown--low",
+      );
+    });
+
+    it("puts Approve first for a new name", async () => {
+      tauri.listPairedDevices.mockResolvedValue([]);
+      await renderDialog();
+      emitRequest({
+        kind: "ask",
+        id: 19,
+        name: "Kitchen iPad",
+        expiresInMs: 60_000,
+      });
+      await act(async () => {});
+      expect(screen.getByRole("button", { name: "Approve" })).toHaveClass(
+        "btn--primary",
+      );
+      expect(screen.getByRole("button", { name: "Decline" })).toHaveClass(
+        "btn--secondary",
+      );
     });
 
     it("declines", async () => {
       await renderDialog();
-      emitRequest({ kind: "ask", id: 12, name: "Phone" });
+      emitRequest({ kind: "ask", id: 12, name: "Phone", expiresInMs: 60_000 });
       fireEvent.click(screen.getByRole("button", { name: "Decline" }));
       expect(tauri.answerPairingRequest).toHaveBeenCalledWith(12, false);
       closeWindow("declined");
@@ -247,13 +329,14 @@ describe("AddDeviceDialog", () => {
       );
     });
 
-    it("isolates and truncates the name, as plain text", async () => {
+    it("isolates the name and lets it wrap, as plain text", async () => {
       await renderDialog();
       const name = "‮enohp <b>x</b>" + "Ｗ".repeat(50);
-      emitRequest({ kind: "ask", id: 13, name });
+      emitRequest({ kind: "ask", id: 13, name, expiresInMs: 60_000 });
       const shown = screen.getByTestId("device-name");
       expect(shown.tagName).toBe("BDI");
-      expect(shown).toHaveClass("add-device__name");
+      expect(shown).toHaveClass("device-name");
+      expect(shown).not.toHaveClass("device-name--truncate");
       expect(shown.textContent).toBe(name);
       expect(shown.querySelector("b")).toBeNull();
       expect(shown).toHaveAttribute("title", name);
@@ -261,15 +344,32 @@ describe("AddDeviceDialog", () => {
 
     it("warns when a paired device has the same name", async () => {
       await renderDialog();
-      emitRequest({ kind: "ask", id: 14, name: "bryan's iphone " });
+      emitRequest({
+        kind: "ask",
+        id: 14,
+        name: "bryan's iphone ",
+        expiresInMs: 60_000,
+      });
       expect(
         await screen.findByText(/A paired device already has this name/),
       ).toBeInTheDocument();
+      // Declining is the safe answer, so it takes the emphasis.
+      expect(screen.getByRole("button", { name: "Decline" })).toHaveClass(
+        "btn--primary",
+      );
+      expect(screen.getByRole("button", { name: "Approve" })).toHaveClass(
+        "btn--secondary",
+      );
     });
 
     it("doesn't warn for a new name", async () => {
       await renderDialog();
-      emitRequest({ kind: "ask", id: 15, name: "Kitchen iPad" });
+      emitRequest({
+        kind: "ask",
+        id: 15,
+        name: "Kitchen iPad",
+        expiresInMs: 60_000,
+      });
       await waitFor(() => expect(tauri.listPairedDevices).toHaveBeenCalled());
       await act(async () => {});
       expect(
@@ -279,7 +379,7 @@ describe("AddDeviceDialog", () => {
 
     it("is dismissed when the device stops waiting", async () => {
       await renderDialog();
-      emitRequest({ kind: "ask", id: 16, name: "Phone" });
+      emitRequest({ kind: "ask", id: 16, name: "Phone", expiresInMs: 60_000 });
       // Another request's dismissal changes nothing.
       emitRequest({ kind: "dismiss", id: 99 });
       expect(screen.getByRole("alert")).toHaveTextContent("Pair Phone?");
@@ -294,7 +394,7 @@ describe("AddDeviceDialog", () => {
 
     it("declines a waiting device when the dialog goes away", async () => {
       const { unmount } = await renderDialog();
-      emitRequest({ kind: "ask", id: 17, name: "Phone" });
+      emitRequest({ kind: "ask", id: 17, name: "Phone", expiresInMs: 60_000 });
       unmount();
       expect(tauri.answerPairingRequest).toHaveBeenCalledWith(17, false);
       expect(tauri.closePairingWindow).toHaveBeenCalledWith(3);

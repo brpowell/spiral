@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  devicePairedPayload,
   removedFilesUnreachablePayload,
   sourceScanPayload,
 } from "./toastPayloads";
@@ -48,5 +49,22 @@ describe("removedFilesUnreachablePayload", () => {
     expect(removedFilesUnreachablePayload(3)?.label).toBe(
       "Couldn't send 3 files to the trash",
     );
+  });
+});
+
+describe("devicePairedPayload", () => {
+  it("names the device under a success title", () => {
+    expect(devicePairedPayload("Kitchen iPad")).toEqual({
+      key: "device-paired",
+      label: "Device paired",
+      detail: "Kitchen iPad",
+    });
+  });
+
+  it("leaves the detail out without a name", () => {
+    expect(devicePairedPayload(null)).toEqual({
+      key: "device-paired",
+      label: "Device paired",
+    });
   });
 });

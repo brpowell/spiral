@@ -90,6 +90,31 @@ export function describePairingCloseReason(
   }
 }
 
+/** How a closed pairing window should look: its tone. */
+export type PairingCloseTone = "neutral" | "warning" | "error";
+
+/**
+ * The tone for a window that closed without pairing: your own decline is
+ * neutral, running out of time is a warning, and anything that broke is an
+ * error.
+ */
+export function pairingCloseTone(
+  reason: Exclude<PairingCloseReason, "paired">,
+): PairingCloseTone {
+  switch (reason) {
+    case "declined":
+      return "neutral";
+    case "expired":
+    case "notConfirmed":
+    case "deviceLeft":
+      return "warning";
+    case "tooManyWrongCodes":
+    case "failed":
+    case "closed":
+      return "error";
+  }
+}
+
 /**
  * Whether two device names would look the same in the list: equal after
  * Unicode compatibility folding, ignoring case and surrounding space.

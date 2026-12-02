@@ -18,6 +18,7 @@ use spiral_sync::{PairingInvite, PairingSecret, ReconnectCode, MAX_INVITE_HOSTS}
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 
@@ -291,7 +292,14 @@ pub fn forward_window_events(
 pub enum PairingRequestEvent {
     /// Show "Pair <name>?". Answer with [`ConfirmBridge::answer`] and `id`.
     /// The name comes from the device: show it as plain text.
-    Ask { id: u64, name: String },
+    Ask {
+        id: u64,
+        name: String,
+        /// How long the host waits for the answer, for the prompt's
+        /// countdown. The host's timer decides; this only shows it.
+        #[serde(rename = "expiresInMs")]
+        expires_in_ms: u64,
+    },
     /// The device stopped waiting (it went away, or time ran out): hide the
     /// prompt with this `id`.
     Dismiss { id: u64 },
@@ -309,6 +317,8 @@ struct BridgeInner {
     /// The one question waiting. The window lets one device confirm at a
     /// time.
     pending: Mutex<Option<Pending>>,
+    /// The host's confirm timeout, sent with each question.
+    confirm_timeout: Duration,
     emit: Box<dyn Fn(PairingRequestEvent) + Send + Sync>,
 }
 
@@ -318,11 +328,17 @@ struct Pending {
 }
 
 impl ConfirmBridge {
-    pub fn new(emit: impl Fn(PairingRequestEvent) + Send + Sync + 'static) -> Self {
+    /// `confirm_timeout` is how long the host waits for an answer; it is
+    /// only passed on to the prompt.
+    pub fn new(
+        confirm_timeout: Duration,
+        emit: impl Fn(PairingRequestEvent) + Send + Sync + 'static,
+    ) -> Self {
         ConfirmBridge {
             inner: Arc::new(BridgeInner {
                 next_id: AtomicU64::new(1),
                 pending: Mutex::new(None),
+                confirm_timeout,
                 emit: Box::new(emit),
             }),
         }
@@ -362,6 +378,8 @@ impl PairingConfirm for ConfirmBridge {
         (self.inner.emit)(PairingRequestEvent::Ask {
             id,
             name: device_name.to_owned(),
+            expires_in_ms: u64::try_from(self.inner.confirm_timeout.as_millis())
+                .unwrap_or(u64::MAX),
         });
         let guard = DismissOnDrop {
             inner: Arc::clone(&self.inner),

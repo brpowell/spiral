@@ -2,11 +2,14 @@ use super::*;
 use std::future::Future;
 use std::pin::pin;
 use std::task::{Context, Poll, Waker};
+use std::time::Duration;
 
 fn bridge() -> (ConfirmBridge, Arc<Mutex<Vec<PairingRequestEvent>>>) {
     let events = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&events);
-    let bridge = ConfirmBridge::new(move |event| sink.lock().unwrap().push(event));
+    let bridge = ConfirmBridge::new(Duration::from_secs(60), move |event| {
+        sink.lock().unwrap().push(event)
+    });
     (bridge, events)
 }
 
@@ -30,7 +33,8 @@ async fn an_approval_resolves_the_question_it_was_for() {
         events.lock().unwrap()[0],
         PairingRequestEvent::Ask {
             id,
-            name: "Bryan's iPhone".into()
+            name: "Bryan's iPhone".into(),
+            expires_in_ms: 60_000,
         }
     );
     assert!(bridge.answer(id, true));
@@ -109,10 +113,11 @@ fn request_events_serialize_with_their_kind() {
     assert_eq!(
         serde_json::to_value(PairingRequestEvent::Ask {
             id: 7,
-            name: "Phone".into()
+            name: "Phone".into(),
+            expires_in_ms: 60_000,
         })
         .unwrap(),
-        serde_json::json!({ "kind": "ask", "id": 7, "name": "Phone" })
+        serde_json::json!({ "kind": "ask", "id": 7, "name": "Phone", "expiresInMs": 60_000 })
     );
     assert_eq!(
         serde_json::to_value(PairingRequestEvent::Dismiss { id: 7 }).unwrap(),

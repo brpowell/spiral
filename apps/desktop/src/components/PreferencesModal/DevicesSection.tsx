@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useState } from "react";
-import { useTranslation } from "react-i18next";
+import { Trans, useTranslation } from "react-i18next";
 import { listen } from "@tauri-apps/api/event";
 import {
   describeDevicesCommandError,
@@ -28,6 +28,7 @@ import {
 import { Switch } from "@/components/common/Switch/Switch";
 import { IconSmartphone, IconWarning } from "@/components/icons";
 import { AddDeviceDialog } from "./AddDeviceDialog";
+import { DeviceName } from "./DeviceName";
 import { ReconnectDeviceDialog } from "./ReconnectDeviceDialog";
 import "./DevicesSection.css";
 
@@ -238,7 +239,13 @@ export function DevicesSection() {
         onConfirm={confirmRevoke}
       >
         <p>
-          {t("preferences:devices.revokeBody", { name: revoking?.name ?? "" })}
+          <Trans
+            t={t}
+            i18nKey="preferences:devices.revokeBody"
+            components={{
+              name: <DeviceName name={revoking?.name ?? ""} truncate />,
+            }}
+          />
         </p>
       </AlertConfirmation>
     </div>

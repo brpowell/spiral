@@ -23,8 +23,8 @@ use socket2::{Domain, Protocol, Socket, Type};
 use spiral_host_api::advertise::{self as lan, InterfaceAddress};
 use spiral_host_api::{
     router, serve_tls, DeviceAuth, DeviceStore, DeviceStoreError, HostApi, HostIdentity,
-    IdentityError, PairedDevice, Pairing, PairingConfirm, PairingWindow, ServeConfig,
-    SqliteHostLibrary,
+    IdentityError, PairedDevice, Pairing, PairingConfig, PairingConfirm, PairingWindow,
+    ServeConfig, SqliteHostLibrary,
 };
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -801,7 +801,9 @@ pub fn init(app: &AppHandle) -> Result<(), String> {
         },
     };
     let emitter = app.clone();
-    let confirm = ConfirmBridge::new(move |request| {
+    // The pairing window uses the default config, so its confirm timeout
+    // is the default one too.
+    let confirm = ConfirmBridge::new(PairingConfig::default().confirm_timeout, move |request| {
         let _ = emitter.emit(PAIRING_REQUEST_EVENT, request);
     });
     let emitter = app.clone();
