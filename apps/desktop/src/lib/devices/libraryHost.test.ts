@@ -61,7 +61,7 @@ describe("formatDeviceTime", () => {
 describe("Add device helpers", () => {
   it("describes the errors Add device can meet", () => {
     expect(describeLibraryHostError({ kind: "notRunning" })).toMatch(
-      /Let devices on this network connect/,
+      /Allow devices on the same network to connect/,
     );
     expect(isLibraryHostError({ kind: "noAddresses" })).toBe(true);
     expect(describeDevicesCommandError({ kind: "noAddresses" })).toMatch(

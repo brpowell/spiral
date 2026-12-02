@@ -82,12 +82,12 @@ async function renderSection() {
   await waitFor(() =>
     expect(
       screen.getByRole("switch", {
-        name: "Let devices on this network connect",
+        name: "Allow devices on the same network to connect",
       }),
     ).not.toBeDisabled(),
   );
   return screen.getByRole("switch", {
-    name: "Let devices on this network connect",
+    name: "Allow devices on the same network to connect",
   });
 }
 
@@ -106,7 +106,8 @@ describe("DevicesSection", () => {
     expect(
       screen.getByText("Off. Paired devices can't connect."),
     ).toBeInTheDocument();
-    expect(screen.getByText("No devices are paired yet.")).toBeInTheDocument();
+    // With nothing paired, there is no list at all.
+    expect(screen.queryByText("Paired devices")).not.toBeInTheDocument();
     // Add device needs the host running.
     expect(screen.getByRole("button", { name: "Add device…" })).toBeDisabled();
     // Reconnect a device shows only while it runs.
@@ -149,16 +150,19 @@ describe("DevicesSection", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("turns the host on and shows its port and addresses", async () => {
+  it("turns the host on without listing its port or addresses", async () => {
     tauri.setLibraryHostEnabled.mockResolvedValue(running);
     const toggle = await renderSection();
 
     fireEvent.click(toggle);
     expect(tauri.setLibraryHostEnabled).toHaveBeenCalledWith(true);
-    expect(await screen.findByText("On, port 47474")).toBeInTheDocument();
-    expect(toggle).toBeChecked();
-    expect(screen.getByText("192.168.1.20")).toBeInTheDocument();
-    expect(screen.getByText("fd00::20")).toBeInTheDocument();
+    await waitFor(() => expect(toggle).toBeChecked());
+    expect(screen.getByRole("button", { name: "Add device…" })).toBeEnabled();
+    expect(screen.queryByText(/47474/)).not.toBeInTheDocument();
+    expect(screen.queryByText("192.168.1.20")).not.toBeInTheDocument();
+    expect(
+      screen.queryByText("Off. Paired devices can't connect."),
+    ).not.toBeInTheDocument();
   });
 
   it("turns the host off", async () => {
@@ -176,7 +180,7 @@ describe("DevicesSection", () => {
       await screen.findByText("Off. Paired devices can't connect."),
     ).toBeInTheDocument();
     expect(toggle).not.toBeChecked();
-    expect(screen.queryByText("On, port 47474")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Add device…" })).toBeDisabled();
   });
 
   it("shows why the host isn't running, in plain words", async () => {
@@ -198,7 +202,7 @@ describe("DevicesSection", () => {
   it("follows status events", async () => {
     await renderSection();
     emitStatus(running);
-    expect(screen.getByText("On, port 47474")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Add device…" })).toBeEnabled();
 
     emitStatus({
       ...off,

@@ -34,7 +34,7 @@ import "./DevicesSection.css";
 
 /**
  * Preferences → Devices: whether devices on this network may connect to
- * the library, how the host is doing, and the paired devices.
+ * the library, why the host isn't running, and the paired devices.
  *
  * Device names come from the devices; they are only ever rendered as text.
  */
@@ -165,11 +165,11 @@ export function DevicesSection() {
         )}
       </div>
 
-      <FormField
-        label={t("preferences:devices.paired")}
-        labelId={listHeadingId}
-      >
-        {devices && devices.length > 0 ? (
+      {devices && devices.length > 0 ? (
+        <FormField
+          label={t("preferences:devices.paired")}
+          labelId={listHeadingId}
+        >
           <ul className="devices-section__list" aria-labelledby={listHeadingId}>
             {devices.map((device) => (
               <li key={device.id} className="devices-section__item">
@@ -208,10 +208,8 @@ export function DevicesSection() {
               </li>
             ))}
           </ul>
-        ) : devices ? (
-          <p className="preferences__hint">{t("preferences:devices.none")}</p>
-        ) : null}
-      </FormField>
+        </FormField>
+      ) : null}
 
       {error ? (
         <p className="preferences__error" role="alert">
@@ -254,30 +252,8 @@ export function DevicesSection() {
 
 function HostStatusView({ status }: { status: LibraryHostStatus }) {
   const { t } = useTranslation("preferences");
-  if (status.running) {
-    return (
-      <div className="devices-section__status" role="status">
-        <p className="devices-section__state devices-section__state--on">
-          {t("preferences:devices.running", { port: status.port })}
-        </p>
-        {status.addresses.length > 0 ? (
-          <p className="preferences__hint">
-            {t("preferences:devices.listeningOn")}{" "}
-            {status.addresses.map((address, i) => (
-              <span key={address}>
-                {i > 0 ? ", " : null}
-                <code>{address}</code>
-              </span>
-            ))}
-          </p>
-        ) : (
-          <p className="preferences__hint">
-            {t("preferences:devices.noAddresses")}
-          </p>
-        )}
-      </div>
-    );
-  }
+  // Running needs no words: the switch is on and Add device works.
+  if (status.running) return null;
   if (status.enabled && status.error) {
     return (
       <Alert variant="error" icon={<IconWarning />}>

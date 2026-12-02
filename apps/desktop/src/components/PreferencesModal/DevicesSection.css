@@ -1,4 +1,4 @@
-/* Preferences → Devices: the switch, the host's status, then the devices. */
+/* Preferences → Devices: the switch, any host error, then the devices. */
 .devices-section {
   display: flex;
   flex-direction: column;
@@ -7,22 +7,6 @@
 
 .devices-section .field {
   margin-bottom: 0;
-}
-
-.devices-section__status {
-  display: flex;
-  flex-direction: column;
-  gap: 0.25rem;
-}
-
-.devices-section__state {
-  margin: 0;
-  font-size: 0.85rem;
-  font-weight: var(--weight-medium);
-}
-
-.devices-section__state--on {
-  color: var(--color-alert-success);
 }
 
 .devices-section__list {
