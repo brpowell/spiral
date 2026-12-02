@@ -294,6 +294,7 @@ fn pairing_api(
         hosts: invite_hosts(args.addr),
         port: args.addr.port(),
         spki_sha256: identity.spki_sha256(),
+        local_name: None,
         secret: opened.secret.clone(),
     };
     let paired = devices.list().map_err(|e| e.to_string())?;

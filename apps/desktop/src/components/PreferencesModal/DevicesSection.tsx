@@ -27,6 +27,7 @@ import {
 import { Switch } from "@/components/common/Switch/Switch";
 import { IconSmartphone, IconWarning } from "@/components/icons";
 import { AddDeviceDialog } from "./AddDeviceDialog";
+import { ReconnectDeviceDialog } from "./ReconnectDeviceDialog";
 import "./DevicesSection.css";
 
 /**
@@ -45,6 +46,16 @@ export function DevicesSection() {
   const [error, setError] = useState<string | null>(null);
   const [revoking, setRevoking] = useState<PairedDevice | null>(null);
   const [adding, setAdding] = useState(false);
+  const [reconnecting, setReconnecting] = useState(false);
+  const running = status?.running ?? false;
+  const hostKey = running
+    ? `${status?.port ?? ""}|${status?.addresses.join(",") ?? ""}`
+    : "";
+
+  // The reconnect code is only good while the host runs.
+  useEffect(() => {
+    if (!running) setReconnecting(false);
+  }, [running]);
 
   const loadDevices = useCallback(async () => {
     try {
@@ -136,7 +147,12 @@ export function DevicesSection() {
         >
           {t("preferences:devices.addDevice")}
         </Button>
-        {status?.running ? null : (
+        {running ? (
+          <Button variant="secondary" onClick={() => setReconnecting(true)}>
+            {t("preferences:devices.reconnectDevice")}
+          </Button>
+        ) : null}
+        {running ? null : (
           <span className="preferences__hint">
             {t("preferences:devices.addDeviceHint")}
           </span>
@@ -199,6 +215,12 @@ export function DevicesSection() {
         open={adding}
         onClose={() => setAdding(false)}
         onDevicesChanged={() => void loadDevices()}
+      />
+
+      <ReconnectDeviceDialog
+        open={reconnecting}
+        onClose={() => setReconnecting(false)}
+        hostKey={hostKey}
       />
 
       <AlertConfirmation

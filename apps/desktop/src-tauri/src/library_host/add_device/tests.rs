@@ -141,7 +141,7 @@ fn the_invite_lists_lan_addresses_only_and_at_most_the_cap() {
     addresses.extend(lan.iter().map(String::as_str));
     addresses.push("fd00::20");
 
-    let invite = build_invite(&running(&addresses), [3; 32], secret()).unwrap();
+    let invite = build_invite(&running(&addresses), [3; 32], None, secret()).unwrap();
     assert_eq!(invite.hosts.len(), MAX_INVITE_HOSTS);
     let expected: Vec<IpAddr> = lan[..MAX_INVITE_HOSTS]
         .iter()
@@ -159,7 +159,13 @@ fn the_invite_lists_lan_addresses_only_and_at_most_the_cap() {
 
 #[test]
 fn the_invite_keeps_ipv6_lan_addresses() {
-    let invite = build_invite(&running(&["fe80::1%en0", "fd00::20"]), [0; 32], secret()).unwrap();
+    let invite = build_invite(
+        &running(&["fe80::1%en0", "fd00::20"]),
+        [0; 32],
+        None,
+        secret(),
+    )
+    .unwrap();
     assert_eq!(invite.hosts, vec!["fd00::20".parse::<IpAddr>().unwrap()]);
 }
 
@@ -170,20 +176,59 @@ fn no_invite_without_a_running_host_or_an_address() {
         ..running(&["192.168.1.2"])
     };
     assert_eq!(
-        build_invite(&stopped, [0; 32], secret()).err(),
+        build_invite(&stopped, [0; 32], None, secret()).err(),
         Some(HostError::NotRunning)
     );
     assert_eq!(
-        build_invite(&running(&["127.0.0.1", "fe80::1"]), [0; 32], secret()).err(),
+        build_invite(&running(&["127.0.0.1", "fe80::1"]), [0; 32], None, secret()).err(),
+        Some(HostError::NoAddresses)
+    );
+}
+
+#[test]
+fn the_reconnect_code_matches_the_invite_without_its_secret() {
+    let status = running(&["127.0.0.1", "192.168.1.20", "fd00::20"]);
+    let local = Some("Studio-Mac.local".to_string());
+    let invite = build_invite(&status, [3; 32], local.clone(), secret()).unwrap();
+    let code = build_reconnect(&status, [3; 32], local).unwrap();
+    assert_eq!(code, ReconnectCode::from_invite(&invite));
+    assert_eq!(code.local_name.as_deref(), Some("Studio-Mac.local"));
+
+    let uri = code.to_uri();
+    assert!(uri.starts_with("spiral://reconnect?"), "{uri}");
+    assert!(!uri.contains(&secret().to_base64url()), "{uri}");
+    assert_eq!(ReconnectCode::parse(&uri).unwrap(), code);
+    // A paired device that pinned this host takes the new addresses.
+    let scanned = spiral_sync::ScannedCode::parse(&uri).unwrap();
+    assert_eq!(scanned.addresses_for(&[3; 32]), Some(code));
+}
+
+#[test]
+fn no_reconnect_code_without_a_running_host_or_an_address() {
+    let stopped = HostStatus {
+        running: false,
+        ..running(&["192.168.1.2"])
+    };
+    assert_eq!(
+        build_reconnect(&stopped, [0; 32], None).err(),
+        Some(HostError::NotRunning)
+    );
+    assert_eq!(
+        build_reconnect(&running(&["::1"]), [0; 32], None).err(),
         Some(HostError::NoAddresses)
     );
 }
 
 #[test]
 fn the_qr_matrix_is_square_and_holds_the_text() {
-    let uri = build_invite(&running(&["192.168.1.20", "fd00::20"]), [9; 32], secret())
-        .unwrap()
-        .to_uri();
+    let uri = build_invite(
+        &running(&["192.168.1.20", "fd00::20"]),
+        [9; 32],
+        None,
+        secret(),
+    )
+    .unwrap()
+    .to_uri();
     let qr = qr_matrix(&uri).unwrap();
     assert_eq!(qr.modules.len(), qr.size * qr.size);
     // Versions run 21 to 177 modules a side, in steps of 4.

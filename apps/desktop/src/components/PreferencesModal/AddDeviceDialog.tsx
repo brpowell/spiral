@@ -20,7 +20,6 @@ import type {
   PairingInvite,
   PairingRequestEvent,
   PairingWindowEvent,
-  QrMatrix,
 } from "@/types/libraryHost";
 import { Alert } from "@/components/common/Alert/Alert";
 import { Button } from "@/components/common/Button/Button";
@@ -32,6 +31,7 @@ import {
   ModalTitle,
 } from "@/components/common/Modal/Modal";
 import { IconWarning } from "@/components/icons";
+import { HostQrCode } from "./HostQrCode";
 import "./AddDeviceDialog.css";
 
 type Phase =
@@ -291,7 +291,7 @@ function PhaseView({
           <p className="add-device__instructions">
             {t("preferences:devices.add.instructions")}
           </p>
-          <QrCode
+          <HostQrCode
             matrix={phase.invite.qr}
             label={t("preferences:devices.add.qrLabel")}
           />
@@ -366,30 +366,5 @@ function DeviceName({ name }: { name: string }) {
     <bdi className="add-device__name" title={name} data-testid="device-name">
       {name}
     </bdi>
-  );
-}
-
-/** Dark modules on light, whatever the theme, with the 4-module quiet zone. */
-function QrCode({ matrix, label }: { matrix: QrMatrix; label: string }) {
-  const quiet = 4;
-  const span = matrix.size + quiet * 2;
-  let path = "";
-  matrix.modules.forEach((dark, i) => {
-    if (!dark) return;
-    const x = (i % matrix.size) + quiet;
-    const y = Math.floor(i / matrix.size) + quiet;
-    path += `M${x} ${y}h1v1h-1z`;
-  });
-  return (
-    <svg
-      className="add-device__qr"
-      viewBox={`0 0 ${span} ${span}`}
-      role="img"
-      aria-label={label}
-      shapeRendering="crispEdges"
-    >
-      <rect width={span} height={span} fill="#fff" />
-      <path d={path} fill="#000" />
-    </svg>
   );
 }
