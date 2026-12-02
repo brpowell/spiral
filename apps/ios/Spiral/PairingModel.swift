@@ -1,0 +1,303 @@
+import Foundation
+import Network
+import UIKit
+
+@MainActor
+final class PairingModel: ObservableObject {
+    enum Phase: Equatable {
+        case idle
+        case busy(String)
+        case waitingForConfirm(String)
+        case succeeded(String)
+        case failed(String)
+    }
+
+    @Published private(set) var phase = Phase.idle
+    @Published private(set) var saved: SavedHost?
+    @Published private(set) var log: [String] = []
+    @Published var deviceName = UIDevice.current.name
+
+    private let keychain: HostKeychain
+    private var browser: NWBrowser?
+
+    init(keychain: HostKeychain = HostKeychain()) {
+        self.keychain = keychain
+        saved = keychain.load()
+    }
+
+    var isBusy: Bool {
+        switch phase {
+        case .busy, .waitingForConfirm: true
+        default: false
+        }
+    }
+
+    // MARK: Codes
+
+    func handle(code text: String) async {
+        guard !isBusy else { return }
+        let code: ScannedCode
+        do {
+            code = try ScannedCode.parse(text)
+        } catch {
+            fail("That isn't a code this app can use: \(error.localizedDescription).")
+            return
+        }
+        let kind = if case .pair = code { "pairing invite" } else { "reconnect code" }
+        note("Read a \(kind): \(describe(code.addresses)).")
+
+        if let saved {
+            guard let addresses = code.addresses(forSavedPin: saved.addresses.pin) else {
+                fail("This code is for a different computer than \(saved.hostName). "
+                    + "Forget this host first to pair with another one.")
+                return
+            }
+            await reconnect(to: addresses, saved: saved)
+            return
+        }
+        switch code {
+        case .pair(let addresses, let secret):
+            await pair(with: addresses, secret: secret)
+        case .reconnect:
+            fail("A reconnect code can't pair a new device. On the computer, open "
+                + "Settings › Devices › Add device and scan that code.")
+        }
+    }
+
+    // MARK: Pairing
+
+    private func pair(with addresses: HostAddresses, secret: Data) async {
+        let name = deviceName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else {
+            fail("Enter a device name first.")
+            return
+        }
+        let client = HostClient(pin: addresses.pin)
+        guard case .reached(let base) = await reach(addresses, client: client, token: nil) else {
+            fail(unreachableMessage(addresses, client: client))
+            return
+        }
+
+        phase = .waitingForConfirm("Confirm on your computer: pair \u{201C}\(name)\u{201D}?")
+        note("Sent the pairing request to \(base.host() ?? "?"). Waiting for the computer.")
+        let started = Date()
+        let response: PairResponse
+        do {
+            response = try await client.pair(base, secret: secret, deviceName: name)
+        } catch HostError.status(let status, let message) {
+            let waited = Int(Date().timeIntervalSince(started))
+            note("Pairing answered \(status) \u{201C}\(message)\u{201D} after \(waited) s.")
+            switch status {
+            case 401:
+                fail("This code has expired or was already used. On the computer, open "
+                    + "Add device again and scan the new code.")
+            case 403 where waited >= 55:
+                fail("No one confirmed on the computer within a minute. Scan a new code to try again.")
+            case 403:
+                fail("The computer didn't approve this phone. It was declined, or the "
+                    + "pairing window closed. Scan a new code to try again.")
+            case 409:
+                fail("Another device is pairing with this code right now. Wait for it, "
+                    + "then open Add device again for a new code.")
+            default:
+                fail("The computer answered \(status): \(message).")
+            }
+            return
+        } catch HostError.unreachable(let error) {
+            fail("Lost the computer while waiting for it: \(error.localizedDescription)")
+            return
+        } catch {
+            fail("The computer's answer wasn't readable: \(error.localizedDescription)")
+            return
+        }
+
+        let host = SavedHost(
+            addresses: addresses,
+            deviceId: response.deviceId,
+            token: response.token,
+            hostName: response.hostName,
+            libraryId: response.libraryId
+        )
+        do {
+            try keychain.save(host)
+        } catch {
+            fail("Paired, but couldn't save it in the Keychain: \(error.localizedDescription)")
+            return
+        }
+        saved = host
+        note("Paired with \(response.hostName) as device \(response.deviceId). Saved in the Keychain.")
+        await checkState(client: client, base: base, token: host.token, verb: "Paired with")
+    }
+
+    // MARK: Reconnecting
+
+    /// The rule from `libs/host-api/README.md` › Reconnecting: same pin, so try
+    /// the new addresses with the saved token, save them only once one works,
+    /// and never pair again.
+    private func reconnect(to addresses: HostAddresses, saved: SavedHost) async {
+        note("The pin matches \(saved.hostName). Trying the code's addresses with the saved token; "
+            + "this doesn't pair again.")
+        let client = HostClient(pin: saved.addresses.pin)
+        let base: URL
+        switch await reach(addresses, client: client, token: saved.token) {
+        case .reached(let url):
+            base = url
+        case .tokenRefused:
+            failRemoved()
+            return
+        case .unreachable:
+            fail("Couldn't reach \(saved.hostName) at the code's addresses, so the saved ones are kept. "
+                + unreachableHint(client))
+            return
+        }
+        var updated = saved
+        updated.addresses = addresses
+        do {
+            try keychain.save(updated)
+            self.saved = updated
+            note("Saved the new addresses: \(describe(addresses)).")
+        } catch {
+            note("Reached the host but couldn't save the new addresses: \(error.localizedDescription)")
+        }
+        await checkState(client: client, base: base, token: saved.token, verb: "Reconnected to")
+    }
+
+    func checkConnection() async {
+        guard let saved, !isBusy else { return }
+        let client = HostClient(pin: saved.addresses.pin)
+        let base: URL
+        switch await reach(saved.addresses, client: client, token: saved.token) {
+        case .reached(let url):
+            base = url
+        case .tokenRefused:
+            failRemoved()
+            return
+        case .unreachable:
+            fail("Couldn't reach \(saved.hostName) at its saved addresses. If the computer changed "
+                + "networks, scan its reconnect code (Settings › Devices). " + unreachableHint(client))
+            return
+        }
+        await checkState(client: client, base: base, token: saved.token, verb: "Connected to")
+    }
+
+    func forget() {
+        keychain.delete()
+        saved = nil
+        phase = .idle
+        note("Forgot the saved host. The computer still lists this phone until it's removed there.")
+    }
+
+    // MARK: Helpers
+
+    enum Reach {
+        case reached(URL)
+        /// The right host (pinned TLS worked), but it refused the saved token.
+        case tokenRefused
+        case unreachable
+    }
+
+    /// The first address, in the code's order, where a pinned handshake works.
+    /// With a token, the host must also accept it.
+    private func reach(_ addresses: HostAddresses, client: HostClient, token: String?) async -> Reach {
+        for host in addresses.hosts {
+            let base = HostClient.baseURL(host: host, port: addresses.port)
+            phase = .busy("Connecting to \(host)…")
+            do {
+                let status = try await client.probe(base, token: token)
+                if token == nil || status == 200 {
+                    note("Reached \(host) (pinned TLS ok).")
+                    return .reached(base)
+                }
+                note("\(host) answered \(status) to the saved token.")
+                if status == 401 {
+                    return .tokenRefused
+                }
+            } catch HostError.unreachable(let error) {
+                note("\(host): \(error.localizedDescription) (\(error.code.rawValue))")
+            } catch {
+                note("\(host): \(error.localizedDescription)")
+            }
+        }
+        return .unreachable
+    }
+
+    private func checkState(client: HostClient, base: URL, token: String, verb: String) async {
+        phase = .busy("Checking the connection…")
+        do {
+            let state = try await client.syncState(base, token: token)
+            let name = saved?.hostName ?? "the host"
+            note("GET /v1/sync/state: library \(state.libraryId), rev \(state.rev).")
+            phase = .succeeded("\(verb) \(name). Library rev \(state.rev).")
+        } catch HostError.status(401, _) {
+            failRemoved()
+        } catch {
+            fail("Reached the computer, but the authenticated request failed: \(error)")
+        }
+    }
+
+    private func unreachableMessage(_ addresses: HostAddresses, client: HostClient) -> String {
+        "Couldn't reach the computer at \(addresses.hosts.joined(separator: ", ")). " + unreachableHint(client)
+    }
+
+    private func unreachableHint(_ client: HostClient) -> String {
+        if client.delegate.sawOtherKey {
+            return "Something answered, but with a different key than the code's, so it isn't that computer."
+        }
+        return "Check that both are on the same Wi-Fi and that Local Network access is on for "
+            + "Spiral in Settings › Privacy & Security."
+    }
+
+    private func describe(_ addresses: HostAddresses) -> String {
+        let hosts = addresses.hosts.joined(separator: ", ")
+        let mdns = addresses.localName.map { ", \($0)" } ?? ""
+        return "\(hosts) port \(addresses.port)\(mdns), pin \(base64url(addresses.pin).prefix(8))…"
+    }
+
+    private func failRemoved() {
+        fail("The computer no longer accepts this phone. It was probably removed in "
+            + "Settings › Devices. Forget this host and pair again.")
+    }
+
+    private func fail(_ message: String) {
+        phase = .failed(message)
+        note(message)
+    }
+
+    func note(_ line: String) {
+        let time = Date().formatted(date: .omitted, time: .standard)
+        log.append("\(time) \(line)")
+    }
+
+    // MARK: Bonjour (a hint only)
+
+    /// Browses `_spiral._tcp` and logs what it sees. Nothing here is trusted;
+    /// it also brings up the Local Network prompt early.
+    func startBrowsing() {
+        guard browser == nil else { return }
+        let browser = NWBrowser(for: .bonjourWithTXTRecord(type: "_spiral._tcp", domain: nil), using: .tcp)
+        browser.browseResultsChangedHandler = { [weak self] _, changes in
+            Task { @MainActor in
+                for change in changes {
+                    if case .added(let result) = change { self?.noteBonjour(result) }
+                }
+            }
+        }
+        browser.stateUpdateHandler = { [weak self] state in
+            if case .failed(let error) = state {
+                Task { @MainActor in self?.note("Bonjour browse failed: \(error)") }
+            }
+        }
+        browser.start(queue: .main)
+        self.browser = browser
+    }
+
+    private func noteBonjour(_ result: NWBrowser.Result) {
+        guard case .service(let name, _, _, _) = result.endpoint else { return }
+        var hint = ""
+        if case .bonjour(let txt) = result.metadata, let ph = txt["ph"] {
+            let mine = saved.map { base64url($0.addresses.pin.prefix(8)) == ph } ?? false
+            hint = mine ? " (pin hint matches the saved host)" : " (ph=\(ph))"
+        }
+        note("Bonjour: \u{201C}\(name)\u{201D}\(hint)")
+    }
+}

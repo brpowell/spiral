@@ -1,0 +1,27 @@
+# Spiral (iOS)
+
+A minimal app for checking LAN pairing with the desktop library host (`libs/host-api`) on a real
+iPhone. It is not the start of the real iOS app.
+
+It reads a `spiral://pair?` or `spiral://reconnect?` code from the camera or a pasted string. It
+doesn't handle `spiral://` links, so a web page or message can't start a pairing. It pins the host's
+key (SHA-256 of the P-256 SPKI, never system trust), pairs with `POST /v1/pair`, saves the host in
+the Keychain and checks `GET /v1/sync/state`. A code with the saved pin reconnects without pairing
+again, following `libs/host-api/README.md` › Reconnecting.
+
+## Build and test
+
+Open `Spiral.xcodeproj` in Xcode, or:
+
+```bash
+xcodebuild test -project Spiral.xcodeproj -scheme Spiral \
+  -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath build
+```
+
+Signing uses the Spiral Powered LLC team (`75WH3U3D3U`) with automatic signing. To install on a
+device that isn't registered yet, add `-allowProvisioningUpdates -allowProvisioningDeviceRegistration`.
+
+## Pairing with dev-host in the simulator
+
+Run `dev-host --pair` (see `libs/host-api/README.md`) on a LAN address, then paste its invite
+into the code field in the simulator.
