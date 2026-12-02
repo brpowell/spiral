@@ -245,7 +245,7 @@ describe("DevicesSection", () => {
     expect(toasts.showDeviceHostFailedToast).toHaveBeenCalledTimes(1);
   });
 
-  it("adds a device while the host runs, then shows it never seen", async () => {
+  it("adds a device while the host runs, then shows it seen when paired", async () => {
     tauri.getLibraryHostStatus.mockResolvedValue(running);
     tauri.openPairingWindow.mockResolvedValue({
       generation: 1,
@@ -272,7 +272,8 @@ describe("DevicesSection", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
     const list = await screen.findByRole("list", { name: "Paired devices" });
-    expect(list).toHaveTextContent("Never seen");
+    expect(list).toHaveTextContent(/Last seen Mar 5, 2026/);
+    expect(list).not.toHaveTextContent(/Paired|Never seen/);
   });
 
   it("lists devices with their times, as plain text", async () => {
@@ -288,13 +289,15 @@ describe("DevicesSection", () => {
       "title",
       "Bryan's iPhone",
     );
-    expect(rows[0]).toHaveTextContent(/Paired Mar 3, 2026/);
+    // Only when it was last seen, not when it paired.
     expect(rows[0]).toHaveTextContent(/Last seen Mar 4, 2026/);
+    expect(rows[0]).not.toHaveTextContent(/Paired/);
 
     // A name that looks like markup is shown as typed.
     expect(within(rows[1]).getByText("<b>iPad</b>")).toBeInTheDocument();
     expect(rows[1].querySelector("b")).toBeNull();
-    expect(rows[1]).toHaveTextContent("Never seen");
+    // Not connected since pairing: last seen when it paired.
+    expect(rows[1]).toHaveTextContent(/Last seen Mar 5, 2026/);
   });
 
   it("reloads the list when a device unpairs itself", async () => {

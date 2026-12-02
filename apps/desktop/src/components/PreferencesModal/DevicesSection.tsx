@@ -190,15 +190,12 @@ export function DevicesSection() {
                     {device.name}
                   </span>
                   <span className="devices-section__meta">
-                    {t("preferences:devices.pairedAt", {
-                      date: formatDeviceTime(device.pairedAtMs),
+                    {/* Pairing is its first contact, so it counts as seen. */}
+                    {t("preferences:devices.lastSeen", {
+                      date: formatDeviceTime(
+                        device.lastSeenAtMs ?? device.pairedAtMs,
+                      ),
                     })}
-                    {" · "}
-                    {device.lastSeenAtMs == null
-                      ? t("preferences:devices.neverSeen")
-                      : t("preferences:devices.lastSeen", {
-                          date: formatDeviceTime(device.lastSeenAtMs),
-                        })}
                   </span>
                 </div>
                 <Button

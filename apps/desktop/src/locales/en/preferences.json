@@ -126,9 +126,7 @@
       "other": "Spiral couldn't start: {{message}}"
     },
     "paired": "Paired devices",
-    "pairedAt": "Paired {{date}}",
     "lastSeen": "Last seen {{date}}",
-    "neverSeen": "Never seen",
     "revoke": "Revoke…",
     "revokeAria": "Revoke {{name}}",
     "revokeTitle": "Revoke this device?",
