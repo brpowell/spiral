@@ -109,7 +109,7 @@ describe("DevicesSection", () => {
   it("is off by default, with only the switch to say so", async () => {
     const toggle = await renderSection();
     expect(toggle).not.toBeChecked();
-    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    expect(screen.queryByText("Starting…")).not.toBeInTheDocument();
     expect(screen.queryByText(/Turn this on/)).not.toBeInTheDocument();
     // With nothing paired, there is no list at all.
     expect(screen.queryByText("Paired devices")).not.toBeInTheDocument();
@@ -165,7 +165,7 @@ describe("DevicesSection", () => {
     expect(screen.getByRole("button", { name: "Add device…" })).toBeEnabled();
     expect(screen.queryByText(/47474/)).not.toBeInTheDocument();
     expect(screen.queryByText("192.168.1.20")).not.toBeInTheDocument();
-    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    expect(screen.queryByText("Starting…")).not.toBeInTheDocument();
   });
 
   it("turns the host off", async () => {
@@ -180,7 +180,7 @@ describe("DevicesSection", () => {
     fireEvent.click(toggle);
     expect(tauri.setLibraryHostEnabled).toHaveBeenCalledWith(false);
     await waitFor(() => expect(toggle).not.toBeChecked());
-    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    expect(screen.queryByText("Starting…")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Add device…" })).toBeDisabled();
   });
 
@@ -198,7 +198,22 @@ describe("DevicesSection", () => {
       expect(toasts.showDeviceHostFailedToast).toHaveBeenCalledWith(portInUse),
     );
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    expect(screen.queryByText("Starting…")).not.toBeInTheDocument();
+  });
+
+  it("says it is starting in the switch's description", async () => {
+    await renderSection();
+    const description =
+      "Sync and stream your library to other Spiral clients that you authorize.";
+    expect(screen.getByText(description)).toBeInTheDocument();
+
+    emitStatus({ ...off, enabled: true });
+    expect(screen.getByText("Starting…")).toHaveClass("field__description");
+    expect(screen.queryByText(description)).not.toBeInTheDocument();
+
+    emitStatus(running);
+    expect(screen.queryByText("Starting…")).not.toBeInTheDocument();
+    expect(screen.getByText(description)).toBeInTheDocument();
   });
 
   it("follows status events", async () => {

@@ -50,6 +50,8 @@ export function DevicesSection() {
   const [adding, setAdding] = useState(false);
   const [reconnecting, setReconnecting] = useState(false);
   const running = status?.running ?? false;
+  const starting =
+    status != null && status.enabled && !status.running && !status.error;
   const hostKey = running
     ? `${status?.port ?? ""}|${status?.addresses.join(",") ?? ""}`
     : "";
@@ -145,13 +147,14 @@ export function DevicesSection() {
           <FieldLabel htmlFor={switchId}>
             {t("preferences:devices.allow")}
           </FieldLabel>
-          <FieldDescription>
-            {t("preferences:devices.allowDescription")}
+          {/* While the host starts, the description says so in its place. */}
+          <FieldDescription aria-live="polite">
+            {starting
+              ? t("preferences:devices.starting")
+              : t("preferences:devices.allowDescription")}
           </FieldDescription>
         </FieldContent>
       </Field>
-
-      {status ? <HostStatusView status={status} /> : null}
 
       <div className="devices-section__add">
         <Button
@@ -253,16 +256,5 @@ export function DevicesSection() {
         </p>
       </AlertConfirmation>
     </div>
-  );
-}
-
-/** Only starting gets words: on and off show in the switch, and errors toast. */
-function HostStatusView({ status }: { status: LibraryHostStatus }) {
-  const { t } = useTranslation("preferences");
-  if (!status.enabled || status.running || status.error) return null;
-  return (
-    <p className="preferences__hint" role="status">
-      {t("preferences:devices.starting")}
-    </p>
   );
 }
