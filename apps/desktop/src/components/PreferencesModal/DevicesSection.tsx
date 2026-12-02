@@ -8,6 +8,7 @@ import {
 } from "@/lib/devices/libraryHost";
 import {
   getLibraryHostStatus,
+  LIBRARY_HOST_DEVICES_EVENT,
   LIBRARY_HOST_STATUS_EVENT,
   listPairedDevices,
   revokePairedDevice,
@@ -83,9 +84,13 @@ export function DevicesSection() {
         void loadDevices();
       },
     );
+    const unlistenDevices = listen(LIBRARY_HOST_DEVICES_EVENT, () => {
+      if (active) void loadDevices();
+    });
     return () => {
       active = false;
       void unlisten.then((stop) => stop());
+      void unlistenDevices.then((stop) => stop());
     };
   }, [loadDevices]);
 

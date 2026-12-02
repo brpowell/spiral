@@ -34,6 +34,8 @@
 //! - `GET /v1/tracks/{id}/audio`: the track's audio file, with range requests.
 //! - `GET /v1/artwork/{hash}?max=N`: an image, the original or resized to
 //!   120, 300, 600 or 1200 px on the longer side.
+//! - `DELETE /v1/devices/self`: the calling device unpairs itself, with
+//!   [`Pairing`] set up. Its own token is the only one it can remove.
 //!
 //! [`HostLimits`] bounds how long a request may take to answer, how many run
 //! at once and how large a request body may be.

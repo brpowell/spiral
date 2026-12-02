@@ -21,6 +21,7 @@ use std::fmt;
 use std::net::IpAddr;
 use std::str::FromStr;
 use unicode_general_category::{get_general_category, GeneralCategory};
+use unicode_segmentation::UnicodeSegmentation;
 
 /// The pairing protocol version an invite carries as `v`.
 pub const PAIRING_VERSION: u32 = 1;
@@ -34,8 +35,17 @@ pub const RECONNECT_URI_PREFIX: &str = "spiral://reconnect?";
 /// The most addresses one invite or reconnect code may list, so a QR code stays scannable.
 pub const MAX_INVITE_HOSTS: usize = 8;
 
-/// The longest device name a host keeps, in characters.
-pub const MAX_DEVICE_NAME_CHARS: usize = 64;
+/// The longest device name a host keeps, in user-perceived characters
+/// (extended grapheme clusters): "é" written with a combining accent, a
+/// flag, or an emoji with a skin tone each count once, as do wide CJK
+/// characters.
+pub const MAX_DEVICE_NAME_GRAPHEMES: usize = 64;
+
+/// The longest device name a host keeps, in bytes of UTF-8, whatever it
+/// counts as in graphemes. Some clusters have no length limit of their own
+/// (a run of conjoining Hangul jamo, a letter with many spacing marks), so
+/// the grapheme count alone wouldn't bound what is stored and shown.
+pub const MAX_DEVICE_NAME_BYTES: usize = 256;
 
 /// The one-time secret a pairing window accepts: 256 random bits. It reads
 /// and writes as unpadded base64url, and its `Debug` never shows it.
@@ -511,6 +521,37 @@ impl fmt::Debug for PairResponse {
     }
 }
 
+/// The body of the 403 `POST /v1/pair` answers to a device that presented
+/// the right secret but was not paired. Only a holder of the secret gets
+/// it: every request without one is a bare 401.
+///
+/// ```json
+/// {"error": "pairing was not approved", "reason": "declined"}
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairRefused {
+    /// For people and logs. Clients go by `reason`.
+    pub error: String,
+    pub reason: PairRefusedReason,
+}
+
+/// Why a pairing with the right secret was refused. The secret is spent in
+/// every case: pairing again needs a new invite.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PairRefusedReason {
+    /// The user said no on the host.
+    Declined,
+    /// The user didn't answer in time.
+    TimedOut,
+    /// The host closed or reopened its pairing window before the device was
+    /// paired, such as when the user closed Add device or the host stopped.
+    WindowClosed,
+    /// A reason this build doesn't know, from a newer host.
+    #[serde(other)]
+    Unknown,
+}
+
 /// The most combining marks (Unicode Mn and Me) a name keeps on one base
 /// character. More stack above and below the line, over the host's UI.
 pub const MAX_MARKS_PER_CHARACTER: usize = 2;
@@ -533,8 +574,12 @@ pub const MAX_MARKS_PER_CHARACTER: usize = 2;
 /// 4. Combining marks (Mn, Me) are kept only on a base character, at most
 ///    [`MAX_MARKS_PER_CHARACTER`] each, so none starts the name and none
 ///    piles up.
-/// 5. The result is cut to [`MAX_DEVICE_NAME_CHARS`] characters, and
-///    trailing whitespace trimmed again.
+/// 5. The result is cut to its first [`MAX_DEVICE_NAME_GRAPHEMES`]
+///    grapheme clusters, fewer if they would pass [`MAX_DEVICE_NAME_BYTES`],
+///    and trailing whitespace trimmed again. A cut never splits a cluster,
+///    so it never leaves half a flag or strips a letter's accent. (Emoji
+///    built with a zero-width joiner were taken apart in step 1, so each of
+///    their pieces counts.)
 ///
 /// `None` unless something visible is left: a letter, number, symbol or
 /// punctuation character (categories L, N, S and P).
@@ -569,12 +614,24 @@ pub fn clean_device_name(name: &str) -> Option<String> {
         marked.push(c);
     }
 
-    let cleaned: String = marked.chars().take(MAX_DEVICE_NAME_CHARS).collect();
-    let cleaned = cleaned.trim_end();
+    let cleaned = cut_to_limits(&marked).trim_end();
     cleaned
         .chars()
         .any(|c| is_visible_category(get_general_category(c)))
         .then(|| cleaned.to_string())
+}
+
+/// The longest prefix of whole grapheme clusters within both limits.
+fn cut_to_limits(name: &str) -> &str {
+    let mut end = 0;
+    for (count, (at, grapheme)) in name.grapheme_indices(true).enumerate() {
+        let next = at + grapheme.len();
+        if count == MAX_DEVICE_NAME_GRAPHEMES || next > MAX_DEVICE_NAME_BYTES {
+            break;
+        }
+        end = next;
+    }
+    &name[..end]
 }
 
 /// Cc, Cf, Zl and Zp: never shown as themselves.
@@ -1177,15 +1234,113 @@ mod tests {
             Some("Café 📱 هاتف 電話".into())
         );
         let long = "é".repeat(100);
-        assert_eq!(
-            clean_device_name(&long).unwrap().chars().count(),
-            MAX_DEVICE_NAME_CHARS
-        );
+        assert_eq!(graphemes(&clean_device_name(&long).unwrap()), 64);
         // A cut that lands after a space doesn't leave it dangling.
-        let spaced = format!("{} b", "a".repeat(MAX_DEVICE_NAME_CHARS - 1));
+        let spaced = format!("{} b", "a".repeat(MAX_DEVICE_NAME_GRAPHEMES - 1));
         assert_eq!(
             clean_device_name(&spaced).unwrap(),
-            "a".repeat(MAX_DEVICE_NAME_CHARS - 1)
+            "a".repeat(MAX_DEVICE_NAME_GRAPHEMES - 1)
         );
+    }
+
+    #[test]
+    fn pair_refusals_read_and_write_their_reason() {
+        for (reason, text) in [
+            (PairRefusedReason::Declined, "declined"),
+            (PairRefusedReason::TimedOut, "timed_out"),
+            (PairRefusedReason::WindowClosed, "window_closed"),
+        ] {
+            let refused = PairRefused {
+                error: "pairing was not approved".into(),
+                reason,
+            };
+            let json = serde_json::to_value(&refused).unwrap();
+            assert_eq!(
+                json,
+                serde_json::json!({ "error": "pairing was not approved", "reason": text })
+            );
+            assert_eq!(
+                serde_json::from_value::<PairRefused>(json).unwrap(),
+                refused
+            );
+        }
+        // A reason from a newer host still reads.
+        let newer: PairRefused =
+            serde_json::from_str(r#"{"error":"no","reason":"busy_elsewhere"}"#).unwrap();
+        assert_eq!(newer.reason, PairRefusedReason::Unknown);
+    }
+
+    fn graphemes(name: &str) -> usize {
+        name.graphemes(true).count()
+    }
+
+    /// Every cleaned name is within both limits, and is cut only between
+    /// grapheme clusters: what's kept is a prefix of the cleaned whole.
+    fn assert_within_limits(name: &str) -> String {
+        let cleaned = clean_device_name(name).unwrap();
+        assert!(
+            graphemes(&cleaned) <= MAX_DEVICE_NAME_GRAPHEMES,
+            "{cleaned}"
+        );
+        assert!(cleaned.len() <= MAX_DEVICE_NAME_BYTES, "{cleaned}");
+        cleaned
+    }
+
+    #[test]
+    fn wide_characters_count_once_and_stay_within_the_byte_cap() {
+        // CJK: 3 bytes each, 64 of them fit.
+        let cjk = assert_within_limits(&"電".repeat(100));
+        assert_eq!(cjk, "電".repeat(64));
+        // 4-byte characters: the byte cap is met at 64 exactly.
+        let wide = assert_within_limits(&"𠀀".repeat(100));
+        assert_eq!(wide, "𠀀".repeat(64));
+        // An emoji with a skin tone: one grapheme of 8 bytes, so the byte
+        // cap cuts first, between them.
+        let waving = "👋🏽";
+        let tones = assert_within_limits(&waving.repeat(64));
+        assert_eq!(tones, waving.repeat(MAX_DEVICE_NAME_BYTES / waving.len()));
+        assert_eq!(graphemes(&tones), 32);
+        // Flags are pairs of regional indicators: never cut in half.
+        let flags = assert_within_limits(&format!("a{}", "🇯🇵".repeat(80)));
+        assert_eq!(flags, format!("a{}", "🇯🇵".repeat(31)));
+    }
+
+    #[test]
+    fn zwj_sequences_come_apart_and_each_piece_counts() {
+        let family = "👩\u{200D}👩\u{200D}👧\u{200D}👦";
+        assert_eq!(clean_device_name(family).unwrap(), "👩👩👧👦");
+        let cleaned = assert_within_limits(&family.repeat(40));
+        assert_eq!(graphemes(&cleaned), 64);
+        assert_eq!(cleaned, "👩👩👧👦".repeat(16));
+    }
+
+    #[test]
+    fn combining_marks_stay_on_their_letter_through_the_cut() {
+        // Two marks are kept per letter, the rest dropped, and a cut never
+        // separates a letter from its marks.
+        let marked = "e\u{0301}\u{0323}\u{0302}";
+        let cleaned = assert_within_limits(&marked.repeat(100));
+        assert_eq!(cleaned, "e\u{0301}\u{0323}".repeat(51));
+        assert!(cleaned.len() <= MAX_DEVICE_NAME_BYTES);
+        // Spacing marks (Mc) aren't capped per letter, so one cluster can
+        // be any length: the byte cap bounds it. One cluster over the cap is
+        // no name at all, rather than half of one.
+        let devanagari = format!("क{}", "\u{093F}".repeat(200));
+        assert_eq!(clean_device_name(&devanagari), None);
+        let short = format!("कि ab{}", "\u{093F}".repeat(200));
+        assert_eq!(assert_within_limits(&short), "कि a");
+        // Conjoining Hangul jamo make one cluster however long the run.
+        let jamo = format!("ab{}", "\u{1100}".repeat(200));
+        assert_eq!(assert_within_limits(&jamo), "ab");
+    }
+
+    #[test]
+    fn bidi_controls_never_count_or_survive_the_cut() {
+        let tricky = format!("\u{202E}{}\u{2066}x\u{2069}", "a".repeat(70));
+        let cleaned = assert_within_limits(&tricky);
+        assert_eq!(cleaned, "a".repeat(64));
+        assert!(!cleaned
+            .chars()
+            .any(|c| matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')));
     }
 }

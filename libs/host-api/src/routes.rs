@@ -2,10 +2,11 @@
 
 use crate::admission::ConnectionTrust;
 use crate::artwork::{self, ResizedBody};
-use crate::auth::{require_auth, unauthorized, Authenticator};
+use crate::auth::{require_auth, unauthorized, AuthedDevice, Authenticator};
+use crate::devices::DeviceStore;
 use crate::library::{is_artwork_hash, ArtworkOriginal, HostLibrary, HostLibraryError};
 use crate::limits::{self, HostLimits};
-use crate::pairing::{Claim, ClaimError, Pairing};
+use crate::pairing::{Answer, Claim, ClaimError, Pairing, StoreError};
 use axum::body::Body;
 use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
 use axum::extract::{DefaultBodyLimit, Extension, Path as UrlPath, Query, Request, State};
@@ -14,10 +15,13 @@ use axum::http::header::{
 };
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Version};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{middleware, Json, Router};
 use serde::{Deserialize, Serialize};
-use spiral_sync::{clean_device_name, LibraryId, PairRequest, PairResponse, Rev, SyncCursor};
+use spiral_sync::{
+    clean_device_name, LibraryId, PairRefused, PairRefusedReason, PairRequest, PairResponse, Rev,
+    SyncCursor,
+};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::Semaphore;
@@ -38,7 +42,8 @@ pub struct HostApi {
     /// [`HostLimits::default`].
     pub limits: HostLimits,
     /// Device pairing. Without it there is no `POST /v1/pair`, and that
-    /// path answers 401 like any unknown one.
+    /// path answers 401 like any unknown one. With it,
+    /// `DELETE /v1/devices/self` removes the caller from its store.
     pub pairing: Option<Pairing>,
 }
 
@@ -86,6 +91,8 @@ struct AppState {
     snapshot_permits: Arc<Semaphore>,
     /// Audio bodies open (see [`HostLimits::max_audio_streams`]).
     audio_permits: Arc<Semaphore>,
+    /// The paired devices, when the host pairs (see [`HostApi::pairing`]).
+    devices: Option<Arc<DeviceStore>>,
 }
 
 /// How many images may be decoded and resized at once.
@@ -110,6 +117,8 @@ pub fn router(api: HostApi) -> Router {
         // Content any client fetches, addressed by track id or image hash.
         .route("/tracks/{id}/audio", get(track_audio))
         .route("/artwork/{hash}", get(artwork))
+        // A paired device forgetting the host.
+        .route("/devices/self", delete(unpair_self))
         .method_not_allowed_fallback(method_not_allowed);
     artwork::sweep_stale_temp_files(&api.cache_dir);
     let limits = api.limits;
@@ -119,6 +128,7 @@ pub fn router(api: HostApi) -> Router {
         resize_permits: Arc::new(Semaphore::new(RESIZE_PERMITS)),
         snapshot_permits: Arc::new(Semaphore::new(limits.max_snapshots)),
         audio_permits: Arc::new(Semaphore::new(limits.max_audio_streams)),
+        devices: api.pairing.as_ref().map(|p| Arc::clone(&p.devices)),
     };
     let in_flight = Arc::new(Semaphore::new(limits.max_in_flight));
     let mut app = Router::new()
@@ -173,10 +183,16 @@ struct PairState {
 /// - 409 for the secret that is being confirmed right now: another request
 ///   with it is waiting for the user. The secret is spent, so trying again
 ///   won't help: the host has to open a new window.
-/// - 403 when the user declines, doesn't answer within
-///   [`confirm_timeout`](crate::PairingConfig::confirm_timeout), or the
-///   host closes or reopens the window meanwhile.
-/// - 200 with a [`PairResponse`] once approved and stored.
+/// - 403 with a [`PairRefused`] body when the user declines (`declined`),
+///   doesn't answer within
+///   [`confirm_timeout`](crate::PairingConfig::confirm_timeout)
+///   (`timed_out`), or the host closes or reopens the window first
+///   (`window_closed`, at once rather than at the timeout). Only a request
+///   with the right secret gets this far, so the reason tells nothing to
+///   one without it.
+/// - 200 with a [`PairResponse`] once approved and stored. A device is
+///   stored only by a pairing that answers 200 (or whose handler was
+///   dropped after building that answer): a refused one leaves no row.
 /// - 413 from the body size limit, as on every route.
 ///
 /// The right secret spends the window whatever happens next: it closes
@@ -253,47 +269,43 @@ async fn confirm_and_issue(
     tracing::info!(device = %name, "pairing secret accepted, asking the host to confirm");
     let window = &state.pairing.window;
     let confirm_timeout = window.config().confirm_timeout;
-    let answer =
-        match tokio::time::timeout(confirm_timeout, state.pairing.confirm.confirm(&name)).await {
-            Ok(approved) => Some(approved),
-            Err(_) => {
-                tracing::info!(device = %name, "pairing wasn't confirmed in time");
-                None
+    // The wait ends with the user's answer, at the timeout, or as soon as
+    // the host closes or reopens the window: the device needn't wait out
+    // the timeout for a window that is gone.
+    let answer = tokio::select! {
+        answered = tokio::time::timeout(confirm_timeout, state.pairing.confirm.confirm(&name)) => {
+            match answered {
+                Ok(true) => Answer::Approved,
+                Ok(false) => Answer::Declined,
+                Err(_) => Answer::TimedOut,
             }
-        };
-    // A refusal closes the window. An approval goes on only while the window
-    // is still the one this secret opened: a host that closed or reopened it
-    // meanwhile has moved on. The window stays busy until the device is
-    // stored, then closes as paired (or as failed if storing fails).
-    let Some(approval) = claim.answer(answer) else {
-        tracing::info!(device = %name, ?answer, "pairing refused");
-        return Err(ApiError::Forbidden("pairing was not approved"));
-    };
-    let library_id = state.library.host_state().await?.library_id;
-    if !approval.is_current() {
-        tracing::info!(device = %name, "the host closed the pairing window before the device was stored");
-        return Err(ApiError::Forbidden("pairing was not approved"));
-    }
-    // The approval moves into the blocking task, so the device is stored
-    // and the window checked again even if this handler is dropped
-    // meanwhile. A window closed or reopened while the device was stored
-    // refuses the pairing: the row goes, and its token never leaves.
-    let devices = Arc::clone(&state.pairing.devices);
-    let issued = blocking(move || {
-        let issued = devices.issue(&name).map_err(HostLibraryError::storage)?;
-        if approval.paired() {
-            return Ok(Some(issued));
         }
-        devices
-            .revoke(&issued.device.id)
-            .map_err(HostLibraryError::storage)?;
-        Ok(None)
-    })
-    .await?;
-    let Some(issued) = issued else {
-        tracing::info!("the host closed the pairing window while the device was stored");
-        return Err(ApiError::Forbidden("pairing was not approved"));
+        () = claim.window_left() => Answer::WindowLeft,
     };
+    // A refusal closes the window. An approval goes on only while the window
+    // is still the one this secret opened, and keeps it busy until the
+    // device is stored.
+    let approval = claim.answer(answer).map_err(|reason| {
+        tracing::info!(device = %name, ?reason, "pairing refused");
+        ApiError::PairRefused(reason)
+    })?;
+    let library_id = state.library.host_state().await?.library_id;
+    // No await from here to the response, so a handler dropped by the
+    // request timeout or a disconnect is dropped before the device is
+    // stored (the approval closes the window as failed) or after its
+    // response exists, never in between. `store` adds the device and closes
+    // the window as paired under the window's lock, so a window closed or
+    // reopened meanwhile stores nothing. One SQLite insert, on this thread.
+    let devices = &state.pairing.devices;
+    let issued = approval
+        .store(|| devices.issue(&name))
+        .map_err(|e| match e {
+            StoreError::WindowClosed => {
+                tracing::info!(device = %name, "the host closed the pairing window before the device was stored");
+                ApiError::PairRefused(PairRefusedReason::WindowClosed)
+            }
+            StoreError::Failed(e) => ApiError::Library(HostLibraryError::storage(e)),
+        })?;
     tracing::info!(device = %issued.device.name, id = %issued.device.id, "device paired");
     Ok(Json(PairResponse {
         device_id: issued.device.id,
@@ -346,6 +358,47 @@ impl Drop for TrustedForPairing {
     fn drop(&mut self) {
         self.close();
     }
+}
+
+/// `DELETE /v1/devices/self`: the calling device unpairs itself, such as
+/// when the user tells it to forget this host. It removes the device the
+/// bearer token belongs to, and only that one: the id comes from the
+/// token, never from the request. Its token stops working at once.
+///
+/// - 204 once removed. The connection is closed after the answer (with
+///   `Connection: close` on HTTP/1), as for a revoked device's next request.
+/// - 404 when the token is valid but names no paired device: a development
+///   token, or a host without pairing.
+/// - 401 without a valid token, as on every route.
+async fn unpair_self(
+    State(state): State<AppState>,
+    Extension(device): Extension<AuthedDevice>,
+    trust: Option<Extension<ConnectionTrust>>,
+    version: Version,
+) -> Result<Response, ApiError> {
+    let devices = state.devices.ok_or(ApiError::NotFound)?;
+    let id = device.device_id;
+    let removed = blocking(move || {
+        let removed = devices.revoke(&id).map_err(HostLibraryError::storage)?;
+        if removed {
+            tracing::info!(id = %id, "a device unpaired itself");
+        }
+        Ok(removed)
+    })
+    .await?;
+    if !removed {
+        return Err(ApiError::NotFound);
+    }
+    let mut response = StatusCode::NO_CONTENT.into_response();
+    if let Some(Extension(trust)) = trust {
+        trust.close_after_response();
+        if version <= Version::HTTP_11 {
+            response
+                .headers_mut()
+                .insert(CONNECTION, HeaderValue::from_static("close"));
+        }
+    }
+    Ok(response)
 }
 
 async fn sync_state(State(state): State<AppState>) -> Result<Response, ApiError> {
@@ -587,7 +640,9 @@ pub(crate) fn error_response(status: StatusCode, message: &str) -> Response {
 
 enum ApiError {
     BadRequest(String),
-    Forbidden(&'static str),
+    /// 403 with a [`PairRefused`] body. Only for a device that presented
+    /// the right pairing secret.
+    PairRefused(PairRefusedReason),
     NotFound,
     /// A route's own limit is reached: 503 with `Retry-After`.
     Busy,
@@ -604,7 +659,14 @@ impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         match self {
             ApiError::BadRequest(message) => error_response(StatusCode::BAD_REQUEST, &message),
-            ApiError::Forbidden(message) => error_response(StatusCode::FORBIDDEN, message),
+            ApiError::PairRefused(reason) => (
+                StatusCode::FORBIDDEN,
+                Json(PairRefused {
+                    error: "pairing was not approved".into(),
+                    reason,
+                }),
+            )
+                .into_response(),
             ApiError::NotFound => error_response(StatusCode::NOT_FOUND, "not found"),
             ApiError::Busy => limits::busy(),
             ApiError::Library(HostLibraryError::Unsupported) => {

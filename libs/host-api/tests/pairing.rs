@@ -12,8 +12,8 @@ use spiral_host_api::{
     PairingConfirm, PairingWindow, ServeConfig, WindowStatus, DEVICES_FILE,
 };
 use spiral_sync::{
-    ChangesResponse, HostState, LibraryId, PairResponse, PairingInvite, PairingSecret, Rev,
-    Snapshot, SyncCursor,
+    ChangesResponse, HostState, LibraryId, PairRefused, PairRefusedReason, PairResponse,
+    PairingInvite, PairingSecret, Rev, Snapshot, SyncCursor,
 };
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -416,7 +416,7 @@ async fn a_declined_http2_pairing_gets_its_answer_then_closes() {
     assert_eq!(status, 403);
     assert_eq!(
         serde_json::from_slice::<Value>(&body).unwrap(),
-        json!({ "error": "pairing was not approved" })
+        json!({ "error": "pairing was not approved", "reason": "declined" })
     );
     tokio::time::timeout(Duration::from_secs(5), connection)
         .await
@@ -573,6 +573,12 @@ async fn a_decline_is_403_and_closes_the_window() {
     answer.send(false).unwrap();
     let reply = pairing.await.unwrap();
     assert_eq!(reply.status, 403, "{}", reply.body);
+    assert_eq!(
+        reply.json(),
+        json!({ "error": "pairing was not approved", "reason": "declined" })
+    );
+    let refused: PairRefused = serde_json::from_str(&reply.body).unwrap();
+    assert_eq!(refused.reason, PairRefusedReason::Declined);
 
     assert_eq!(host.window.status(), WindowStatus::Closed);
     assert_eq!(close_reason(&host), Some(CloseReason::Declined));
@@ -597,7 +603,9 @@ async fn no_answer_in_time_is_a_decline() {
     let pairing = tokio::spawn(async move { pair_on(&mut io, &secret, "Phone").await });
     // Held, never answered.
     let _unanswered = host.next_ask().await;
-    assert_eq!(pairing.await.unwrap().status, 403);
+    let reply = pairing.await.unwrap();
+    assert_eq!(reply.status, 403);
+    assert_eq!(reply.json()["reason"], "timed_out");
     assert_eq!(host.window.status(), WindowStatus::Closed);
     assert_eq!(close_reason(&host), Some(CloseReason::NotConfirmed));
 }
@@ -671,6 +679,85 @@ async fn a_slow_confirmation_outlives_the_untrusted_timeout() {
     let paired: PairResponse = serde_json::from_str(&reply.body).unwrap();
     // The same connection carries on.
     assert_eq!(sync_state(&mut io, &paired.token).await, 200);
+}
+
+async fn unpair_self(io: &mut TlsStream<TcpStream>, token: Option<&str>) -> Option<Reply> {
+    send(io, "DELETE", "/v1/devices/self", token, None).await;
+    read_reply(io).await
+}
+
+/// `DELETE /v1/devices/self` removes the caller's own device and nothing
+/// else, and its token stops working at once.
+#[tokio::test]
+async fn a_device_unpairs_itself_and_only_itself() {
+    let host = start(Setup::default()).await;
+    let phone: PairResponse =
+        serde_json::from_str(&pair(&host, &host.open(), "Phone").await.body).unwrap();
+    let tablet: PairResponse =
+        serde_json::from_str(&pair(&host, &host.open(), "Tablet").await.body).unwrap();
+    let mut changes = host.devices.subscribe();
+    changes.mark_unchanged();
+
+    // No token, or a wrong one: 401, nothing removed.
+    for token in [None, Some("not-a-token")] {
+        let reply = unpair_self(&mut host.connect().await, token).await.unwrap();
+        assert_eq!(reply.status, 401);
+    }
+    assert_eq!(host.devices.list().unwrap().len(), 2);
+
+    let mut io = host.connect().await;
+    assert_eq!(sync_state(&mut io, &phone.token).await, 200);
+    let reply = unpair_self(&mut io, Some(&phone.token)).await.unwrap();
+    assert_eq!(reply.status, 204, "{}", reply.body);
+    assert!(reply.closes());
+    assert!(closes_within(&mut io, Duration::from_secs(2)).await);
+    assert!(changes.has_changed().unwrap());
+
+    let left = host.devices.list().unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].id, tablet.device_id);
+    assert_eq!(
+        sync_state(&mut host.connect().await, &phone.token).await,
+        401
+    );
+    assert_eq!(
+        sync_state(&mut host.connect().await, &tablet.token).await,
+        200
+    );
+    // Once gone, the token is just a wrong one.
+    let reply = unpair_self(&mut host.connect().await, Some(&phone.token))
+        .await
+        .unwrap();
+    assert_eq!(reply.status, 401);
+    assert_eq!(host.devices.list().unwrap().len(), 1);
+}
+
+/// A valid token for no paired device (a development token) has nothing
+/// to remove: 404.
+#[tokio::test]
+async fn unpairing_a_token_with_no_device_is_404() {
+    let dir = tempfile::tempdir().unwrap();
+    let devices = Arc::new(DeviceStore::open(dir.path()).unwrap());
+    devices.issue("Phone").unwrap();
+    let app = router(
+        HostApi::new(
+            StateOnly,
+            spiral_host_api::DevTokenAuth::new("dev-token"),
+            std::env::temp_dir().join("spiral-host-api-unused-cache"),
+        )
+        .with_pairing(Pairing::new(
+            Arc::new(PairingWindow::default()),
+            Arc::clone(&devices),
+            ApproveEveryDevice,
+            HOST_NAME,
+        )),
+    );
+    let request = Request::delete("/v1/devices/self")
+        .header("authorization", "Bearer dev-token")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(call(&app, request).await, StatusCode::NOT_FOUND);
+    assert_eq!(devices.list().unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -922,7 +1009,13 @@ async fn the_window_state_is_hidden_without_the_secret() {
     };
     let probe_all = async |app: &Router| {
         for probe in probes() {
-            assert_eq!(call(app, probe).await, StatusCode::UNAUTHORIZED);
+            let response = app.clone().oneshot(probe).await.unwrap();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+            let body = axum::body::to_bytes(response.into_body(), 1 << 16)
+                .await
+                .unwrap();
+            // The same bare 401 as any route: no reason, nothing of the window.
+            assert_eq!(&body[..], br#"{"error":"unauthorized"}"#);
         }
     };
 
@@ -1108,9 +1201,11 @@ async fn reopen_or_close_during_confirmation_issues_nothing() {
             host.window.close();
             None
         };
-        answer.send(true).unwrap();
+        // The device was told already; the answer may find no one waiting.
+        let _ = answer.send(true);
         let reply = pairing.await.unwrap();
         assert_eq!(reply.status, 403, "{}", reply.body);
+        assert_eq!(reply.json()["reason"], "window_closed");
         assert!(host.devices.list().unwrap().is_empty());
         if let Some(fresh) = fresh {
             assert!(matches!(host.window.status(), WindowStatus::Open { .. }));
@@ -1121,6 +1216,35 @@ async fn reopen_or_close_during_confirmation_issues_nothing() {
             answer.send(false).unwrap();
             assert_eq!(pairing.await.unwrap().status, 403);
         }
+    }
+}
+
+/// A device waiting for the user hears `window_closed` as soon as the host
+/// closes or reopens the window, not after the confirm timeout.
+#[tokio::test]
+async fn a_close_during_confirmation_answers_at_once() {
+    let host = start(Setup {
+        approve_all: false,
+        ..Setup::default()
+    })
+    .await;
+    for reopen in [false, true] {
+        let secret = host.open();
+        let mut io = host.connect().await;
+        let pairing = tokio::spawn(async move { pair_on(&mut io, &secret, "Phone").await });
+        let (_, _unanswered) = host.next_ask().await;
+        if reopen {
+            host.open();
+        } else {
+            host.window.close();
+        }
+        let reply = tokio::time::timeout(Duration::from_secs(5), pairing)
+            .await
+            .expect("answered well before the 60 s confirm timeout")
+            .unwrap();
+        assert_eq!(reply.status, 403);
+        assert_eq!(reply.json()["reason"], "window_closed");
+        assert!(host.devices.list().unwrap().is_empty());
     }
 }
 

@@ -1681,6 +1681,12 @@ export async function relocateLibrary(
 /** Emitted with the new {@link LibraryHostStatus} whenever it changes. */
 export const LIBRARY_HOST_STATUS_EVENT = "library-host://status";
 
+/**
+ * Emitted when a paired device is added or removed, by anyone: pairing,
+ * revoking here, or a device unpairing itself.
+ */
+export const LIBRARY_HOST_DEVICES_EVENT = "library-host://devices";
+
 export async function getLibraryHostStatus(): Promise<LibraryHostStatus> {
   return invoke<LibraryHostStatus>("get_library_host_status");
 }

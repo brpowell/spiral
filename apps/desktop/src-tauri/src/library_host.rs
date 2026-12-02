@@ -20,13 +20,14 @@ use crate::settings;
 use advertise::{Advertisement, Advertising, HostAdvertiser};
 use serde::Serialize;
 use socket2::{Domain, Protocol, Socket, Type};
+use spiral_host_api::advertise::{self as lan, InterfaceAddress};
 use spiral_host_api::{
     router, serve_tls, DeviceAuth, DeviceStore, DeviceStoreError, HostApi, HostIdentity,
     IdentityError, PairedDevice, Pairing, PairingConfirm, PairingWindow, ServeConfig,
     SqliteHostLibrary,
 };
 use std::io;
-use std::net::{IpAddr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -50,6 +51,11 @@ const FALLBACK_PORTS: u16 = 9;
 
 /// Emitted with the [`HostStatus`] whenever it changes.
 pub const STATUS_EVENT: &str = "library-host://status";
+
+/// Emitted, with no payload, when a device is added or removed: paired,
+/// revoked here, or unpaired from the device itself. Settings reloads its
+/// list.
+pub const DEVICES_EVENT: &str = "library-host://devices";
 
 /// In the app data folder: the TLS key and `devices.db`. Never in the
 /// Spiral folder, which is copied along with the library.
@@ -228,6 +234,8 @@ pub struct LibraryHost {
     /// Whether the running server has an IPv6 socket, for [`status`](Self::status).
     listening_v6: AtomicBool,
     on_status: Box<dyn Fn(&HostStatus) + Send + Sync>,
+    /// Told when a device is added or removed, once the store is open.
+    on_devices: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl LibraryHost {
@@ -253,8 +261,15 @@ impl LibraryHost {
             }),
             listening_v6: AtomicBool::new(false),
             on_status: Box::new(on_status),
+            on_devices: None,
             advertiser: None,
         }
+    }
+
+    /// Calls `on_devices` whenever a device is added or removed, by anyone.
+    pub fn with_devices_listener(mut self, on_devices: impl Fn() + Send + Sync + 'static) -> Self {
+        self.on_devices = Some(Arc::new(on_devices));
+        self
     }
 
     /// Advertises the server on the LAN while it runs.
@@ -333,6 +348,16 @@ impl LibraryHost {
         let store = tokio::task::spawn_blocking(move || DeviceStore::open(&dir))
             .await
             .map_err(|e| HostError::other(e.to_string()))??;
+        if let Some(on_devices) = &self.on_devices {
+            let on_devices = Arc::clone(on_devices);
+            let mut changes = store.subscribe();
+            // Ends with the store, which lives as long as the host.
+            tokio::spawn(async move {
+                while changes.changed().await.is_ok() {
+                    on_devices();
+                }
+            });
+        }
         Ok(Arc::clone(slot.insert(Arc::new(store))))
     }
 
@@ -632,28 +657,34 @@ impl axum::serve::Listener for LanListener {
     }
 }
 
-/// This machine's addresses a device on the LAN can reach: not loopback or
-/// link-local, IPv4 first, then unique-local and global IPv6, at most
-/// [`MAX_ADDRESSES`]. IPv6 only when the listener has it.
+/// This machine's addresses a device on the LAN can reach, read from the
+/// OS: see [`pick_lan_addresses`].
 fn lan_addresses(v6: bool) -> Vec<String> {
-    let mut addresses: Vec<IpAddr> = if_addrs::get_if_addrs()
-        .unwrap_or_default()
-        .into_iter()
-        .map(|interface| interface.ip())
-        .filter(|ip| is_lan_address(ip) && (v6 || ip.is_ipv4()))
-        .collect();
+    pick_lan_addresses(v6, &lan::system_interface_addresses())
+}
+
+/// The addresses Settings shows and codes list, from `interfaces`: those
+/// host-api's one filter keeps ([`lan::lan_addresses`]: never
+/// loopback, link-local, a tunnel's or a VPN's), IPv4 first, then
+/// unique-local and global IPv6, at most [`MAX_ADDRESSES`]. IPv6 only when
+/// the listener has it.
+fn pick_lan_addresses(v6: bool, interfaces: &[InterfaceAddress]) -> Vec<String> {
+    let mut listen = vec![IpAddr::V4(Ipv4Addr::UNSPECIFIED)];
+    if v6 {
+        listen.push(IpAddr::V6(Ipv6Addr::UNSPECIFIED));
+    }
+    let mut addresses = lan::lan_addresses(&listen, interfaces);
     addresses.sort_by_key(|ip| match ip {
         IpAddr::V4(_) => 0,
         IpAddr::V6(v6) if (v6.segments()[0] & 0xfe00) == 0xfc00 => 1,
         IpAddr::V6(_) => 2,
     });
-    addresses.dedup();
     addresses.truncate(MAX_ADDRESSES);
     addresses.iter().map(IpAddr::to_string).collect()
 }
 
 fn is_lan_address(ip: &IpAddr) -> bool {
-    spiral_host_api::advertise::is_lan_address(ip)
+    lan::is_lan_address(ip)
 }
 
 /// The host's settings in `settings.json`, with the library from the
@@ -721,7 +752,13 @@ pub fn init(app: &AppHandle) -> Result<(), String> {
                 let _ = emitter.emit(STATUS_EVENT, status);
             },
         )
-        .with_advertiser(advertise::Bonjour),
+        .with_advertiser(advertise::Bonjour)
+        .with_devices_listener({
+            let emitter = app.clone();
+            move || {
+                let _ = emitter.emit(DEVICES_EVENT, ());
+            }
+        }),
     );
     let emitter = app.clone();
     add_device::forward_window_events(host.pairing_window(), move |event| {

@@ -16,7 +16,7 @@
 
 use crate::devices::DeviceStore;
 use ring::rand::{SecureRandom, SystemRandom};
-use spiral_sync::PairingSecret;
+use spiral_sync::{PairRefusedReason, PairingSecret};
 use std::fmt;
 use std::future::Future;
 use std::io;
@@ -161,6 +161,12 @@ impl State {
     fn close(&mut self, reason: CloseReason) {
         self.phase = Phase::Closed;
         self.close_reason = Some(reason);
+    }
+
+    /// Whether the window `generation` opened still confirms: not closed or
+    /// reopened since.
+    fn is_claimed_by(&self, generation: u64) -> bool {
+        self.generation == generation && matches!(self.phase, Phase::Confirming { .. })
     }
 }
 
@@ -340,15 +346,13 @@ impl PairingWindow {
     /// Whether the window `generation` opened still confirms: not closed or
     /// reopened since.
     fn still_claimed(&self, generation: u64) -> bool {
-        let state = self.state();
-        state.generation == generation && matches!(state.phase, Phase::Confirming { .. })
+        self.state().is_claimed_by(generation)
     }
 
     /// Closes the window `generation` opened, if it still confirms.
     fn close_claimed(&self, generation: u64, reason: CloseReason) -> bool {
         let mut state = self.state();
-        let current =
-            state.generation == generation && matches!(state.phase, Phase::Confirming { .. });
+        let current = state.is_claimed_by(generation);
         if current {
             state.close(reason);
             self.publish(&state);
@@ -364,31 +368,59 @@ pub(crate) struct Claim {
     finished: bool,
 }
 
-/// The user's answer to a [`Claim`]: `None` when they didn't answer in time.
-pub(crate) type Answer = Option<bool>;
+/// How the wait for the user ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Answer {
+    Approved,
+    Declined,
+    /// No answer within [`confirm_timeout`](PairingConfig::confirm_timeout).
+    TimedOut,
+    /// The host closed or reopened the window first (see
+    /// [`Claim::window_left`]).
+    WindowLeft,
+}
 
 impl Claim {
-    /// Settles the user's answer. A decline, or no answer, closes the window
-    /// with that reason. An approval keeps it busy while the device is
-    /// stored, and returns the [`Approval`] that closes it. `None` when the
-    /// pairing must not go on: refused, or the host closed or reopened the
-    /// window since the secret was accepted.
-    pub fn answer(mut self, answer: Answer) -> Option<Approval> {
+    /// Resolves once the window is no longer this claim's: the host closed
+    /// or reopened it. A pairing waiting for the user stops waiting then.
+    pub async fn window_left(&self) {
+        let mut changes = self.window.subscribe();
+        let _ = changes
+            .wait_for(|state| {
+                state.generation != self.generation || state.status != WindowStatus::Confirming
+            })
+            .await;
+    }
+
+    /// Settles the answer. A decline, or no answer, closes the window with
+    /// that reason. An approval keeps it busy, and returns the [`Approval`]
+    /// that stores the device and closes it. `Err` says why the pairing must
+    /// not go on. An approval for a window the host closed or reopened since
+    /// the secret was accepted is [`PairRefusedReason::WindowClosed`], and
+    /// so is no answer: the host moved on before time ran out. A decline is
+    /// [`PairRefusedReason::Declined`] either way: the user said no.
+    pub fn answer(mut self, answer: Answer) -> Result<Approval, PairRefusedReason> {
         self.finished = true;
-        let reason = match answer {
-            Some(true) => {
-                let current = self.window.still_claimed(self.generation);
-                return current.then(|| Approval {
-                    window: Arc::clone(&self.window),
-                    generation: self.generation,
-                    paired: false,
-                });
+        let (reason, refused) = match answer {
+            Answer::Approved => {
+                if self.window.still_claimed(self.generation) {
+                    return Ok(Approval {
+                        window: Arc::clone(&self.window),
+                        generation: self.generation,
+                        settled: false,
+                    });
+                }
+                return Err(PairRefusedReason::WindowClosed);
             }
-            Some(false) => CloseReason::Declined,
-            None => CloseReason::NotConfirmed,
+            Answer::Declined => (CloseReason::Declined, PairRefusedReason::Declined),
+            Answer::TimedOut => (CloseReason::NotConfirmed, PairRefusedReason::TimedOut),
+            Answer::WindowLeft => return Err(PairRefusedReason::WindowClosed),
         };
-        self.window.close_claimed(self.generation, reason);
-        None
+        let current = self.window.close_claimed(self.generation, reason);
+        if !current && answer == Answer::TimedOut {
+            return Err(PairRefusedReason::WindowClosed);
+        }
+        Err(refused)
     }
 }
 
@@ -403,41 +435,51 @@ impl Drop for Claim {
     }
 }
 
-/// An approved [`Claim`] while the device is stored. Closes the window as
-/// [`CloseReason::Paired`] on [`paired`](Self::paired), or as
-/// [`CloseReason::Failed`] if dropped first.
-///
-/// The host may close or reopen the window while the device is stored. The
-/// device may be handed its token only if [`paired`](Self::paired) returns
-/// `true`.
+/// An approved [`Claim`], until [`store`](Self::store) adds the device.
+/// Dropped unused, it closes the window as [`CloseReason::Failed`].
 pub(crate) struct Approval {
     window: Arc<PairingWindow>,
     generation: u64,
-    paired: bool,
+    settled: bool,
+}
+
+/// Why [`Approval::store`] stored nothing.
+#[derive(Debug)]
+pub(crate) enum StoreError<E> {
+    /// The host closed or reopened the window since the secret was accepted.
+    WindowClosed,
+    /// Storing failed. The window closed as [`CloseReason::Failed`].
+    Failed(E),
 }
 
 impl Approval {
-    /// Whether the window is still the one the secret opened, so storing
-    /// the device may go ahead. Checked again by [`paired`](Self::paired).
-    pub fn is_current(&self) -> bool {
-        self.window.still_claimed(self.generation)
-    }
-
-    /// The device was stored: closes the window as paired, checking under
-    /// the window's lock that it is still the one the secret opened. `false`
-    /// if the host closed or reopened it meanwhile: the pairing is refused,
-    /// and the caller must remove the device it stored.
-    #[must_use]
-    pub fn paired(mut self) -> bool {
-        self.paired = true;
-        self.window
-            .close_claimed(self.generation, CloseReason::Paired)
+    /// Stores the device with `store` and closes the window as paired, as
+    /// one step under the window's lock: the host can't close or reopen the
+    /// window in between, so a device is stored only by a pairing that
+    /// closes as [`CloseReason::Paired`], and a pairing refused for any
+    /// reason leaves no device behind. `store` runs only while the window
+    /// is still the one the secret opened, and must be quick: it blocks
+    /// everything else that touches the window.
+    pub fn store<T, E>(mut self, store: impl FnOnce() -> Result<T, E>) -> Result<T, StoreError<E>> {
+        self.settled = true;
+        let mut state = self.window.state();
+        if !state.is_claimed_by(self.generation) {
+            return Err(StoreError::WindowClosed);
+        }
+        let stored = store();
+        state.close(if stored.is_ok() {
+            CloseReason::Paired
+        } else {
+            CloseReason::Failed
+        });
+        self.window.publish(&state);
+        stored.map_err(StoreError::Failed)
     }
 }
 
 impl Drop for Approval {
     fn drop(&mut self) {
-        if !self.paired {
+        if !self.settled {
             self.window
                 .close_claimed(self.generation, CloseReason::Failed);
         }
@@ -528,6 +570,10 @@ mod tests {
         window.subscribe().borrow().close_reason
     }
 
+    fn store(approval: Approval) -> Result<(), StoreError<()>> {
+        approval.store(|| Ok(()))
+    }
+
     #[test]
     fn a_new_window_is_closed() {
         let window = window(PairingConfig::default());
@@ -547,7 +593,7 @@ mod tests {
         ));
         // Without the secret, confirming looks the same as closed.
         assert!(matches!(window.claim(&wrong()), Err(ClaimError::Closed)));
-        assert!(claim.answer(Some(true)).unwrap().paired());
+        assert!(store(claim.answer(Answer::Approved).unwrap()).is_ok());
         assert_eq!(window.status(), WindowStatus::Closed);
         assert!(matches!(
             window.claim(&opened.secret),
@@ -571,13 +617,19 @@ mod tests {
         let second = window.open().unwrap();
         assert_ne!(first.secret, second.secret);
         // The old claim can't close the new window, and is told so.
-        assert!(claim.answer(Some(true)).is_none());
+        assert!(matches!(
+            claim.answer(Answer::Approved),
+            Err(PairRefusedReason::WindowClosed)
+        ));
         assert!(matches!(window.status(), WindowStatus::Open { .. }));
         assert!(matches!(
             window.claim(&first.secret),
             Err(ClaimError::WrongSecret)
         ));
-        window.claim(&second.secret).unwrap().answer(Some(false));
+        let _ = window
+            .claim(&second.secret)
+            .unwrap()
+            .answer(Answer::Declined);
     }
 
     #[test]
@@ -586,7 +638,10 @@ mod tests {
         let opened = window.open().unwrap();
         let claim = window.claim(&opened.secret).unwrap();
         window.close();
-        assert!(claim.answer(Some(true)).is_none());
+        assert!(matches!(
+            claim.answer(Answer::Approved),
+            Err(PairRefusedReason::WindowClosed)
+        ));
         assert_eq!(window.status(), WindowStatus::Closed);
         assert_eq!(reason(&window), Some(CloseReason::Closed));
     }
@@ -642,7 +697,7 @@ mod tests {
         let claim = window.claim(&opened.secret).unwrap();
         tokio::time::advance(Duration::from_secs(30)).await;
         assert_eq!(window.status(), WindowStatus::Confirming);
-        assert!(claim.answer(Some(true)).is_some());
+        assert!(claim.answer(Answer::Approved).is_ok());
     }
 
     #[test]
@@ -680,7 +735,7 @@ mod tests {
 
         let claim = window.claim(&opened.secret).unwrap();
         assert_eq!(changes.borrow_and_update().status, WindowStatus::Confirming);
-        assert!(claim.answer(Some(true)).unwrap().paired());
+        assert!(store(claim.answer(Answer::Approved).unwrap()).is_ok());
         let state = *changes.borrow_and_update();
         assert_eq!(state.status, WindowStatus::Closed);
         assert_eq!(state.close_reason, Some(CloseReason::Paired));
@@ -691,20 +746,62 @@ mod tests {
     #[test]
     fn each_answer_closes_with_its_reason() {
         let window = window(PairingConfig::default());
-        let cases: [(Answer, CloseReason); 2] = [
-            (Some(false), CloseReason::Declined),
-            (None, CloseReason::NotConfirmed),
+        let cases = [
+            (
+                Answer::Declined,
+                CloseReason::Declined,
+                PairRefusedReason::Declined,
+            ),
+            (
+                Answer::TimedOut,
+                CloseReason::NotConfirmed,
+                PairRefusedReason::TimedOut,
+            ),
         ];
-        for (answer, expected) in cases {
+        for (answer, expected, refused) in cases {
             let opened = window.open().unwrap();
-            assert!(window
-                .claim(&opened.secret)
-                .unwrap()
-                .answer(answer)
-                .is_none());
+            assert_eq!(
+                window.claim(&opened.secret).unwrap().answer(answer).err(),
+                Some(refused)
+            );
             assert_eq!(window.status(), WindowStatus::Closed);
             assert_eq!(reason(&window), Some(expected));
         }
+    }
+
+    #[test]
+    fn answers_after_the_host_closed_the_window_say_so() {
+        let window = window(PairingConfig::default());
+        let cases = [
+            (Answer::Approved, PairRefusedReason::WindowClosed),
+            (Answer::TimedOut, PairRefusedReason::WindowClosed),
+            (Answer::WindowLeft, PairRefusedReason::WindowClosed),
+            // The user said no, whatever the window did meanwhile.
+            (Answer::Declined, PairRefusedReason::Declined),
+        ];
+        for (answer, refused) in cases {
+            let opened = window.open().unwrap();
+            let claim = window.claim(&opened.secret).unwrap();
+            window.close();
+            assert_eq!(claim.answer(answer).err(), Some(refused));
+            assert_eq!(reason(&window), Some(CloseReason::Closed));
+        }
+    }
+
+    #[tokio::test]
+    async fn window_left_resolves_on_close_or_reopen_only() {
+        let window = window(PairingConfig::default());
+        let opened = window.open().unwrap();
+        let claim = window.claim(&opened.secret).unwrap();
+        let waiting = tokio::time::timeout(Duration::from_millis(20), claim.window_left()).await;
+        assert!(waiting.is_err(), "still confirming");
+        window.open().unwrap();
+        tokio::time::timeout(Duration::from_secs(1), claim.window_left())
+            .await
+            .unwrap();
+        drop(claim);
+        // The new window is left alone.
+        assert!(matches!(window.status(), WindowStatus::Open { .. }));
     }
 
     #[test]
@@ -714,7 +811,7 @@ mod tests {
         let approval = window
             .claim(&opened.secret)
             .unwrap()
-            .answer(Some(true))
+            .answer(Answer::Approved)
             .unwrap();
         assert_eq!(window.status(), WindowStatus::Confirming);
         assert!(matches!(
@@ -767,7 +864,10 @@ mod tests {
     fn closing_keeps_the_reason_of_a_window_already_closed() {
         let window = window(PairingConfig::default());
         let opened = window.open().unwrap();
-        window.claim(&opened.secret).unwrap().answer(Some(false));
+        let _ = window
+            .claim(&opened.secret)
+            .unwrap()
+            .answer(Answer::Declined);
         let generation = window.subscribe().borrow().generation;
         window.close();
         let state = *window.subscribe().borrow();
@@ -781,17 +881,22 @@ mod tests {
     }
 
     #[test]
-    fn a_close_after_approval_refuses_the_pairing() {
+    fn a_close_after_approval_refuses_the_pairing_and_stores_nothing() {
         let window = window(PairingConfig::default());
         let opened = window.open().unwrap();
         let approval = window
             .claim(&opened.secret)
             .unwrap()
-            .answer(Some(true))
+            .answer(Answer::Approved)
             .unwrap();
         window.close();
-        assert!(!approval.is_current());
-        assert!(!approval.paired());
+        let mut called = false;
+        let stored = approval.store(|| {
+            called = true;
+            Ok::<_, ()>(())
+        });
+        assert!(matches!(stored, Err(StoreError::WindowClosed)));
+        assert!(!called, "nothing is stored for a closed window");
         assert_eq!(reason(&window), Some(CloseReason::Closed));
     }
 
@@ -802,13 +907,32 @@ mod tests {
         let approval = window
             .claim(&first.secret)
             .unwrap()
-            .answer(Some(true))
+            .answer(Answer::Approved)
             .unwrap();
         let second = window.open().unwrap();
-        assert!(!approval.paired());
+        assert!(matches!(store(approval), Err(StoreError::WindowClosed)));
         assert!(matches!(window.status(), WindowStatus::Open { .. }));
         assert_eq!(reason(&window), None);
-        window.claim(&second.secret).unwrap().answer(Some(false));
+        let _ = window
+            .claim(&second.secret)
+            .unwrap()
+            .answer(Answer::Declined);
+    }
+
+    #[test]
+    fn a_failed_store_closes_the_window_as_failed() {
+        let window = window(PairingConfig::default());
+        let opened = window.open().unwrap();
+        let approval = window
+            .claim(&opened.secret)
+            .unwrap()
+            .answer(Answer::Approved)
+            .unwrap();
+        assert!(matches!(
+            approval.store(|| Err::<(), _>("disk full")),
+            Err(StoreError::Failed("disk full"))
+        ));
+        assert_eq!(reason(&window), Some(CloseReason::Failed));
     }
 
     #[test]

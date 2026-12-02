@@ -22,7 +22,6 @@ dependencies = [
  "gtk",
  "hex",
  "id3",
- "if-addrs",
  "image",
  "javascriptcore-rs",
  "libc",
@@ -5761,6 +5760,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "unicode-general-category",
+ "unicode-segmentation",
 ]
 
 [[package]]
