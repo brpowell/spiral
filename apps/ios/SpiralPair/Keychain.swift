@@ -12,7 +12,8 @@ struct SavedHost: Codable, Equatable {
 
 /// The saved host, as one generic password item that stays on this device.
 struct HostKeychain {
-    var service = "com.spiralpowered.music.ios.host"
+    /// `<bundle id>.host`, so it follows the bundle id.
+    var service = (Bundle.main.bundleIdentifier ?? "com.spiralpowered.music") + ".host"
     var account = "paired-host"
 
     private var query: [CFString: Any] {

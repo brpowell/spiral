@@ -117,6 +117,11 @@ final class ScannedCodeTests: XCTestCase {
         keychain.delete()
         XCTAssertNil(keychain.load())
     }
+
+    func testKeychainServiceFollowsTheBundleId() {
+        // The tests run inside the app, so this is the app's bundle id.
+        XCTAssertEqual(HostKeychain().service, "com.spiralpowered.music.host")
+    }
 }
 
 private func base64Std(_ url: String) -> String {
