@@ -28,6 +28,7 @@ import type {
   LibraryHostStatus,
   PairedDevice,
   PairingInvite,
+  ReconnectCode,
 } from "@/types/libraryHost";
 import type {
   LibraryDestinationInfo,
@@ -1713,6 +1714,14 @@ export const PAIRING_REQUEST_EVENT = "library-host://pairing-request";
  */
 export async function openPairingWindow(): Promise<PairingInvite> {
   return invoke<PairingInvite>("open_pairing_window");
+}
+
+/**
+ * Reconnect a device: the running host's addresses and pin as a QR code. No
+ * secret, and no pairing window opens. Rejects with a `LibraryHostError`.
+ */
+export async function getReconnectCode(): Promise<ReconnectCode> {
+  return invoke<ReconnectCode>("get_reconnect_code");
 }
 
 /** Closes the window opened as `generation`; a later one is left open. */

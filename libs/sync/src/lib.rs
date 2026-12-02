@@ -7,7 +7,9 @@
 //! two a client needs; the host runs it on every changes request too.
 //!
 //! Pairing (`PairingInvite`, `PairRequest`, `PairResponse`) is how a client
-//! gets the host's key pin and its own bearer token in the first place.
+//! gets the host's key pin and its own bearer token in the first place. A
+//! `ReconnectCode` tells a paired client where its host is now, without
+//! pairing again.
 //! [`discovery`] is how a paired client finds its host again on the LAN: a
 //! hint only, never trusted as identity.
 //!
@@ -27,9 +29,9 @@ mod records;
 
 pub use ids::{LibraryId, Rev};
 pub use pairing::{
-    clean_device_name, InviteError, PairRequest, PairResponse, PairingInvite, PairingSecret,
-    INVITE_URI_PREFIX, MAX_DEVICE_NAME_CHARS, MAX_INVITE_HOSTS, MAX_MARKS_PER_CHARACTER,
-    PAIRING_VERSION,
+    clean_device_name, local_host_name, InviteError, PairRequest, PairResponse, PairingInvite,
+    PairingSecret, ReconnectCode, ScannedCode, INVITE_URI_PREFIX, MAX_DEVICE_NAME_CHARS,
+    MAX_INVITE_HOSTS, MAX_MARKS_PER_CHARACTER, PAIRING_VERSION, RECONNECT_URI_PREFIX,
 };
 pub use plan::{plan_sync, ResnapshotReason, SyncAction};
 pub use protocol::{Change, ChangeSet, ChangesResponse, HostState, Snapshot, SyncCursor};
