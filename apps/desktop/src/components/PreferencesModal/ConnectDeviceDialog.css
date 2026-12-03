@@ -4,7 +4,7 @@
  */
 /* Wider than the shared sizes: the code and the text sit side by side. */
 .modal-panel.connect-device-panel {
-  width: min(620px, 100%);
+  width: min(660px, 100%);
 }
 
 .connect-device {
