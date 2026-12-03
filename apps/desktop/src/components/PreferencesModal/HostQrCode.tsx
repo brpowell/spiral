@@ -22,7 +22,7 @@ const CARD_RADIUS = 2.4;
  * How much of the card's edge shows below its face, in modules: its
  * thickness. A shadow alone vanishes on a dark dialog; the edge doesn't.
  */
-const CARD_EDGE = 0.9;
+const CARD_EDGE = 0.7;
 /** Room around the card for its edge and shadow, so the canvas never cuts them. */
 const MARGIN = 2.5;
 
