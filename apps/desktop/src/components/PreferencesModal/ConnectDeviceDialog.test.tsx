@@ -124,10 +124,14 @@ describe("ConnectDeviceDialog", () => {
   it("opens the window and shows its QR code", async () => {
     await renderDialog();
     expect(tauri.openPairingWindow).toHaveBeenCalledTimes(1);
-    const qr = screen.getByRole("img", { name: "Connection code" });
-    // Quiet zone of 4 on each side.
-    expect(qr.getAttribute("viewBox")).toBe("0 0 29 29");
-    expect(screen.getByText("Code expires in 2:00")).toBeInTheDocument();
+    // How it's drawn is HostQrCode's business.
+    expect(
+      screen.getByRole("img", { name: "Connection code" }),
+    ).toBeInTheDocument();
+    // A second may tick on a busy machine before this looks.
+    expect(
+      screen.getByText(/^Code expires in (2:00|1:59)$/),
+    ).toBeInTheDocument();
   });
 
   it("counts down to expiry, as a warning at the end", async () => {

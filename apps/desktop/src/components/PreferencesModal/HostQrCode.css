@@ -6,18 +6,41 @@
   height: auto;
   aspect-ratio: 1;
   border-radius: var(--radius-sm, 4px);
-  /* Dark on light in every theme: scanners need the contrast. */
-  --host-qr-ink: #000;
-  --host-qr-accent: #000;
+  /*
+   * Scanners need dark modules on a light ground, so these stay dark in
+   * every theme. The accent is deepened until it reads as dark on white.
+   */
+  --host-qr-accent: color-mix(in oklch, var(--color-accent) 65%, #000);
+  --host-qr-ink: color-mix(in oklch, var(--color-accent) 22%, #05050a);
+  --host-qr-ground: #fff;
 }
 
-/* Deep enough on white for a scanner whatever the accent. */
-.host-qr--brand {
-  --host-qr-accent: color-mix(in oklch, var(--color-accent) 65%, #000);
+/* Feathering takes room past the quiet zone: widen so the code keeps its size. */
+.host-qr--halo {
+  width: min(17.5rem, 100%);
+  --host-qr-ground: color-mix(in oklch, var(--color-accent) 9%, #fff);
+}
+
+/* On the dialog itself: the text colour on the surface, light or dark. */
+.host-qr--surface {
+  --host-qr-accent: var(--color-text-primary);
+  --host-qr-ink: var(--color-text-primary);
+}
+
+.host-qr__ground {
+  fill: var(--host-qr-ground);
 }
 
 .host-qr__modules {
   fill: var(--host-qr-ink);
+}
+
+.host-qr__ink-from {
+  stop-color: var(--host-qr-accent);
+}
+
+.host-qr__ink-to {
+  stop-color: var(--host-qr-ink);
 }
 
 .host-qr__eye {
@@ -31,6 +54,30 @@
 
 .host-qr__logo {
   color: var(--host-qr-accent);
+}
+
+.host-qr--surface .host-qr__logo {
+  color: var(--color-accent);
+}
+
+/* The spiral reveal: each dot grows in, in order out from the brandmark. */
+.host-qr__dot {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: host-qr-dot 420ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+@keyframes host-qr-dot {
+  from {
+    opacity: 0;
+    transform: scale(0.2);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .host-qr__dot {
+    animation: none;
+  }
 }
 
 /* TEMPORARY: development builds only, to compare styles. */

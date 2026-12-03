@@ -18,17 +18,20 @@ function renderCode() {
   return screen.getByRole("img", { name: "Connection code" });
 }
 
+const STYLE_KEY = "spiral.dev.hostQrStyle";
+
 describe("HostQrCode", () => {
   beforeEach(() => {
-    window.localStorage.setItem("spiral.dev.hostQrStyle", "squares");
+    window.localStorage.setItem(STYLE_KEY, "brand");
   });
 
   it("draws the data modules, leaving out the finders and the logo's square", () => {
     const qr = renderCode();
     // Quiet zone of 4 on each side.
     expect(qr.getAttribute("viewBox")).toBe("0 0 29 29");
+    // Only the far corner's module, as a dot.
     expect(qr.querySelector(".host-qr__modules")?.getAttribute("d")).toBe(
-      "M24 24h1v1h-1z",
+      "M24.05 24.5a0.45 0.45 0 1 0 0.9 0a0.45 0.45 0 1 0 -0.9 0z",
     );
     expect(qr.querySelectorAll(".host-qr__eye")).toHaveLength(3);
   });
@@ -40,15 +43,29 @@ describe("HostQrCode", () => {
     expect(logo).toHaveAttribute("width", "3");
   });
 
-  it("cycles through its styles in development builds, and remembers", () => {
+  it("feathers a halo past the quiet zone without moving the code", () => {
+    window.localStorage.setItem(STYLE_KEY, "halo");
     const qr = renderCode();
-    expect(qr).toHaveClass("host-qr--squares");
+    expect(qr).toHaveClass("host-qr--halo");
+    // Six more modules a side for the feather.
+    expect(qr.getAttribute("viewBox")).toBe("0 0 41 41");
+    expect(qr.querySelector(".host-qr__logo")).toHaveAttribute("x", "19");
+  });
+
+  it("reveals the modules one by one, out from the middle", () => {
+    window.localStorage.setItem(STYLE_KEY, "spiral");
+    const dots = renderCode().querySelectorAll(".host-qr__dot");
+    expect(dots).toHaveLength(1);
+    expect(dots[0]).toHaveAttribute("cx", "30.5");
+    expect((dots[0] as SVGElement).style.animationDelay).toMatch(/ms$/);
+  });
+
+  it("cycles through its styles in development builds, and remembers", () => {
+    expect(renderCode()).toHaveClass("host-qr--card");
     fireEvent.click(screen.getByRole("button", { name: /QR style/ }));
-    const dots = screen.getByRole("img", { name: "Connection code" });
-    expect(dots).toHaveClass("host-qr--dots");
-    expect(dots.querySelector(".host-qr__modules")?.getAttribute("d")).toMatch(
-      /^M24\.05 24\.5a/,
+    expect(screen.getByRole("img", { name: "Connection code" })).toHaveClass(
+      "host-qr--halo",
     );
-    expect(window.localStorage.getItem("spiral.dev.hostQrStyle")).toBe("dots");
+    expect(window.localStorage.getItem(STYLE_KEY)).toBe("halo");
   });
 });
