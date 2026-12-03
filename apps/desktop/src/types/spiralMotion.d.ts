@@ -2,9 +2,6 @@
 interface SpiralMotionController {
   play(): void;
   replay(): void;
-  pause(): void;
-  /** Jumps to `beat` and draws it. */
-  seek(beat: number): void;
   setSound(on: boolean): void;
   destroy(): void;
   /** Resolves when the reveal lands on the lockup. */
@@ -27,10 +24,6 @@ interface SpiralMotionOptions {
 interface Window {
   Spiral?: {
     LogoReveal: {
-      mount(el: Element, options?: SpiralMotionOptions): SpiralMotionController;
-    };
-    /** The glyph splits and turns half a turn a beat, over and over. */
-    LogoLoader?: {
       mount(el: Element, options?: SpiralMotionOptions): SpiralMotionController;
     };
   };

@@ -79,11 +79,31 @@
   stroke: none;
 }
 
+/*
+ * The brandmark makes one turn as the code draws in: slow off the mark, quick
+ * through the middle, settling as the last dots land. It dips a little in
+ * size on the way round. Rotation and size are separate properties so each
+ * eases over the whole turn. The duration and centre are set inline.
+ */
 .host-qr__logo {
   color: var(--host-qr-accent);
-  /* The turning brandmark's colours (the motion bundle's). */
-  --spiral-mark: var(--host-qr-accent);
-  --spiral-accent: var(--host-qr-accent);
+  transform-box: view-box;
+  animation-name: host-qr-turn, host-qr-dip;
+  animation-duration: 1320ms;
+  animation-timing-function: cubic-bezier(0.76, 0, 0.24, 1), ease-in-out;
+  animation-fill-mode: both;
+}
+
+@keyframes host-qr-turn {
+  from {
+    rotate: -360deg;
+  }
+}
+
+@keyframes host-qr-dip {
+  50% {
+    scale: 0.9;
+  }
 }
 
 /* The spiral reveal: each dot grows in, in order out from the brandmark. */
@@ -101,7 +121,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .host-qr__dot {
+  .host-qr__dot,
+  .host-qr__logo {
     animation: none;
   }
 }
