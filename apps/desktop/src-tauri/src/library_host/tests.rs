@@ -64,6 +64,8 @@ struct Fixture {
     default_port: u16,
     /// Notified on every device added or removed.
     devices_changed: Arc<tokio::sync::Notify>,
+    /// Every presence change the listener was told of.
+    presence: AsyncMutex<tokio::sync::mpsc::UnboundedReceiver<ConnectedDevices>>,
 }
 
 impl Fixture {
@@ -100,6 +102,7 @@ impl Fixture {
         let sink = Arc::clone(&published);
         let advertised = RecordingAdvertiser::default();
         let devices_changed = Arc::new(tokio::sync::Notify::new());
+        let (presence_sink, presence) = tokio::sync::mpsc::unbounded_channel();
         let host = Arc::new(
             LibraryHost::new(
                 config,
@@ -111,10 +114,14 @@ impl Fixture {
             .with_devices_listener({
                 let changed = Arc::clone(&devices_changed);
                 move || changed.notify_one()
+            })
+            .with_presence_listener(move |connected: &ConnectedDevices| {
+                let _ = presence_sink.send(connected.clone());
             }),
         );
         Fixture {
             devices_changed,
+            presence: AsyncMutex::new(presence),
             tmp,
             settings,
             host,
@@ -122,6 +129,15 @@ impl Fixture {
             advertised,
             default_port,
         }
+    }
+
+    /// The next presence change the listener is told of.
+    async fn next_presence(&self) -> ConnectedDevices {
+        let mut presence = self.presence.lock().await;
+        tokio::time::timeout(Duration::from_secs(2), presence.recv())
+            .await
+            .expect("told of a presence change")
+            .expect("the listener is alive")
     }
 
     fn host_dir(&self) -> PathBuf {
@@ -417,17 +433,24 @@ async fn revoke_goes_through_the_one_shared_store() {
             id: issued.device.id.clone(),
             name: "Bryan's iPhone".into(),
             paired_at_ms: issued.device.created_at_ms,
-            last_seen_at_ms: None,
+            // Pairing counts as being seen.
+            last_seen_at_ms: Some(issued.device.created_at_ms),
         }]
     );
     let auth = DeviceAuth::new(Arc::clone(&store));
     assert!(auth.authenticate(&issued.token).await.is_some());
+    assert_eq!(
+        fx.host.connected_devices().await.connected,
+        std::slice::from_ref(&issued.device.id)
+    );
 
     assert!(fx
         .host
         .revoke_device(issued.device.id.clone())
         .await
         .unwrap());
+    // A revoked device drops out at once.
+    assert!(fx.host.connected_devices().await.connected.is_empty());
     assert!(fx.host.list_devices().await.unwrap().is_empty());
     assert!(auth.authenticate(&issued.token).await.is_none());
     assert!(!fx.host.revoke_device(issued.device.id).await.unwrap());
@@ -444,6 +467,49 @@ async fn device_changes_reach_the_listener() {
     changed().await.expect("told of the new device");
     assert!(store.revoke(&issued.device.id).unwrap());
     changed().await.expect("told of the removed device");
+}
+
+/// The presence event follows the store's tracker, and a stop clears it
+/// whatever was connected.
+#[tokio::test(flavor = "multi_thread")]
+async fn presence_reaches_the_listener_and_clears_on_stop() {
+    let _ports = PORTS.lock().await;
+    let fx = Fixture::new("presence");
+    // Before the store opens there is nothing to report.
+    assert_eq!(
+        fx.host.connected_devices().await,
+        ConnectedDevices::default()
+    );
+    assert_running(&fx.host.apply().await, fx.default_port);
+    let store = fx.host.devices().await.unwrap();
+    let issued = store.issue("iPhone").unwrap();
+    assert!(fx.host.connected_devices().await.connected.is_empty());
+
+    let auth = DeviceAuth::new(Arc::clone(&store));
+    assert!(auth.authenticate(&issued.token).await.is_some());
+    let connected = ConnectedDevices {
+        connected: vec![issued.device.id.clone()],
+    };
+    assert_eq!(fx.next_presence().await, connected);
+    assert_eq!(fx.host.connected_devices().await, connected);
+
+    fx.host.stop().await;
+    assert_eq!(fx.next_presence().await, ConnectedDevices::default());
+    assert_eq!(
+        fx.host.connected_devices().await,
+        ConnectedDevices::default()
+    );
+}
+
+#[test]
+fn connected_devices_serialize_as_a_list_of_ids() {
+    let connected = ConnectedDevices {
+        connected: vec!["a".into(), "b".into()],
+    };
+    assert_eq!(
+        serde_json::to_value(&connected).unwrap(),
+        serde_json::json!({ "connected": ["a", "b"] })
+    );
 }
 
 #[test]

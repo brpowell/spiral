@@ -57,6 +57,10 @@ pub const STATUS_EVENT: &str = "library-host://status";
 /// list.
 pub const DEVICES_EVENT: &str = "library-host://devices";
 
+/// Emitted with [`ConnectedDevices`] whenever the set of connected devices
+/// changes, and with none when the host stops.
+pub const PRESENCE_EVENT: &str = "library-host://presence";
+
 /// In the app data folder: the TLS key and `devices.db`. Never in the
 /// Spiral folder, which is copied along with the library.
 const HOST_DIR_NAME: &str = "host";
@@ -171,6 +175,27 @@ impl From<PairedDevice> for PairedDeviceInfo {
     }
 }
 
+/// The paired devices connected right now: those with a request in flight
+/// or one within host-api's idle window (see
+/// [`DevicePresence`](spiral_host_api::DevicePresence)).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectedDevices {
+    /// Device ids, sorted.
+    pub connected: Vec<String>,
+}
+
+impl ConnectedDevices {
+    fn from_ids<'a>(ids: impl IntoIterator<Item = &'a String>) -> Self {
+        ConnectedDevices {
+            connected: ids.into_iter().cloned().collect(),
+        }
+    }
+}
+
+/// Told of each change to the connected devices.
+type PresenceListener = dyn Fn(&ConnectedDevices) + Send + Sync;
+
 /// What the settings ask for, read each time the host reconciles.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostWanted {
@@ -236,6 +261,8 @@ pub struct LibraryHost {
     on_status: Box<dyn Fn(&HostStatus) + Send + Sync>,
     /// Told when a device is added or removed, once the store is open.
     on_devices: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Told when the connected devices change, once the store is open.
+    on_presence: Option<Arc<PresenceListener>>,
 }
 
 impl LibraryHost {
@@ -262,6 +289,7 @@ impl LibraryHost {
             listening_v6: AtomicBool::new(false),
             on_status: Box::new(on_status),
             on_devices: None,
+            on_presence: None,
             advertiser: None,
         }
     }
@@ -269,6 +297,16 @@ impl LibraryHost {
     /// Calls `on_devices` whenever a device is added or removed, by anyone.
     pub fn with_devices_listener(mut self, on_devices: impl Fn() + Send + Sync + 'static) -> Self {
         self.on_devices = Some(Arc::new(on_devices));
+        self
+    }
+
+    /// Calls `on_presence` whenever the connected devices change, including
+    /// to none when the host stops.
+    pub fn with_presence_listener(
+        mut self,
+        on_presence: impl Fn(&ConnectedDevices) + Send + Sync + 'static,
+    ) -> Self {
+        self.on_presence = Some(Arc::new(on_presence));
         self
     }
 
@@ -358,6 +396,17 @@ impl LibraryHost {
                 }
             });
         }
+        if let Some(on_presence) = &self.on_presence {
+            let on_presence = Arc::clone(on_presence);
+            let mut changes = store.presence().subscribe();
+            // Ends with the store, like the devices listener.
+            tokio::spawn(async move {
+                while changes.changed().await.is_ok() {
+                    let connected = ConnectedDevices::from_ids(changes.borrow_and_update().iter());
+                    on_presence(&connected);
+                }
+            });
+        }
         Ok(Arc::clone(slot.insert(Arc::new(store))))
     }
 
@@ -382,6 +431,15 @@ impl LibraryHost {
             .await
             .map_err(|e| HostError::other(e.to_string()))??;
         Ok(devices.into_iter().map(PairedDeviceInfo::from).collect())
+    }
+
+    /// The paired devices connected right now. None while the store isn't
+    /// open, which it always is while the host runs.
+    pub async fn connected_devices(&self) -> ConnectedDevices {
+        match self.devices.lock().await.as_ref() {
+            Some(store) => ConnectedDevices::from_ids(&store.presence().connected()),
+            None => ConnectedDevices::default(),
+        }
     }
 
     /// Revokes a device through the shared store, so its token stops working
@@ -533,6 +591,10 @@ impl LibraryHost {
         }
         if let Some(goodbye) = goodbye {
             let _ = tokio::time::timeout_at(deadline, goodbye).await;
+        }
+        // Nothing is connected to a stopped host, whatever was in flight.
+        if let Some(store) = self.devices.lock().await.as_ref() {
+            store.presence().clear();
         }
     }
 
@@ -757,6 +819,12 @@ pub fn init(app: &AppHandle) -> Result<(), String> {
             let emitter = app.clone();
             move || {
                 let _ = emitter.emit(DEVICES_EVENT, ());
+            }
+        })
+        .with_presence_listener({
+            let emitter = app.clone();
+            move |connected| {
+                let _ = emitter.emit(PRESENCE_EVENT, connected);
             }
         }),
     );

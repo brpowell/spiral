@@ -10,8 +10,13 @@
 //! in an index the store keeps in memory, in step with every write, so a
 //! request never waits on SQLite and a revoke holds from the very next
 //! request.
+//!
+//! Each store also keeps a [`DevicePresence`]: which of its devices are
+//! connected right now. Every token that authenticates touches its device
+//! there, and a revoke drops it at once.
 
 use crate::auth::{AuthFuture, AuthedDevice, Authenticator};
+use crate::presence::DevicePresence;
 use crate::private_files::{
     check_folder, create_private_dir, create_private_file, open_private_file, FileError,
 };
@@ -58,7 +63,8 @@ pub struct PairedDevice {
     /// When it paired, in Unix milliseconds.
     pub created_at_ms: i64,
     /// Its last authenticated request, in Unix milliseconds, to within
-    /// a minute. `None` until it makes one.
+    /// a minute. Starts at the pairing time. `None` only for a device
+    /// paired by an older build that never connected after.
     pub last_seen_at_ms: Option<i64>,
 }
 
@@ -182,6 +188,9 @@ pub struct DeviceStore {
     /// Bumped after every device added or removed (see
     /// [`subscribe`](Self::subscribe)).
     changes: watch::Sender<u64>,
+    /// The devices connected now. Touched under the `index` lock, as a
+    /// revoke drops devices from it, so a revoked device never comes back.
+    presence: DevicePresence,
     /// The exclusive lock on [`lock_path`], held while the store is open.
     /// Last, so the database closes before the lock is let go.
     _lock: File,
@@ -251,6 +260,7 @@ impl DeviceStore {
             index: Mutex::new(index),
             random: SystemRandom::new(),
             changes: watch::Sender::new(0),
+            presence: DevicePresence::default(),
             _lock: lock,
         })
     }
@@ -271,22 +281,25 @@ impl DeviceStore {
             .map_err(|_| DeviceStoreError::Random)?;
         let token = URL_SAFE_NO_PAD.encode(bytes);
         let hash = token_sha256(&token);
+        let created_at_ms = now_ms();
+        // Pairing is the device's first contact, so it was seen then.
         let device = PairedDevice {
             id: uuid::Uuid::now_v7().to_string(),
             name: name.to_string(),
-            created_at_ms: now_ms(),
-            last_seen_at_ms: None,
+            created_at_ms,
+            last_seen_at_ms: Some(created_at_ms),
         };
         let conn = self.conn();
         conn.execute(
-            "INSERT INTO devices (id, name, token_sha256, created_at_ms) VALUES (?1, ?2, ?3, ?4)",
+            "INSERT INTO devices (id, name, token_sha256, created_at_ms, last_seen_at_ms) \
+             VALUES (?1, ?2, ?3, ?4, ?4)",
             params![device.id, device.name, &hash[..], device.created_at_ms],
         )?;
         self.index().insert(
             hash,
             Indexed {
                 device_id: device.id.clone(),
-                last_seen_at_ms: None,
+                last_seen_at_ms: Some(created_at_ms),
             },
         );
         drop(conn);
@@ -337,6 +350,7 @@ impl DeviceStore {
             // The CHECK constraint rules this out; drop by id regardless.
             Err(_) => index.retain(|_, entry| entry.device_id != device_id),
         }
+        self.presence.gone(device_id);
         drop(index);
         drop(conn);
         self.changed();
@@ -351,6 +365,13 @@ impl DeviceStore {
         self.changes.subscribe()
     }
 
+    /// Which of this store's devices are connected right now (see
+    /// [`DevicePresence`]). The router keeps a device held there for the
+    /// life of each request; a host clears it when it stops serving.
+    pub fn presence(&self) -> &DevicePresence {
+        &self.presence
+    }
+
     fn changed(&self) {
         self.changes
             .send_modify(|count| *count = count.wrapping_add(1));
@@ -362,11 +383,13 @@ impl DeviceStore {
     }
 
     /// Like [`device_for_token_hash`](Self::device_for_token_hash), and
-    /// notes that the device was seen at `now_ms`. Returns the time to
-    /// store too, when the stored one is over [`LAST_SEEN_EVERY`] old.
+    /// notes that the device was seen at `now_ms`, touching it in
+    /// [`presence`](Self::presence). Returns the time to store too, when
+    /// the stored one is over [`LAST_SEEN_EVERY`] old.
     fn seen(&self, hash: &[u8; 32], now_ms: i64) -> Option<(String, Option<i64>)> {
         let mut index = self.index();
         let entry = index.get_mut(hash)?;
+        self.presence.touch(&entry.device_id);
         let due = entry
             .last_seen_at_ms
             .is_none_or(|last| now_ms.saturating_sub(last) >= LAST_SEEN_EVERY.as_millis() as i64);
@@ -480,9 +503,10 @@ fn now_ms() -> i64 {
 /// Accepts the tokens of the devices in a [`DeviceStore`]. A request
 /// authenticates as the paired device's id.
 ///
-/// The lookup is a SHA-256 and a hash map read, with no I/O. At most once a
-/// minute per device it also stores the device's last-seen time, on a
-/// blocking thread, without holding up the request.
+/// The lookup is a SHA-256 and a hash map read, with no I/O. It touches the
+/// device in the store's [`DevicePresence`], and at most once a minute per
+/// device stores its last-seen time, on a blocking thread, without holding
+/// up the request.
 #[derive(Debug, Clone)]
 pub struct DeviceAuth {
     store: Arc<DeviceStore>,
@@ -601,27 +625,54 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = DeviceStore::open(dir.path()).unwrap();
         let issued = store.issue("Phone").unwrap();
+        // Pairing counts as being seen.
+        let paired = issued.device.created_at_ms;
+        assert_eq!(issued.device.last_seen_at_ms, Some(paired));
+        assert_eq!(store.list().unwrap()[0].last_seen_at_ms, Some(paired));
+
         let hash = token_sha256(&issued.token);
         let id = issued.device.id.clone();
-        assert_eq!(
-            store.seen(&hash, 1_000_000),
-            Some((id.clone(), Some(1_000_000)))
-        );
-        assert_eq!(store.seen(&hash, 1_059_999), Some((id.clone(), None)));
-        assert_eq!(
-            store.seen(&hash, 1_060_000),
-            Some((id.clone(), Some(1_060_000)))
-        );
-        assert_eq!(store.seen(&[0; 32], 1_060_000), None);
+        assert_eq!(store.seen(&hash, paired + 59_999), Some((id.clone(), None)));
+        let later = paired + 60_000;
+        assert_eq!(store.seen(&hash, later), Some((id.clone(), Some(later))));
+        assert_eq!(store.seen(&hash, later + 59_999), Some((id.clone(), None)));
+        assert_eq!(store.seen(&[0; 32], later + 60_000), None);
 
-        store.store_last_seen(&id, 1_060_000).unwrap();
+        store.store_last_seen(&id, later).unwrap();
         // An older write landing late doesn't move it back.
-        store.store_last_seen(&id, 1_000_000).unwrap();
-        assert_eq!(store.list().unwrap()[0].last_seen_at_ms, Some(1_060_000));
+        store.store_last_seen(&id, paired).unwrap();
+        assert_eq!(store.list().unwrap()[0].last_seen_at_ms, Some(later));
         // Reopened, the index starts from what was stored.
         drop(store);
         let store = DeviceStore::open(dir.path()).unwrap();
-        assert_eq!(store.seen(&hash, 1_070_000), Some((id, None)));
+        assert_eq!(store.seen(&hash, later + 10_000), Some((id, None)));
+    }
+
+    #[tokio::test]
+    async fn authenticating_touches_presence_and_a_revoke_drops_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(DeviceStore::open(dir.path()).unwrap());
+        let auth = DeviceAuth::new(Arc::clone(&store));
+        let phone = store.issue("Phone").unwrap();
+        let tablet = store.issue("Tablet").unwrap();
+        // Pairing alone doesn't connect a device; its first request does.
+        assert!(store.presence().connected().is_empty());
+        auth.authenticate(&phone.token).await.unwrap();
+        auth.authenticate(&tablet.token).await.unwrap();
+        assert_eq!(store.presence().connected().len(), 2);
+        assert_eq!(auth.authenticate("not-a-token").await, None);
+        assert_eq!(store.presence().connected().len(), 2);
+
+        let hold = store.presence().hold(&phone.device.id);
+        assert!(store.revoke(&phone.device.id).unwrap());
+        assert_eq!(
+            store.presence().connected(),
+            std::collections::BTreeSet::from([tablet.device.id.clone()])
+        );
+        drop(hold);
+        // A revoked token touches nothing.
+        assert_eq!(auth.authenticate(&phone.token).await, None);
+        assert!(!store.presence().connected().contains(&phone.device.id));
     }
 
     #[tokio::test]
