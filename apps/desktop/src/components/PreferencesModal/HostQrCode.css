@@ -81,6 +81,9 @@
 
 .host-qr__logo {
   color: var(--host-qr-accent);
+  /* The turning brandmark's colours (the motion bundle's). */
+  --spiral-mark: var(--host-qr-accent);
+  --spiral-accent: var(--host-qr-accent);
 }
 
 /* The spiral reveal: each dot grows in, in order out from the brandmark. */
