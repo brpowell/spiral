@@ -158,8 +158,10 @@ describe("ConnectDeviceDialog", () => {
     ).not.toBeInTheDocument();
 
     await act(async () => resolve(invite()));
+    // The code waits for the dialog to finish opening, then draws in.
+    expect(document.querySelector(".host-qr--waiting")).toBeTruthy();
     expect(
-      screen.getByRole("img", { name: "Connection code" }),
+      await screen.findByRole("img", { name: "Connection code" }),
     ).toBeInTheDocument();
     expect(document.querySelector(".host-qr--waiting")).toBeNull();
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
@@ -254,7 +256,9 @@ describe("ConnectDeviceDialog", () => {
     );
     unmount();
     await act(async () => resolve(invite(9)));
-    expect(tauri.closePairingWindow).toHaveBeenCalledWith(9);
+    await waitFor(() =>
+      expect(tauri.closePairingWindow).toHaveBeenCalledWith(9),
+    );
   });
 
   it.each<[Stays, string]>([

@@ -53,6 +53,7 @@ import {
   IconInfo,
   IconWarning,
 } from "@/components/icons";
+import { MODAL_ENTER_MS } from "@/lib/ui/motion";
 import { useConnectedDevicesStore } from "@/store/useConnectedDevicesStore";
 import { DeviceName } from "./DeviceName";
 import { HostQrCode } from "./HostQrCode";
@@ -139,6 +140,8 @@ export function ConnectDeviceDialog({
   const generationRef = useRef<number | null>(null);
   const requestRef = useRef<PairingRequest | null>(null);
   requestRef.current = request;
+  /** When the dialog opened: its code waits for the dialog to finish opening. */
+  const openedAtRef = useRef(0);
   /** Bumped on every (re)open and close, so a late answer is dropped. */
   const attemptRef = useRef(0);
 
@@ -172,6 +175,12 @@ export function ConnectDeviceDialog({
     }
     try {
       const invite = await openPairingWindow();
+      // Drawing the code is heavy: let the dialog's own entrance finish first,
+      // so the two don't share frames.
+      const settling = openedAtRef.current + MODAL_ENTER_MS - Date.now();
+      if (settling > 0) {
+        await new Promise((resolve) => window.setTimeout(resolve, settling));
+      }
       if (attempt !== attemptRef.current) {
         // Closed or reopened meanwhile: this window isn't wanted.
         void closePairingWindow(invite.generation).catch(() => {});
@@ -193,6 +202,7 @@ export function ConnectDeviceDialog({
   // opening starts fresh: nothing from the last one carries over.
   useEffect(() => {
     if (!open) return;
+    openedAtRef.current = Date.now();
     void start();
     return () => {
       release();

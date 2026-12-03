@@ -23,9 +23,13 @@ describe("HostQrCode", () => {
     const qr = renderCode();
     expect(qr.getAttribute("viewBox")).toBe("0 0 31 31");
     // Only the far corner's module, past the 2-module quiet zone, the card's half and the margin's 2.5.
-    const dots = qr.querySelectorAll(".host-qr__dot");
-    expect(dots).toHaveLength(1);
-    expect(dots[0]).toHaveAttribute("cx", "25.5");
+    const bands = qr.querySelectorAll(".host-qr__band");
+    expect(bands).toHaveLength(1);
+    // A circle of radius 0.45 about 25.5, 25.5.
+    expect(bands[0]).toHaveAttribute(
+      "d",
+      "M25.05 25.5a0.45 0.45 0 1 0 0.9 0a0.45 0.45 0 1 0 -0.9 0",
+    );
     expect(qr.querySelectorAll(".host-qr__eye")).toHaveLength(3);
   });
 
@@ -62,17 +66,32 @@ describe("HostQrCode", () => {
     expect(card).not.toHaveAttribute("role");
     expect(card?.querySelector(".host-qr__card")).toBeTruthy();
     expect(card?.querySelector(".host-qr__logo svg")).toBeTruthy();
-    expect(card?.querySelectorAll(".host-qr__dot, .host-qr__eye")).toHaveLength(
-      0,
-    );
+    expect(
+      card?.querySelectorAll(".host-qr__band, .host-qr__eye"),
+    ).toHaveLength(0);
     // A typical code's size, so the card hardly moves when the code comes.
     expect(card?.getAttribute("viewBox")).toBe("0 0 79 79");
   });
 
   it("reveals the modules along a spiral, in order out from the middle", () => {
-    const dot = renderCode().querySelector<SVGElement>(".host-qr__dot");
+    const band = renderCode().querySelector<SVGElement>(".host-qr__band");
     // The far corner is last, or nearly.
-    expect(parseFloat(dot?.style.animationDelay ?? "")).toBeGreaterThan(1000);
+    expect(parseFloat(band?.style.animationDelay ?? "")).toBeGreaterThan(1000);
+  });
+
+  it("draws a full code in at most 48 bands, so it reveals smoothly", () => {
+    const full: QrMatrix = {
+      size: 21,
+      modules: Array.from({ length: 21 * 21 }, () => true),
+      logo: { x: 8, y: 8, size: 5 },
+    };
+    const { container } = render(
+      <HostQrCode matrix={full} label="Full code" />,
+    );
+    const bands = container.querySelectorAll(".host-qr__band");
+    expect(bands.length).toBeGreaterThan(1);
+    expect(bands.length).toBeLessThanOrEqual(48);
+    expect(container.querySelector("circle")).toBeNull();
   });
 
   it("keeps the code the same size, whatever the card adds", () => {

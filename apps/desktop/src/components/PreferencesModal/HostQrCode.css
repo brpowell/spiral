@@ -110,16 +110,14 @@
 }
 
 /* The spiral reveal: each dot grows in, in order out from the brandmark. */
-.host-qr__dot {
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: host-qr-dot 360ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+/* A band of modules fades in as one: opacity only, the cheapest to animate. */
+.host-qr__band {
+  animation: host-qr-band 360ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
 }
 
-@keyframes host-qr-dot {
+@keyframes host-qr-band {
   from {
     opacity: 0;
-    transform: scale(0.2);
   }
 }
 
@@ -129,7 +127,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .host-qr__dot,
+  .host-qr__band,
   .host-qr__logo {
     animation: none;
   }

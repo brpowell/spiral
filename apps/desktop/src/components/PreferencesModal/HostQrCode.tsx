@@ -18,8 +18,17 @@ const FINDER = 7;
 const LEAD_MS = 350;
 /** How long the spiral reveal then takes to reach the last module. */
 const REVEAL_MS = 800;
-/** How long a module takes to grow in (`host-qr-dot` in the CSS). */
+/** How long a band of modules takes to fade in (`host-qr-band` in the CSS). */
 const DOT_MS = 360;
+/**
+ * The reveal moves out in this many bands, each one shape that fades in as a
+ * whole. A code has some 2,000 modules: animated one by one, they cost a
+ * repaint each, every frame, and the reveal stutters. In bands it looks the
+ * same and stays smooth.
+ */
+const BANDS = 48;
+/** A module's radius. */
+const DOT_RADIUS = 0.45;
 /**
  * The brandmark's one turn lands as the last module does. The CSS eases it
  * (`host-qr-turn`).
@@ -49,7 +58,7 @@ const MARGIN = 2.5;
 /**
  * A code the library host shows for a device to scan: dots in a gradient of
  * the accent on a raised light card, with the brandmark in the middle. The
- * dots grow in along a spiral out from the brandmark while it turns, as if it
+ * dots fade in along a spiral out from the brandmark while it turns, as if it
  * sends the code out. The modules under the brandmark are left out; the code's
  * error correction rebuilds them.
  *
@@ -89,9 +98,11 @@ export function HostQrCode({
     y >= logo.y &&
     y < logo.y + logo.size;
 
-  const dots: { x: number; y: number; delay: number }[] = [];
   const centre = size / 2;
   const maxRadius = Math.hypot(centre, centre);
+  // Each band is one path of circles: its modules' spiral delays, rounded to
+  // the band's.
+  const bands: string[][] = Array.from({ length: BANDS }, () => []);
   modules.forEach((dark, i) => {
     const x = i % size;
     const y = Math.floor(i / size);
@@ -101,8 +112,13 @@ export function HostQrCode({
     const dy = y + 0.5 - centre;
     const turn = (Math.atan2(dy, dx) + Math.PI) / (2 * Math.PI);
     const along = Math.hypot(dx, dy) / maxRadius;
-    const delay = LEAD_MS + Math.min(1, along * 0.85 + turn * 0.15) * REVEAL_MS;
-    dots.push({ x: x + offset, y: y + offset, delay });
+    const progress = Math.min(1, along * 0.85 + turn * 0.15);
+    const left = round(x + offset + 0.5 - DOT_RADIUS);
+    const cy = round(y + offset + 0.5);
+    bands[Math.round(progress * (BANDS - 1))].push(
+      `M${left} ${cy}a${DOT_RADIUS} ${DOT_RADIUS} 0 1 0 ${DOT_RADIUS * 2} 0` +
+        `a${DOT_RADIUS} ${DOT_RADIUS} 0 1 0 ${-DOT_RADIUS * 2} 0`,
+    );
   });
 
   const pad = 1;
@@ -167,16 +183,18 @@ export function HostQrCode({
         fill={`url(#${ids}-card)`}
       />
       <g className="host-qr__modules" fill={`url(#${ids}-ink)`}>
-        {dots.map(({ x, y, delay }) => (
-          <circle
-            key={`${x},${y}`}
-            className="host-qr__dot"
-            cx={x + 0.5}
-            cy={y + 0.5}
-            r={0.45}
-            style={{ animationDelay: `${delay}ms` } as CSSProperties}
-          />
-        ))}
+        {bands.map((dots, band) =>
+          dots.length > 0 ? (
+            <path
+              key={band}
+              className="host-qr__band"
+              d={dots.join("")}
+              style={{
+                animationDelay: `${LEAD_MS + (band / (BANDS - 1)) * REVEAL_MS}ms`,
+              }}
+            />
+          ) : null,
+        )}
       </g>
       {finders.map(([fx, fy]) => (
         <g key={`${fx},${fy}`} className="host-qr__eye">
@@ -217,6 +235,11 @@ export function HostQrCode({
       </g>
     </svg>
   );
+}
+
+/** Two decimals: enough for a module, and short paths. */
+function round(value: number) {
+  return Math.round(value * 100) / 100;
 }
 
 /** The square the brandmark covers, as `add_device.rs` places it. */
