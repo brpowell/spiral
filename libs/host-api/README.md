@@ -32,7 +32,7 @@ let app = router(
 );
 serve_tls(listener, identity.server_config()?, app, ServeConfig::default(), shutdown).await?;
 
-// Later, when the user opens "Add device":
+// Later, when the user opens "Connect a device":
 let opened = window.open()?;
 let invite = PairingInvite {
     hosts,
@@ -86,11 +86,11 @@ itself. The feature is off by default; `dev-host` turns it on.
 | --- | --- |
 | macOS | `DNSServiceRegister` from `dns_sd.h` (libSystem), one registration per interface on a shared connection |
 | Windows 10 1809+ | `DnsServiceRegister` / `DnsServiceDeRegister` (dnsapi) |
-| Linux and others | Not supported yet: `start` returns `AdvertiseError::Unsupported` and logs it once. The pairing invite carries the addresses, and a reconnect code updates them (see Reconnecting). |
+| Linux and others | Not supported yet: `start` returns `AdvertiseError::Unsupported` and logs it once. The pairing invite carries the addresses, and a fresh invite updates them (see Reconnecting). |
 
 - Service type `_spiral._tcp`, only on interfaces that hold a LAN address a listener serves.
   Never loopback, link-local only interfaces, VPNs or tunnels (`utun`, WireGuard and the like).
-  Pairing invites and reconnect codes list addresses by the same rule
+  Pairing invites list addresses by the same rule
   (`advertise::lan_addresses`), so they never send a device to a VPN or a tunnel such as
   Xcode's CoreDevice link.
   The interfaces are picked at start; the desktop host restarts the advertiser with the server.
@@ -155,7 +155,7 @@ The 403 body is a `PairRefused` (in `spiral-sync`):
 | --- | --- |
 | `declined` | The user said no. |
 | `timed_out` | The user didn't answer within 60 s. |
-| `window_closed` | The host closed or reopened the window first: Add device closed, a new code, or the host stopped. Sent at once, not after the timeout. |
+| `window_closed` | The host closed or reopened the window first: Connect a device closed, a new code, or the host stopped. Sent at once, not after the timeout. |
 
 Clients treat an unknown reason like a refusal with no detail. Only a request with the right
 secret gets a 403, so the reason tells nothing to anyone without it.
@@ -190,48 +190,40 @@ When the host's addresses change (a new DHCP lease, or the laptop on another net
 device can lose it: on Linux, which doesn't advertise, on networks that filter multicast, or
 anywhere Bonjour doesn't reach. Pairing again would work but leaves a second device row.
 
-Instead the host shows a reconnect code any time it runs (Settings › Devices › Reconnect a
-device). It is a `ReconnectCode` (in `spiral-sync`): the invite's keys without `secret`.
+Instead the device scans a fresh invite (Settings › Devices › Connect a device). The same code
+pairs a new device and reconnects a paired one; the device decides by the pin
+(`PairingInvite::addresses_for` in `spiral-sync` does the check):
 
-```text
-spiral://reconnect?v=1&host=192.168.1.20&host=fd00::20&port=7878&pin=<base64url>&mdns=Studio-Mac.local
-```
-
-The rule, on the client (`ScannedCode::addresses_for` does the pin check):
-
-- **Same pin: try, then save; never pair.** If the code's pin is the one the device saved, it
-  tries the code's addresses and port with its saved pin and token. It replaces its saved
-  addresses, port and `mdns` hint only after a pinned TLS handshake to one of them succeeds,
-  better still an authenticated request with its token. If none works, it keeps the old ones
-  and says it couldn't reach the host at the new addresses. It keeps its token and device id
-  and never calls `/v1/pair`, so the host lists no second device.
-- **Why try first.** The pin is public: any TLS handshake shows the key. Anyone can make a
-  reconnect code with the real pin and their own addresses. That breaches no trust, since the
-  pinned handshake fails there, but a client that saved the addresses on sight would be
-  stranded. Trying first makes such a code a no-op.
+- **Same pin: try, then save; never pair.** If the invite's pin is the one the device saved, it
+  tries the invite's addresses and port with its saved pin and token, and ignores the secret.
+  It replaces its saved addresses, port and `mdns` hint only after a pinned TLS handshake to
+  one of them succeeds, better still an authenticated request with its token. If none works,
+  it keeps the old ones and says it couldn't reach the host at the new addresses. It keeps its
+  token and device id and never calls `/v1/pair`, so the host lists no second device.
+- **Why try first.** The pin is public: any TLS handshake shows the key. Anyone can make an
+  invite with the real pin and their own addresses. That breaches no trust, since the pinned
+  handshake fails there, but a client that saved the addresses on sight would be stranded.
+  Trying first makes such a code a no-op.
 - **Trust is unchanged.** The new addresses are hints like the old ones. The device still trusts
   only a TLS key that matches the saved pin.
-- **Different pin: another host.** That needs a normal pairing with an invite. A reconnect code
-  can't start one.
-- **A fresh invite works too.** If its pin matches, the device treats its addresses the same
-  way and ignores its secret.
+- **Different pin: another host.** That needs a normal pairing, with the user's approval on
+  that host.
 
-The code holds no secret and opens no pairing window, so showing it grants nothing: anyone who
-sees it learns the host's addresses and public key pin, which any connection to the host shows
-anyway. A parser refuses a reconnect code that carries a `secret`.
+The host can't tell a reconnect from someone looking at the code: the device never presents the
+secret. The pairing window it opened closes when the dialog does, unused.
 
 The `mdns` hint is the name the computer's own responder answers to: macOS's Local Hostname,
 or on Linux the host name's first label, which avahi-daemon publishes even though Spiral
-doesn't register a service there. Windows codes omit it. A device can resolve it when every
+doesn't register a service there. Windows invites omit it. A device can resolve it when every
 saved address fails.
 
 ### Networks that isolate devices
 
 Guest networks, hotel and some home "isolation" modes block traffic between clients, and
-usually multicast with it. There neither Bonjour, the `mdns` hint nor a reconnect code helps:
+usually multicast with it. There neither Bonjour, the `mdns` hint nor a fresh invite helps:
 the phone can't reach the laptop at any address. The fallback is to put both on a network the
 user controls. The simplest is the phone's Personal Hotspot: join it from the laptop, then
-scan the reconnect code, since the laptop now has an address on the hotspot's network. The
+scan a fresh invite, since the laptop now has an address on the hotspot's network. The
 phone is that network's router, so it should reach the laptop directly. (Not yet checked with
 a real phone.)
 

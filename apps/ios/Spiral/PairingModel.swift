@@ -36,15 +36,14 @@ final class PairingModel: ObservableObject {
 
     func handle(code text: String) async {
         guard !isBusy else { return }
-        let code: ScannedCode
+        let code: PairingInvite
         do {
-            code = try ScannedCode.parse(text)
+            code = try PairingInvite.parse(text)
         } catch {
             fail("That isn't a code this app can use: \(error.localizedDescription).")
             return
         }
-        let kind = if case .pair = code { "pairing invite" } else { "reconnect code" }
-        note("Read a \(kind): \(describe(code.addresses)).")
+        note("Read a pairing invite: \(describe(code.addresses)).")
 
         if let saved {
             guard let addresses = code.addresses(forSavedPin: saved.addresses.pin) else {
@@ -55,13 +54,7 @@ final class PairingModel: ObservableObject {
             await reconnect(to: addresses, saved: saved)
             return
         }
-        switch code {
-        case .pair(let addresses, let secret):
-            await pair(with: addresses, secret: secret)
-        case .reconnect:
-            fail("A reconnect code can't pair a new device. On the computer, open "
-                + "Settings › Devices › Add device and scan that code.")
-        }
+        await pair(with: code.addresses, secret: code.secret)
     }
 
     // MARK: Pairing
@@ -91,7 +84,7 @@ final class PairingModel: ObservableObject {
             case .timedOut:
                 fail("No one confirmed on the computer within a minute. Scan a new code to try again.")
             case .windowClosed:
-                fail("The computer closed Add device before this phone was paired. "
+                fail("The computer closed Connect a device before this phone was paired. "
                     + "Open it again and scan the new code.")
             case .unknown:
                 fail("The computer didn't approve this phone. Scan a new code to try again.")
@@ -102,10 +95,10 @@ final class PairingModel: ObservableObject {
             switch status {
             case 401:
                 fail("This code has expired or was already used. On the computer, open "
-                    + "Add device again and scan the new code.")
+                    + "Connect a device again and scan the new code.")
             case 409:
                 fail("Another device is pairing with this code right now. Wait for it, "
-                    + "then open Add device again for a new code.")
+                    + "then open Connect a device again for a new code.")
             default:
                 fail("The computer answered \(status): \(message).")
             }
@@ -181,7 +174,7 @@ final class PairingModel: ObservableObject {
             return
         case .unreachable:
             fail("Couldn't reach \(saved.hostName) at its saved addresses. If the computer changed "
-                + "networks, scan its reconnect code (Settings › Devices). " + unreachableHint(client))
+                + "networks, scan its code in Settings › Devices › Connect a device. " + unreachableHint(client))
             return
         }
         await checkState(client: client, base: base, token: saved.token, verb: "Connected to")

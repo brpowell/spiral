@@ -1,8 +1,8 @@
 import Foundation
 import Network
 
-/// Where a host is and the key it must present: what a pairing invite and a
-/// reconnect code share. Mirrors `ReconnectCode` in `libs/sync/src/pairing.rs`.
+/// Where a host is and the key it must present: an invite without its secret.
+/// Mirrors `HostAddresses` in `libs/sync/src/pairing.rs`.
 struct HostAddresses: Equatable, Codable {
     /// IP addresses to try, in order.
     var hosts: [String]
@@ -13,44 +13,30 @@ struct HostAddresses: Equatable, Codable {
     var localName: String?
 }
 
-/// A scanned or pasted code: `spiral://pair?...` or `spiral://reconnect?...`.
-/// Parsed by the same rules as `ScannedCode::parse` in `libs/sync`.
-enum ScannedCode: Equatable {
-    case pair(HostAddresses, secret: Data)
-    case reconnect(HostAddresses)
+/// A scanned or pasted `spiral://pair?...` code. Parsed by the same rules as
+/// `PairingInvite::parse` in `libs/sync`. A new device pairs with it; a paired
+/// one only takes its addresses (see `addresses(forSavedPin:)`).
+struct PairingInvite: Equatable {
+    var addresses: HostAddresses
+    var secret: Data
 
     static let pairingVersion = "1"
     static let maxHosts = 8
 
-    var addresses: HostAddresses {
-        switch self {
-        case .pair(let addresses, _), .reconnect(let addresses): addresses
-        }
-    }
-
-    /// The code's addresses if its pin is the one saved at pairing, the rule of
-    /// `ScannedCode::addresses_for`. A fresh invite counts too; its secret is ignored.
+    /// The invite's addresses if its pin is the one saved at pairing, the rule
+    /// of `PairingInvite::addresses_for`. The secret is ignored.
     func addresses(forSavedPin pin: Data) -> HostAddresses? {
         addresses.pin == pin ? addresses : nil
     }
 
-    static func parse(_ text: String) throws -> ScannedCode {
+    static func parse(_ text: String) throws -> PairingInvite {
         let uri = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let schemeEnd = uri.range(of: "://"),
               uri[..<schemeEnd.lowerBound].lowercased() == "spiral"
         else { throw CodeError.notACode }
         let rest = uri[schemeEnd.upperBound...]
-        let isPair: Bool
-        let query: Substring
-        if rest.hasPrefix("pair?") {
-            isPair = true
-            query = rest.dropFirst("pair?".count)
-        } else if rest.hasPrefix("reconnect?") {
-            isPair = false
-            query = rest.dropFirst("reconnect?".count)
-        } else {
-            throw CodeError.notACode
-        }
+        guard rest.hasPrefix("pair?") else { throw CodeError.notACode }
+        let query = rest.dropFirst("pair?".count)
 
         var version: Substring?
         var hosts: [Substring] = []
@@ -102,13 +88,9 @@ enum ScannedCode: Equatable {
         }
         let addresses = HostAddresses(hosts: ips, port: portNumber, pin: pinBytes, localName: localName)
 
-        if isPair {
-            guard let secret else { throw CodeError.missing("secret") }
-            guard let secretBytes = decode32(secret) else { throw CodeError.invalid("secret") }
-            return .pair(addresses, secret: secretBytes)
-        }
-        if secret != nil { throw CodeError.unexpected("secret") }
-        return .reconnect(addresses)
+        guard let secret else { throw CodeError.missing("secret") }
+        guard let secretBytes = decode32(secret) else { throw CodeError.invalid("secret") }
+        return PairingInvite(addresses: addresses, secret: secretBytes)
     }
 }
 
@@ -118,7 +100,6 @@ enum CodeError: Error, Equatable, LocalizedError {
     case missing(String)
     case duplicate(String)
     case invalid(String)
-    case unexpected(String)
     case tooManyHosts
 
     /// The same wording as `InviteError`'s `Display`.
@@ -129,8 +110,7 @@ enum CodeError: Error, Equatable, LocalizedError {
         case .missing(let key): "code has no \(key)"
         case .duplicate(let key): "code has more than one \(key)"
         case .invalid(let key): "code has a malformed \(key)"
-        case .unexpected(let key): "code must not have a \(key)"
-        case .tooManyHosts: "code lists more than \(ScannedCode.maxHosts) addresses"
+        case .tooManyHosts: "code lists more than \(PairingInvite.maxHosts) addresses"
         }
     }
 }
