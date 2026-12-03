@@ -263,22 +263,23 @@ describe("DevicesSection", () => {
     const list = await screen.findByRole("list", { name: "Paired devices" });
     const rows = within(list).getAllByRole("listitem");
     expect(rows).toHaveLength(2);
+    // By name: "<b>iPad</b>" sorts before "Bryan's iPhone".
 
-    expect(within(rows[0]).getByText("Bryan's iPhone")).toBeInTheDocument();
+    expect(within(rows[1]).getByText("Bryan's iPhone")).toBeInTheDocument();
     // Long names are cut with an ellipsis; the full name is in the tooltip.
-    expect(within(rows[0]).getByText("Bryan's iPhone")).toHaveAttribute(
+    expect(within(rows[1]).getByText("Bryan's iPhone")).toHaveAttribute(
       "title",
       "Bryan's iPhone",
     );
     // Only when it was last seen, not when it paired.
-    expect(rows[0]).toHaveTextContent(/Last seen Mar 4, 2026/);
-    expect(rows[0]).not.toHaveTextContent(/Paired/);
+    expect(rows[1]).toHaveTextContent(/Last seen Mar 4, 2026/);
+    expect(rows[1]).not.toHaveTextContent(/Paired/);
 
     // A name that looks like markup is shown as typed.
-    expect(within(rows[1]).getByText("<b>iPad</b>")).toBeInTheDocument();
-    expect(rows[1].querySelector("b")).toBeNull();
+    expect(within(rows[0]).getByText("<b>iPad</b>")).toBeInTheDocument();
+    expect(rows[0].querySelector("b")).toBeNull();
     // Not connected since pairing: last seen when it paired.
-    expect(rows[1]).toHaveTextContent(/Last seen Mar 5, 2026/);
+    expect(rows[0]).toHaveTextContent(/Last seen Mar 5, 2026/);
   });
 
   it("lights up a connected device and says so", async () => {
@@ -286,7 +287,7 @@ describe("DevicesSection", () => {
     tauri.getConnectedDevices.mockResolvedValue({ connected: ["dev-1"] });
     await renderSection();
     const list = await screen.findByRole("list", { name: "Paired devices" });
-    const [phoneRow, ipadRow] = within(list).getAllByRole("listitem");
+    const [ipadRow, phoneRow] = within(list).getAllByRole("listitem");
 
     await waitFor(() => expect(phoneRow).toHaveTextContent("Connected now"));
     expect(phoneRow).not.toHaveTextContent(/Last seen/);

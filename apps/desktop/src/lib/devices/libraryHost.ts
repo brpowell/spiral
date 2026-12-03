@@ -1,6 +1,10 @@
 import { t } from "@/lib/i18n/i18n";
 import { getIntlLocale } from "@/lib/i18n/appLocale";
-import type { LibraryHostError, PairingCloseReason } from "@/types/libraryHost";
+import type {
+  LibraryHostError,
+  PairedDevice,
+  PairingCloseReason,
+} from "@/types/libraryHost";
 
 const HOST_ERROR_KINDS = new Set<LibraryHostError["kind"]>([
   "insecureFolder",
@@ -122,6 +126,33 @@ export function pairingCloseTone(
 export function sameDeviceName(a: string, b: string): boolean {
   const fold = (name: string) => name.normalize("NFKC").trim().toLowerCase();
   return fold(a) === fold(b);
+}
+
+/**
+ * Paired devices in list order: by name, and within a name the host numbered
+ * ("iPhone", "iPhone (2)", "iPhone (3)") the highest number first, since the
+ * latest is likely the one in use.
+ */
+export function sortDevices(devices: readonly PairedDevice[]): PairedDevice[] {
+  const collator = new Intl.Collator(getIntlLocale(), {
+    sensitivity: "base",
+    numeric: true,
+  });
+  const parts = (name: string) => {
+    const numbered = /^(.*) \((\d+)\)$/.exec(name);
+    return numbered
+      ? { base: numbered[1], n: Number(numbered[2]) }
+      : { base: name, n: 1 };
+  };
+  return [...devices].sort((a, b) => {
+    const pa = parts(a.name);
+    const pb = parts(b.name);
+    return (
+      collator.compare(pa.base.normalize("NFKC"), pb.base.normalize("NFKC")) ||
+      pb.n - pa.n ||
+      b.pairedAtMs - a.pairedAtMs
+    );
+  });
 }
 
 /** Time left as m:ss, never below 0:00. */

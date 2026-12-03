@@ -6,6 +6,7 @@ import {
   formatDeviceTime,
   isLibraryHostError,
   sameDeviceName,
+  sortDevices,
 } from "./libraryHost";
 
 describe("describeLibraryHostError", () => {
@@ -81,5 +82,47 @@ describe("Connect a device helpers", () => {
     // Fullwidth letters fold to ASCII.
     expect(sameDeviceName("ｉＰａｄ", "iPad")).toBe(true);
     expect(sameDeviceName("iPad", "iPad 2")).toBe(false);
+  });
+});
+
+describe("sortDevices", () => {
+  const device = (name: string, pairedAtMs = 0) => ({
+    id: name,
+    name,
+    pairedAtMs,
+    lastSeenAtMs: null,
+  });
+  const names = (list: string[]) =>
+    sortDevices(list.map((name) => device(name))).map((d) => d.name);
+
+  it("puts a numbered name's latest first, the unnumbered one last", () => {
+    expect(names(["iPhone", "iPhone (2)", "iPhone (3)"])).toEqual([
+      "iPhone (3)",
+      "iPhone (2)",
+      "iPhone",
+    ]);
+  });
+
+  it("sorts by name, ignoring case, and numbers past 9 as numbers", () => {
+    expect(
+      names([
+        "Kitchen iPad",
+        "iPhone",
+        "iphone (10)",
+        "iPhone (9)",
+        "Apple TV",
+      ]),
+    ).toEqual([
+      "Apple TV",
+      "iphone (10)",
+      "iPhone (9)",
+      "iPhone",
+      "Kitchen iPad",
+    ]);
+  });
+
+  it("keeps the same name in pairing order, newest first", () => {
+    const sorted = sortDevices([device("Phone", 1), device("Phone", 2)]);
+    expect(sorted.map((d) => d.pairedAtMs)).toEqual([2, 1]);
   });
 });

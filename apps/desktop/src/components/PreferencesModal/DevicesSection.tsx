@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import {
   describeDevicesCommandError,
   formatDeviceTime,
+  sortDevices,
 } from "@/lib/devices/libraryHost";
 import { showDeviceHostFailedToast } from "@/lib/devices/deviceToasts";
 import {
@@ -69,7 +70,7 @@ export function DevicesSection() {
 
   const loadDevices = useCallback(async () => {
     try {
-      setDevices(await listPairedDevices());
+      setDevices(sortDevices(await listPairedDevices()));
     } catch (err) {
       setError(describeDevicesCommandError(err));
     }
