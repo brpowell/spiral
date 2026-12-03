@@ -546,14 +546,14 @@ describe("ConnectDeviceDialog", () => {
       );
     });
 
-    it("puts Approve first for a new name", async () => {
-      tauri.listPairedDevices.mockResolvedValue([]);
+    it("puts Approve first, even for a name a paired device has", async () => {
+      // The check code tells the devices apart, not the name.
       await renderDialog();
       emitRequest({
         kind: "ask",
         code: "4719",
         id: 19,
-        name: "Kitchen iPad",
+        name: phone.name,
         expiresInMs: 60_000,
       });
       await act(async () => {});
@@ -617,28 +617,6 @@ describe("ConnectDeviceDialog", () => {
         expiresInMs: 60_000,
       });
       expect(title()).toHaveTextContent(/^Pair “Kitchen iPad”\?$/);
-    });
-
-    it("puts Decline first when a paired device has the same name", async () => {
-      await renderDialog();
-      emitRequest({
-        kind: "ask",
-        code: "4719",
-        id: 14,
-        name: "bryan's iphone ",
-        expiresInMs: 60_000,
-      });
-      // No warning: the check code says it. Declining is the safe answer,
-      // so it takes the emphasis.
-      await waitFor(() =>
-        expect(screen.getByRole("button", { name: "Decline" })).toHaveClass(
-          "btn--primary",
-        ),
-      );
-      expect(document.querySelector(".alert")).toBeNull();
-      expect(screen.getByRole("button", { name: "Approve" })).toHaveClass(
-        "btn--secondary",
-      );
     });
 
     it("is dismissed when the device stops waiting", async () => {

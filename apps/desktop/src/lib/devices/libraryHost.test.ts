@@ -5,7 +5,6 @@ import {
   formatCountdown,
   formatDeviceTime,
   isLibraryHostError,
-  sameDeviceName,
   sortDevices,
 } from "./libraryHost";
 
@@ -75,13 +74,6 @@ describe("Connect a device helpers", () => {
     expect(formatCountdown(64_001)).toBe("1:05");
     expect(formatCountdown(500)).toBe("0:01");
     expect(formatCountdown(-3_000)).toBe("0:00");
-  });
-
-  it("matches names that would look the same", () => {
-    expect(sameDeviceName("Bryan's iPhone", " bryan's iphone")).toBe(true);
-    // Fullwidth letters fold to ASCII.
-    expect(sameDeviceName("ｉＰａｄ", "iPad")).toBe(true);
-    expect(sameDeviceName("iPad", "iPad 2")).toBe(false);
   });
 });
 

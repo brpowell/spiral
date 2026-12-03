@@ -120,15 +120,6 @@ export function pairingCloseTone(
 }
 
 /**
- * Whether two device names would look the same in the list: equal after
- * Unicode compatibility folding, ignoring case and surrounding space.
- */
-export function sameDeviceName(a: string, b: string): boolean {
-  const fold = (name: string) => name.normalize("NFKC").trim().toLowerCase();
-  return fold(a) === fold(b);
-}
-
-/**
  * Paired devices in list order: by name, and within a name the host numbered
  * ("iPhone", "iPhone (2)", "iPhone (3)") the highest number first, since the
  * latest is likely the one in use.

@@ -19,7 +19,6 @@ import {
   describePairingCloseReason,
   formatCountdown,
   pairingCloseTone,
-  sameDeviceName,
   type PairingCloseTone,
 } from "@/lib/devices/libraryHost";
 import {
@@ -89,8 +88,6 @@ interface PairingRequest {
   name: string;
   /** The check code: 4 digits the device shows too. */
   code: string;
-  /** A paired device already goes by this name. */
-  duplicate: boolean;
   /** When the host stops waiting for the answer. */
   expiresAt: number;
 }
@@ -300,20 +297,8 @@ export function ConnectDeviceDialog({
           id: payload.id,
           name: payload.name,
           code: payload.code,
-          duplicate: false,
           expiresAt: Date.now() + payload.expiresInMs,
         });
-        void listPairedDevices()
-          .then((devices) => {
-            if (!active) return;
-            const duplicate = devices.some((d) =>
-              sameDeviceName(d.name, payload.name),
-            );
-            setRequest((current) =>
-              current?.id === payload.id ? { ...current, duplicate } : current,
-            );
-          })
-          .catch(() => {});
       },
     );
     return () => {
@@ -380,10 +365,6 @@ export function ConnectDeviceDialog({
     // A request, its warning or an answer can each make the steps taller.
   }, [showingSteps, request, phase]);
 
-  // A same-name device is likely an impostor: declining is the safe answer,
-  // so it takes the emphasis.
-  const declineFirst = request?.duplicate ?? false;
-
   return (
     <Modal
       open={open}
@@ -424,16 +405,10 @@ export function ConnectDeviceDialog({
       <ModalFooter>
         {request ? (
           <>
-            <Button
-              variant={declineFirst ? "primary" : "secondary"}
-              onClick={() => answer(false)}
-            >
+            <Button variant="secondary" onClick={() => answer(false)}>
               {t("preferences:devices.connect.decline")}
             </Button>
-            <Button
-              variant={declineFirst ? "secondary" : "primary"}
-              onClick={() => answer(true)}
-            >
+            <Button variant="primary" onClick={() => answer(true)}>
               {t("preferences:devices.connect.approve")}
             </Button>
           </>
