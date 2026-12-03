@@ -135,29 +135,13 @@
 
 .connect-device__hint {
   font-size: 0.85rem;
+  line-height: 1.5;
   color: var(--color-text-secondary);
 }
 
-/* Why step 1 came back: the last device didn't finish, or was declined. */
+/* Why step 1 came back: it fades in with the new code. */
 .connect-device__retry {
-  display: flex;
-  align-items: flex-start;
-  gap: 0.4rem;
-  font-size: 0.85rem;
-  color: var(--color-alert-warning);
   animation: connect-device-retry 0.3s ease both;
-}
-
-/* Declining was the user's own answer: nothing to warn about. */
-.connect-device__retry[data-reason="declined"] {
-  color: var(--color-text-secondary);
-}
-
-.connect-device__retry svg {
-  flex: none;
-  width: 1rem;
-  height: 1rem;
-  margin-top: 0.05rem;
 }
 
 @keyframes connect-device-retry {

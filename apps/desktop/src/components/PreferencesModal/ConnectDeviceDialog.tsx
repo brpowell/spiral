@@ -510,14 +510,15 @@ function ScanStep({
         {t("preferences:devices.connect.instructions")}
       </p>
       {retry ? (
-        <p className="connect-device__retry" data-reason={retry} role="status">
-          {retry === "declined" ? (
-            <IconInfo aria-hidden />
-          ) : (
-            <IconClock aria-hidden />
-          )}
+        <Alert
+          className="connect-device__retry"
+          // Declining was the user's own answer: nothing to warn about.
+          variant={retry === "declined" ? "info" : "warning"}
+          icon={retry === "declined" ? <IconInfo /> : <IconClock />}
+          role="status"
+        >
           {t(`preferences:devices.connect.retry.${retry}`)}
-        </p>
+        </Alert>
       ) : null}
       {phase.kind === "opening" ? (
         <p className="connect-device__hidden" role="status">

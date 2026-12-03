@@ -606,7 +606,7 @@ describe("ConnectDeviceDialog", () => {
     });
 
     it.each<["notConfirmed" | "deviceLeft" | "declined", RegExp]>([
-      ["notConfirmed", /^Nobody approved the device in time/],
+      ["notConfirmed", /^The device wasn't approved in time/],
       ["deviceLeft", /^The device stopped waiting/],
       ["declined", /^You declined the device/],
     ])(

@@ -150,7 +150,7 @@
       "approve": "Approve",
       "decline": "Decline",
       "retry": {
-        "notConfirmed": "Nobody approved the device in time. Scan the new code to try again.",
+        "notConfirmed": "The device wasn't approved in time, scan the new code to try again.",
         "deviceLeft": "The device stopped waiting. Scan the new code to try again.",
         "declined": "You declined the device. Scan the new code to connect another."
       },
