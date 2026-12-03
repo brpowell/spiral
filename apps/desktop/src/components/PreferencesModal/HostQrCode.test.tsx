@@ -1,5 +1,5 @@
-import { fireEvent, render, screen } from "@testing-library/react";
-import { beforeEach, describe, expect, it } from "vitest";
+import { render, screen } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
 import type { QrMatrix } from "@/types/libraryHost";
 import { HostQrCode } from "./HostQrCode";
 
@@ -18,13 +18,7 @@ function renderCode() {
   return screen.getByRole("img", { name: "Connection code" });
 }
 
-const CARD_KEY = "spiral.dev.hostQrCard";
-
 describe("HostQrCode", () => {
-  beforeEach(() => {
-    window.localStorage.setItem(CARD_KEY, "raised");
-  });
-
   it("draws the data modules, leaving out the finders and the logo's square", () => {
     const qr = renderCode();
     expect(qr.getAttribute("viewBox")).toBe("0 0 31 31");
@@ -48,29 +42,24 @@ describe("HostQrCode", () => {
     expect(parseFloat(dot?.style.animationDelay ?? "")).toBeGreaterThan(700);
   });
 
-  it("keeps the code the same size, whatever the glow adds", () => {
+  it("keeps the code the same size, whatever the card adds", () => {
     const qr = renderCode();
     // 15rem for the code and its quiet zone: 25 of the 31 modules.
     expect(qr.style.getPropertyValue("--host-qr-scale")).toBe(String(31 / 25));
   });
 
-  it("lifts the raised card with a drop shadow", () => {
+  it("raises the card on a visible edge with a drop shadow", () => {
     const qr = renderCode();
+    const edge = qr.querySelector(".host-qr__edge");
     const card = qr.querySelector(".host-qr__card");
-    const id = card?.getAttribute("filter")?.match(/^url\(#(.+)\)$/)?.[1];
+    // The edge sits under the face and shows below it.
+    expect(edge?.nextElementSibling).toBe(card);
+    expect(Number(edge?.getAttribute("y"))).toBeGreaterThan(
+      Number(card?.getAttribute("y")),
+    );
+    const id = edge?.getAttribute("filter")?.match(/^url\(#(.+)\)$/)?.[1];
     expect(
       id && qr.querySelector(`filter[id="${id}"] feDropShadow`),
     ).toBeTruthy();
-    expect(qr.querySelector(".host-qr__plate")).toBeNull();
-  });
-
-  it("cycles through card styles in development builds, and remembers", () => {
-    expect(renderCode()).toHaveClass("host-qr--raised");
-    fireEvent.click(screen.getByRole("button", { name: /QR card/ }));
-    fireEvent.click(screen.getByRole("button", { name: /QR card/ }));
-    const qr = screen.getByRole("img", { name: "Connection code" });
-    expect(qr).toHaveClass("host-qr--plate");
-    expect(qr.querySelector(".host-qr__plate")).toBeTruthy();
-    expect(window.localStorage.getItem(CARD_KEY)).toBe("plate");
   });
 });

@@ -2,7 +2,7 @@
 .host-qr {
   display: block;
   align-self: center;
-  /* The code and its quiet zone take 15rem; the glow adds to that. */
+  /* The code and its quiet zone take 15rem; the card adds to that. */
   width: min(calc(15rem * var(--host-qr-scale, 1)), 100%);
   height: auto;
   aspect-ratio: 1;
@@ -13,6 +13,11 @@
   --host-qr-accent: color-mix(in oklch, var(--color-accent) 65%, #000);
   --host-qr-ink: color-mix(in oklch, var(--color-accent) 22%, #05050a);
   --host-qr-card: color-mix(in oklch, var(--color-accent) 6%, #fff);
+  --host-qr-edge: color-mix(
+    in oklch,
+    color-mix(in oklch, var(--host-qr-card) 62%, #000) 85%,
+    var(--color-accent)
+  );
   --host-qr-lift: rgb(0 0 0 / 55%);
   --host-qr-rim: transparent;
 }
@@ -26,6 +31,11 @@
     rgb(0 0 0 / 30%)
   );
   --host-qr-rim: rgb(0 0 0 / 10%);
+  --host-qr-edge: color-mix(
+    in oklch,
+    color-mix(in oklch, var(--host-qr-card) 82%, #000) 85%,
+    var(--color-accent)
+  );
 }
 
 .host-qr__card {
@@ -34,35 +44,22 @@
   stroke-width: 0.12;
 }
 
-/* TEMPORARY: card styles being compared. */
-
-/* Raised: lit from above, a little lighter at the top, with a drop shadow. */
+/* Lit from above: a little lighter at the top, a little shaded at the bottom. */
 .host-qr__card-top {
   stop-color: color-mix(in oklch, var(--host-qr-card) 40%, #fff);
 }
 
 .host-qr__card-bottom {
-  stop-color: color-mix(in oklch, var(--host-qr-card) 93%, #000);
+  stop-color: color-mix(in oklch, var(--host-qr-card) 90%, #000);
+}
+
+/* The card's side, darker than its face, with the drop shadow under it. */
+.host-qr__edge {
+  fill: var(--host-qr-edge);
 }
 
 .host-qr__lift {
   flood-color: var(--host-qr-lift);
-}
-
-/* Bezel: a crisp accent ring around the card. */
-.host-qr--bezel .host-qr__card {
-  stroke: var(--host-qr-accent);
-  stroke-width: 0.3;
-}
-
-/* Offset plate: a solid accent plate peeking out below right. */
-.host-qr__plate {
-  fill: var(--color-accent);
-}
-
-.host-qr--plate .host-qr__card {
-  stroke: var(--host-qr-accent);
-  stroke-width: 0.18;
 }
 
 .host-qr__ink-from {
@@ -104,16 +101,4 @@
   .host-qr__dot {
     animation: none;
   }
-}
-
-/* TEMPORARY: development builds only, to compare card styles. */
-.host-qr__dev-style {
-  align-self: center;
-  font-size: 0.72rem;
-  color: var(--color-text-secondary);
-  background: none;
-  border: 1px dashed var(--color-border, currentColor);
-  border-radius: var(--radius-sm, 4px);
-  padding: 0.15rem 0.5rem;
-  cursor: pointer;
 }

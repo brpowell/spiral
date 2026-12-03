@@ -1,4 +1,4 @@
-import { useId, useState, type CSSProperties } from "react";
+import { useId, type CSSProperties } from "react";
 import type { QrMatrix } from "@/types/libraryHost";
 import { IconBrandmark } from "@/components/icons";
 import "./HostQrCode.css";
@@ -18,33 +18,18 @@ const REVEAL_MS = 900;
 const CARD_PAD = 0.5;
 /** The card's corner radius, in modules. */
 const CARD_RADIUS = 2.4;
-/** How far the offset plate peeks out below right, in modules. */
-const PLATE_OFFSET = 1.4;
-/** Room around the card for its shadow or plate, so the canvas never cuts them. */
+/**
+ * How much of the card's edge shows below its face, in modules: its
+ * thickness. A shadow alone vanishes on a dark dialog; the edge doesn't.
+ */
+const CARD_EDGE = 0.9;
+/** Room around the card for its edge and shadow, so the canvas never cuts them. */
 const MARGIN = 2.5;
 
 /**
- * TEMPORARY: the card styles being compared. Development builds can cycle
- * through them under the code; once one is chosen, the others go.
- */
-const CARDS = {
-  raised: "Raised",
-  bezel: "Bezel",
-  plate: "Offset plate",
-} as const;
-type Card = keyof typeof CARDS;
-const CARD_NAMES = Object.keys(CARDS) as Card[];
-const CARD_KEY = "spiral.dev.hostQrCard";
-
-function savedCard(): Card {
-  const saved = window.localStorage.getItem(CARD_KEY);
-  return CARD_NAMES.find((card) => card === saved) ?? "raised";
-}
-
-/**
  * A code the library host shows for a device to scan: dots in a gradient of
- * the accent on a light card, with the brandmark in the middle. The dots grow in along a spiral out from the
- * brandmark. The modules under the brandmark are left out; the code's error
+ * the accent on a raised light card, with the brandmark in the middle. The
+ * dots grow in along a spiral out from the brandmark. The modules under the brandmark are left out; the code's error
  * correction rebuilds them.
  */
 export function HostQrCode({
@@ -53,34 +38,6 @@ export function HostQrCode({
 }: {
   matrix: QrMatrix;
   label: string;
-}) {
-  const [card, setCard] = useState<Card>(savedCard);
-  const cycle = () => {
-    const next = CARD_NAMES[(CARD_NAMES.indexOf(card) + 1) % CARD_NAMES.length];
-    window.localStorage.setItem(CARD_KEY, next);
-    setCard(next);
-  };
-  return (
-    <>
-      <QrSvg matrix={matrix} label={label} card={card} />
-      {import.meta.env.DEV ? (
-        <button type="button" className="host-qr__dev-style" onClick={cycle}>
-          QR card: {CARDS[card]} ({CARD_NAMES.indexOf(card) + 1}/
-          {CARD_NAMES.length})
-        </button>
-      ) : null}
-    </>
-  );
-}
-
-function QrSvg({
-  matrix,
-  label,
-  card,
-}: {
-  matrix: QrMatrix;
-  label: string;
-  card: Card;
 }) {
   const ids = useId().replace(/:/g, "");
   const { size, modules, logo } = matrix;
@@ -123,7 +80,7 @@ function QrSvg({
   const scale = span / (size + QUIET * 2);
   return (
     <svg
-      className={`host-qr host-qr--${card}`}
+      className="host-qr"
       viewBox={`0 0 ${span} ${span}`}
       role="img"
       aria-label={label}
@@ -154,16 +111,16 @@ function QrSvg({
           />
         </filter>
       </defs>
-      {card === "plate" ? (
-        <rect
-          className="host-qr__plate"
-          x={MARGIN + PLATE_OFFSET}
-          y={MARGIN + PLATE_OFFSET}
-          width={cardSide}
-          height={cardSide}
-          rx={CARD_RADIUS}
-        />
-      ) : null}
+      {/* The card's edge, showing below its face: its thickness. */}
+      <rect
+        className="host-qr__edge"
+        x={MARGIN}
+        y={MARGIN + CARD_EDGE}
+        width={cardSide}
+        height={cardSide}
+        rx={CARD_RADIUS}
+        filter={`url(#${ids}-lift)`}
+      />
       <rect
         className="host-qr__card"
         x={MARGIN}
@@ -171,8 +128,7 @@ function QrSvg({
         width={cardSide}
         height={cardSide}
         rx={CARD_RADIUS}
-        fill={card === "raised" ? `url(#${ids}-card)` : undefined}
-        filter={card === "raised" ? `url(#${ids}-lift)` : undefined}
+        fill={`url(#${ids}-card)`}
       />
       <g className="host-qr__modules" fill={`url(#${ids}-ink)`}>
         {dots.map(({ x, y, delay }) => (
