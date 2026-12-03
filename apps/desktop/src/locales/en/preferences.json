@@ -146,7 +146,6 @@
       "approveHint": "Verify the code here matches the one on your device. Decline the pairing if it doesn't.",
       "checkCodeLabel": "Code on your device: {{digits}}",
       "answerWithin": "Answer within {{time}}",
-      "duplicate": "A paired device already has this name. Anyone with the QR code can choose any name, so check the code: if it doesn't match your device, decline.",
       "approve": "Approve",
       "decline": "Decline",
       "retry": {

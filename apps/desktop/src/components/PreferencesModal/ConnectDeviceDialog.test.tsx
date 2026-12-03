@@ -619,7 +619,7 @@ describe("ConnectDeviceDialog", () => {
       expect(title()).toHaveTextContent(/^Pair “Kitchen iPad”\?$/);
     });
 
-    it("warns when a paired device has the same name", async () => {
+    it("puts Decline first when a paired device has the same name", async () => {
       await renderDialog();
       emitRequest({
         kind: "ask",
@@ -628,32 +628,17 @@ describe("ConnectDeviceDialog", () => {
         name: "bryan's iphone ",
         expiresInMs: 60_000,
       });
-      expect(
-        await screen.findByText(/A paired device already has this name/),
-      ).toBeInTheDocument();
-      // Declining is the safe answer, so it takes the emphasis.
-      expect(screen.getByRole("button", { name: "Decline" })).toHaveClass(
-        "btn--primary",
+      // No warning: the check code says it. Declining is the safe answer,
+      // so it takes the emphasis.
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: "Decline" })).toHaveClass(
+          "btn--primary",
+        ),
       );
+      expect(document.querySelector(".alert")).toBeNull();
       expect(screen.getByRole("button", { name: "Approve" })).toHaveClass(
         "btn--secondary",
       );
-    });
-
-    it("doesn't warn for a new name", async () => {
-      await renderDialog();
-      emitRequest({
-        kind: "ask",
-        code: "4719",
-        id: 15,
-        name: "Kitchen iPad",
-        expiresInMs: 60_000,
-      });
-      await waitFor(() => expect(tauri.listPairedDevices).toHaveBeenCalled());
-      await act(async () => {});
-      expect(
-        screen.queryByText(/A paired device already has this name/),
-      ).not.toBeInTheDocument();
     });
 
     it("is dismissed when the device stops waiting", async () => {

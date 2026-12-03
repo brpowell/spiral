@@ -466,15 +466,12 @@ function Step({
   title,
   aside,
   children,
-  below,
 }: {
   number: number;
   state: StepState;
   title: ReactNode;
   aside: ReactNode;
   children: ReactNode;
-  /** Full width, under the text and the aside. */
-  below?: ReactNode;
 }) {
   return (
     <li className="connect-device__step" data-state={state}>
@@ -486,7 +483,6 @@ function Step({
         {children}
       </div>
       <div className="connect-device__step-aside">{aside}</div>
-      {below ? <div className="connect-device__step-below">{below}</div> : null}
     </li>
   );
 }
@@ -579,13 +575,6 @@ function ApproveStep({
         )
       }
       aside={<CheckCode code={code} />}
-      below={
-        request?.duplicate ? (
-          <Alert variant="warning" icon={<IconWarning />}>
-            {t("preferences:devices.connect.duplicate")}
-          </Alert>
-        ) : null
-      }
     >
       <p className="connect-device__hint">
         {t("preferences:devices.connect.approveHint")}
