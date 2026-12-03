@@ -26,6 +26,14 @@ const DOT_MS = 360;
  */
 const TURN_MS = LEAD_MS + REVEAL_MS + DOT_MS;
 
+/**
+ * The size the card takes while it waits for a code: a typical invite's. A
+ * code of another size changes the card's width by under 1%.
+ */
+const WAITING_SIZE = 69;
+/** The brandmark's share of the code's side (`LOGO_SIDE` in `add_device.rs`). */
+const LOGO_SIDE = 0.24;
+
 /** The card under the code reaches this far past the quiet zone, in modules. */
 const CARD_PAD = 0.5;
 /** The card's corner radius, in modules. */
@@ -44,26 +52,33 @@ const MARGIN = 2.5;
  * dots grow in along a spiral out from the brandmark while it turns, as if it
  * sends the code out. The modules under the brandmark are left out; the code's
  * error correction rebuilds them.
+ *
+ * Without a matrix it shows the card with the brandmark at rest and no code,
+ * while one is being made, so the code can draw in where it will be.
  */
 export function HostQrCode({
   matrix,
   label,
-  delayMs = 0,
 }: {
-  matrix: QrMatrix;
+  matrix: QrMatrix | null;
   label: string;
-  /** How long the brandmark rests, with no dots yet, before the reveal. */
-  delayMs?: number;
 }) {
   const ids = useId().replace(/:/g, "");
-  const { size, modules, logo } = matrix;
+  const waiting = matrix == null;
+  const { size, modules, logo } = matrix ?? {
+    size: WAITING_SIZE,
+    modules: [],
+    logo: logoRegion(WAITING_SIZE),
+  };
   const offset = QUIET + CARD_PAD + MARGIN;
   const span = size + offset * 2;
-  const finders = [
-    [0, 0],
-    [size - FINDER, 0],
-    [0, size - FINDER],
-  ];
+  const finders = waiting
+    ? []
+    : [
+        [0, 0],
+        [size - FINDER, 0],
+        [0, size - FINDER],
+      ];
   const inFinder = (x: number, y: number) =>
     finders.some(
       ([fx, fy]) => x >= fx && x < fx + FINDER && y >= fy && y < fy + FINDER,
@@ -86,8 +101,7 @@ export function HostQrCode({
     const dy = y + 0.5 - centre;
     const turn = (Math.atan2(dy, dx) + Math.PI) / (2 * Math.PI);
     const along = Math.hypot(dx, dy) / maxRadius;
-    const delay =
-      delayMs + LEAD_MS + Math.min(1, along * 0.85 + turn * 0.15) * REVEAL_MS;
+    const delay = LEAD_MS + Math.min(1, along * 0.85 + turn * 0.15) * REVEAL_MS;
     dots.push({ x: x + offset, y: y + offset, delay });
   });
 
@@ -101,10 +115,11 @@ export function HostQrCode({
   const scale = span / (size + QUIET * 2);
   return (
     <svg
-      className="host-qr"
+      className={waiting ? "host-qr host-qr--waiting" : "host-qr"}
       viewBox={`0 0 ${span} ${span}`}
-      role="img"
-      aria-label={label}
+      {...(waiting
+        ? { "aria-hidden": true }
+        : { role: "img", "aria-label": label })}
       style={{ "--host-qr-scale": scale } as CSSProperties}
     >
       <defs>
@@ -189,7 +204,6 @@ export function HostQrCode({
           {
             transformOrigin: `${markCentre.x}px ${markCentre.y}px`,
             animationDuration: `${TURN_MS}ms`,
-            animationDelay: `${delayMs}ms`,
           } as CSSProperties
         }
       >
@@ -203,4 +217,12 @@ export function HostQrCode({
       </g>
     </svg>
   );
+}
+
+/** The square the brandmark covers, as `add_device.rs` places it. */
+function logoRegion(size: number) {
+  let side = Math.floor(size * LOGO_SIDE);
+  if (side % 2 !== size % 2) side -= 1;
+  const x = (size - side) / 2;
+  return { x, y: x, size: side };
 }

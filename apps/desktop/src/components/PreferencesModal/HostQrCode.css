@@ -123,6 +123,11 @@
   }
 }
 
+/* Waiting for its code, the brandmark rests: it turns when the code comes. */
+.host-qr--waiting .host-qr__logo {
+  animation: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .host-qr__dot,
   .host-qr__logo {

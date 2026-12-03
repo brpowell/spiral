@@ -129,11 +129,29 @@ describe("ConnectDeviceDialog", () => {
       screen.getByRole("img", { name: "Connection code" }),
     ).toBeInTheDocument();
     expect(screen.queryByRole("timer")).not.toBeInTheDocument();
-    // It waits a moment for the dialog to settle before it draws in.
+  });
+
+  it("shows the empty code card while it makes the code, then draws the code in", async () => {
+    let resolve: (value: PairingInvite) => void = () => {};
+    tauri.openPairingWindow.mockReturnValue(
+      new Promise<PairingInvite>((r) => (resolve = r)),
+    );
+    render(
+      <ConnectDeviceDialog open onClose={vi.fn()} onDevicesChanged={vi.fn()} />,
+    );
+    expect(screen.getByRole("status")).toHaveTextContent("Making a code…");
+    expect(document.querySelector(".host-qr--waiting")).toBeTruthy();
+    expect(screen.getByText(/^Scan this code with Spiral/)).toBeInTheDocument();
     expect(
-      document.querySelector<SVGGElement>(".host-qr__logo")?.style
-        .animationDelay,
-    ).toBe("150ms");
+      screen.queryByRole("img", { name: "Connection code" }),
+    ).not.toBeInTheDocument();
+
+    await act(async () => resolve(invite()));
+    expect(
+      screen.getByRole("img", { name: "Connection code" }),
+    ).toBeInTheDocument();
+    expect(document.querySelector(".host-qr--waiting")).toBeNull();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
   });
 
   it("replaces an expired code with a new one, keeping the old one up meanwhile", async () => {
@@ -149,12 +167,8 @@ describe("ConnectDeviceDialog", () => {
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
 
     await act(async () => resolve({ ...invite(4), expiresInMs: 120_000 }));
-    // Drawn again, so it plays its reveal, at once.
+    // Drawn again, so it plays its reveal.
     expect(screen.getByRole("img", { name: "Connection code" })).not.toBe(old);
-    expect(
-      document.querySelector<SVGGElement>(".host-qr__logo")?.style
-        .animationDelay,
-    ).toBe("0ms");
     expect(onClose).not.toHaveBeenCalled();
 
     // The new window is the one the dialog closes.

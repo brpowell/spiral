@@ -52,18 +52,21 @@ describe("HostQrCode", () => {
     expect(logo?.style.transformOrigin).toBe("15.5px 15.5px");
     // The dots start after 350 ms, the last by 1150 and it grows in for 360.
     expect(logo?.style.animationDuration).toBe("1510ms");
-    expect(logo?.style.animationDelay).toBe("0ms");
   });
 
-  it("holds the reveal for a delay, the brandmark and the dots alike", () => {
-    render(
-      <HostQrCode matrix={matrix} label="Connection code" delayMs={1000} />,
+  it("waits for its code as the card and the brandmark, at rest", () => {
+    const { container } = render(<HostQrCode matrix={null} label="" />);
+    const card = container.querySelector("svg.host-qr");
+    expect(card).toHaveClass("host-qr--waiting");
+    expect(card).toHaveAttribute("aria-hidden", "true");
+    expect(card).not.toHaveAttribute("role");
+    expect(card?.querySelector(".host-qr__card")).toBeTruthy();
+    expect(card?.querySelector(".host-qr__logo svg")).toBeTruthy();
+    expect(card?.querySelectorAll(".host-qr__dot, .host-qr__eye")).toHaveLength(
+      0,
     );
-    const qr = screen.getByRole("img", { name: "Connection code" });
-    const logo = qr.querySelector<SVGGElement>(".host-qr__logo");
-    expect(logo?.style.animationDelay).toBe("1000ms");
-    const dot = qr.querySelector<SVGElement>(".host-qr__dot");
-    expect(parseFloat(dot?.style.animationDelay ?? "")).toBeGreaterThan(2000);
+    // A typical code's size, so the card hardly moves when the code comes.
+    expect(card?.getAttribute("viewBox")).toBe("0 0 79 79");
   });
 
   it("reveals the modules along a spiral, in order out from the middle", () => {
