@@ -3,18 +3,25 @@ import type { QrMatrix } from "@/types/libraryHost";
 import { IconBrandmark } from "@/components/icons";
 import "./HostQrCode.css";
 
-/** The quiet zone a scanner needs around the code, in modules. */
-const QUIET = 4;
+/**
+ * The light margin a scanner needs to find the code's edge, in modules. The
+ * spec asks for 4; phone scanners read 2 reliably, and the code is alone on
+ * screen. The Rust test that decodes the code uses the same margin.
+ */
+const QUIET = 2;
 /** A finder pattern's side, in modules. */
 const FINDER = 7;
 /** How long the spiral reveal takes to reach the last module. */
 const REVEAL_MS = 900;
 
 /**
- * How far the light ground fades out past the quiet zone, in modules. Only
- * looks: the quiet zone itself stays solid.
+ * The glow: the light ground stays solid a module past the quiet zone, then
+ * blurs out. Only looks; the quiet zone itself stays light.
  */
-const FEATHER = 3;
+const GLOW_SOLID = 1;
+const GLOW_BLUR = 0.9;
+/** Room past the quiet zone for the whole blur, so the canvas edge never cuts it. */
+const FEATHER = Math.ceil(GLOW_SOLID + GLOW_BLUR * 3);
 
 /**
  * A code the library host shows for a device to scan: dots in a gradient of
@@ -95,20 +102,16 @@ export function HostQrCode({
           width="200%"
           height="200%"
         >
-          <feGaussianBlur stdDeviation={FEATHER / 3} />
+          <feGaussianBlur stdDeviation={GLOW_BLUR} />
         </filter>
       </defs>
-      {/*
-       * Solid under the code and the quiet zone, plus two modules, so the
-       * blur only softens what lies beyond.
-       */}
       <rect
         className="host-qr__ground"
-        x={FEATHER - 2}
-        y={FEATHER - 2}
-        width={size + QUIET * 2 + 4}
-        height={size + QUIET * 2 + 4}
-        rx={4}
+        x={FEATHER - GLOW_SOLID}
+        y={FEATHER - GLOW_SOLID}
+        width={size + (QUIET + GLOW_SOLID) * 2}
+        height={size + (QUIET + GLOW_SOLID) * 2}
+        rx={2}
         filter={`url(#${ids}-feather)`}
       />
       <g className="host-qr__modules" fill={`url(#${ids}-ink)`}>

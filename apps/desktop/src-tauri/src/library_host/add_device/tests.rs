@@ -248,9 +248,10 @@ fn the_code_still_reads_with_the_brandmark_over_its_middle() {
         .to_uri();
     for uri in [short, longest_invite_uri()] {
         let qr = qr_matrix(&uri).unwrap();
-        // Draw it as a scanner would see it: light under the logo, with the
-        // quiet zone, a few pixels per module.
-        let (quiet, scale) = (4, 4);
+        // Draw it as the app does: light under the logo, with the app's
+        // 2-module quiet zone (`QUIET` in HostQrCode.tsx), a few pixels per
+        // module.
+        let (quiet, scale) = (2, 4);
         let side = (qr.size + quiet * 2) * scale;
         let logo = qr.logo;
         let mut image = rqrr::PreparedImage::prepare_from_greyscale(side, side, |x, y| {
