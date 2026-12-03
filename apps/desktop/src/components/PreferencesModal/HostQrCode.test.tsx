@@ -21,18 +21,18 @@ function renderCode() {
 describe("HostQrCode", () => {
   it("draws the data modules, leaving out the finders and the logo's square", () => {
     const qr = renderCode();
-    expect(qr.getAttribute("viewBox")).toBe("0 0 33 33");
-    // Only the far corner's module, past the 2-module quiet zone and the glow's 4.
+    expect(qr.getAttribute("viewBox")).toBe("0 0 37 37");
+    // Only the far corner's module, past the 2-module quiet zone and the glow's 6.
     const dots = qr.querySelectorAll(".host-qr__dot");
     expect(dots).toHaveLength(1);
-    expect(dots[0]).toHaveAttribute("cx", "26.5");
+    expect(dots[0]).toHaveAttribute("cx", "28.5");
     expect(qr.querySelectorAll(".host-qr__eye")).toHaveLength(3);
   });
 
   it("puts the brandmark in the logo's square, inset by a module", () => {
     const logo = renderCode().querySelector(".host-qr__logo");
-    expect(logo).toHaveAttribute("x", "15");
-    expect(logo).toHaveAttribute("y", "15");
+    expect(logo).toHaveAttribute("x", "17");
+    expect(logo).toHaveAttribute("y", "17");
     expect(logo).toHaveAttribute("width", "3");
   });
 
@@ -49,9 +49,17 @@ describe("HostQrCode", () => {
     expect(id && qr.querySelector(`filter[id="${id}"]`)).toBeTruthy();
   });
 
+  it("draws the light theme's shadow behind the ground, with its own blur", () => {
+    const qr = renderCode();
+    const shadow = qr.querySelector(".host-qr__shadow");
+    expect(shadow?.nextElementSibling).toHaveClass("host-qr__ground");
+    const id = shadow?.getAttribute("filter")?.match(/^url\(#(.+)\)$/)?.[1];
+    expect(id && qr.querySelector(`filter[id="${id}"]`)).toBeTruthy();
+  });
+
   it("keeps the code the same size, whatever the glow adds", () => {
     const qr = renderCode();
-    // 15rem for the code and its quiet zone: 25 of the 33 modules.
-    expect(qr.style.getPropertyValue("--host-qr-scale")).toBe(String(33 / 25));
+    // 15rem for the code and its quiet zone: 25 of the 37 modules.
+    expect(qr.style.getPropertyValue("--host-qr-scale")).toBe(String(37 / 25));
   });
 });

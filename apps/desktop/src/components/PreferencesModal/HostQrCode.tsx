@@ -20,8 +20,13 @@ const REVEAL_MS = 900;
  */
 const GLOW_SOLID = 1;
 const GLOW_BLUR = 0.9;
-/** Room past the quiet zone for the whole blur, so the canvas edge never cuts it. */
-const FEATHER = Math.ceil(GLOW_SOLID + GLOW_BLUR * 3);
+/**
+ * Light themes add a soft accent shadow behind the ground, wider than the
+ * glow, so its edge stands out from a light dialog.
+ */
+const SHADOW_BLUR = 1.5;
+/** Room past the quiet zone for the widest blur, so the canvas edge never cuts it. */
+const FEATHER = Math.ceil(GLOW_SOLID + SHADOW_BLUR * 3);
 
 /**
  * A code the library host shows for a device to scan: dots in a gradient of
@@ -104,7 +109,25 @@ export function HostQrCode({
         >
           <feGaussianBlur stdDeviation={GLOW_BLUR} />
         </filter>
+        <filter
+          id={`${ids}-shadow`}
+          x="-50%"
+          y="-50%"
+          width="200%"
+          height="200%"
+        >
+          <feGaussianBlur stdDeviation={SHADOW_BLUR} />
+        </filter>
       </defs>
+      <rect
+        className="host-qr__shadow"
+        x={FEATHER - GLOW_SOLID}
+        y={FEATHER - GLOW_SOLID}
+        width={size + (QUIET + GLOW_SOLID) * 2}
+        height={size + (QUIET + GLOW_SOLID) * 2}
+        rx={2}
+        filter={`url(#${ids}-shadow)`}
+      />
       <rect
         className="host-qr__ground"
         x={FEATHER - GLOW_SOLID}
