@@ -331,8 +331,14 @@ fn pairing_request_and_response() {
         &PairRequest {
             secret: PairingSecret::from_bytes([9; 32]),
             device_name: "Bryan's iPhone".into(),
+            nonce: PairingNonce::from_bytes([7; 32]),
         },
-        json!({ "secret": secret, "device_name": "Bryan's iPhone" }),
+        json!({
+            "secret": secret,
+            "device_name": "Bryan's iPhone",
+            // 32 bytes of 0x07.
+            "nonce": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc",
+        }),
     );
     pins(
         &PairResponse {
@@ -359,10 +365,44 @@ fn a_malformed_pairing_secret_is_rejected() {
         json!("CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQ+"),
         json!(42),
     ] {
-        let body = json!({ "secret": secret, "device_name": "x" });
+        let body = json!({ "secret": secret, "device_name": "x", "nonce": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc" });
         assert!(
             serde_json::from_value::<PairRequest>(body.clone()).is_err(),
             "{body}"
         );
     }
+}
+
+#[test]
+fn a_pairing_request_needs_a_well_formed_nonce() {
+    let secret = "CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk";
+    for nonce in [None, Some(json!("short")), Some(json!(7))] {
+        let mut body = json!({ "secret": secret, "device_name": "x" });
+        if let Some(nonce) = nonce {
+            body["nonce"] = nonce;
+        }
+        assert!(
+            serde_json::from_value::<PairRequest>(body.clone()).is_err(),
+            "{body}"
+        );
+    }
+}
+
+/// Pins the check code, so every client works it out the same way. The
+/// iOS app's tests use the same values.
+#[test]
+fn the_check_code_is_pinned() {
+    let code = pairing_check_code(
+        &PairingSecret::from_bytes([9; 32]),
+        &PairingNonce::from_bytes([7; 32]),
+    );
+    assert_eq!(code, "9857");
+    // A different nonce, a different code.
+    assert_ne!(
+        pairing_check_code(
+            &PairingSecret::from_bytes([9; 32]),
+            &PairingNonce::from_bytes([8; 32]),
+        ),
+        code
+    );
 }

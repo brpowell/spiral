@@ -12,8 +12,8 @@ use spiral_host_api::{
     PairingConfirm, PairingWindow, ServeConfig, WindowStatus, DEVICES_FILE,
 };
 use spiral_sync::{
-    ChangesResponse, HostState, LibraryId, PairRefused, PairRefusedReason, PairResponse,
-    PairingInvite, PairingSecret, Rev, Snapshot, SyncCursor,
+    pairing_check_code, ChangesResponse, HostState, LibraryId, PairRefused, PairRefusedReason,
+    PairResponse, PairingInvite, PairingNonce, PairingSecret, Rev, Snapshot, SyncCursor,
 };
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -57,8 +57,11 @@ impl HostLibrary for StateOnly {
 /// Hands each confirmation to the test, which answers it.
 struct AskTheTest(mpsc::UnboundedSender<(String, oneshot::Sender<bool>)>);
 
+/// Every test request sends this nonce, so a test can work out the code.
+const NONCE: [u8; 32] = [7; 32];
+
 impl PairingConfirm for AskTheTest {
-    fn confirm<'a>(&'a self, device_name: &'a str) -> ConfirmFuture<'a> {
+    fn confirm<'a>(&'a self, device_name: &'a str, _check_code: &'a str) -> ConfirmFuture<'a> {
         let (answer, answered) = oneshot::channel();
         let _ = self.0.send((device_name.to_string(), answer));
         Box::pin(async move { answered.await.unwrap_or(false) })
@@ -264,7 +267,12 @@ async fn read_reply(io: &mut (impl AsyncRead + Unpin)) -> Option<Reply> {
 }
 
 fn pair_body(secret: &PairingSecret, name: &str) -> String {
-    json!({ "secret": secret, "device_name": name }).to_string()
+    json!({
+        "secret": secret,
+        "device_name": name,
+        "nonce": PairingNonce::from_bytes(NONCE),
+    })
+    .to_string()
 }
 
 /// `POST /v1/pair` on `io`.
@@ -1004,6 +1012,10 @@ async fn the_window_state_is_hidden_without_the_secret() {
             post_pair("text/plain", pair_body(&random_secret(), "x")),
             post_pair("application/json", pair_body(&random_secret(), "")),
             post_pair("application/json", pair_body(&random_secret(), "\u{3164}")),
+            post_pair(
+                "application/json",
+                json!({ "secret": random_secret(), "device_name": "x" }).to_string(),
+            ),
             post_pair("application/json", pair_body(&random_secret(), "x")),
         ]
     };
@@ -1021,7 +1033,7 @@ async fn the_window_state_is_hidden_without_the_secret() {
 
     probe_all(&app).await;
     let secret = window.open().unwrap().secret;
-    // Four of the five don't count toward the cap, the wrong secret does.
+    // Five of the six don't count toward the cap, the wrong secret does.
     probe_all(&app).await;
     assert!(matches!(window.status(), WindowStatus::Open { .. }));
 
@@ -1398,4 +1410,35 @@ fn devices_db_files_stay_private() {
     std::fs::set_permissions(&linked, std::fs::Permissions::from_mode(0o700)).unwrap();
     std::os::unix::fs::symlink(dir.join(DEVICES_FILE), linked.join(DEVICES_FILE)).unwrap();
     assert!(DeviceStore::open(&linked).is_err());
+}
+
+/// Records the check code the host asks with, and approves.
+#[derive(Clone, Default)]
+struct RecordCode(Arc<std::sync::Mutex<Vec<String>>>);
+
+impl PairingConfirm for RecordCode {
+    fn confirm<'a>(&'a self, _device_name: &'a str, check_code: &'a str) -> ConfirmFuture<'a> {
+        self.0.lock().unwrap().push(check_code.to_string());
+        Box::pin(std::future::ready(true))
+    }
+}
+
+/// The host asks with the code of the secret and the device's nonce: the
+/// code the device works out and shows.
+#[tokio::test]
+async fn the_host_asks_with_the_devices_check_code() {
+    let window = Arc::new(PairingWindow::default());
+    let codes = RecordCode::default();
+    let (app, _dir) = bare_app(Arc::clone(&window), codes.clone());
+    let secret = window.open().unwrap().secret;
+    let status = call(
+        &app,
+        post_pair("application/json", pair_body(&secret, "Phone")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let expected = pairing_check_code(&secret, &PairingNonce::from_bytes(NONCE));
+    assert_eq!(*codes.0.lock().unwrap(), std::slice::from_ref(&expected));
+    assert_eq!(expected.len(), 4);
+    assert!(expected.bytes().all(|b| b.is_ascii_digit()));
 }

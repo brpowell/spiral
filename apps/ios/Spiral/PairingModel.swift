@@ -7,7 +7,8 @@ final class PairingModel: ObservableObject {
     enum Phase: Equatable {
         case idle
         case busy(String)
-        case waitingForConfirm(String)
+        /// The question, and the check code the computer shows too.
+        case waitingForConfirm(String, code: String)
         case succeeded(String)
         case failed(String)
     }
@@ -71,11 +72,15 @@ final class PairingModel: ObservableObject {
             return
         }
 
-        phase = .waitingForConfirm("Confirm on your computer: pair \u{201C}\(name)\u{201D}?")
+        let nonce = PairingCheck.newNonce()
+        let code = PairingCheck.code(secret: secret, nonce: nonce)
+        phase = .waitingForConfirm(
+            "Confirm on your computer: pair \u{201C}\(name)\u{201D}? Approve only if it shows this code.",
+            code: code)
         note("Sent the pairing request to \(base.host() ?? "?"). Waiting for the computer.")
         let response: PairResponse
         do {
-            response = try await client.pair(base, secret: secret, deviceName: name)
+            response = try await client.pair(base, secret: secret, deviceName: name, nonce: nonce)
         } catch HostError.pairRefused(let reason) {
             note("Pairing answered 403, reason \(reason).")
             switch reason {

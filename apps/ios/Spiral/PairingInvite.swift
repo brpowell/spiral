@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Network
 
@@ -146,6 +147,31 @@ func decode32(_ text: Substring) -> Data? {
           base64url(data) == text
     else { return nil }
     return data
+}
+
+/// The check code both screens show while the computer asks "Pair <name>?"
+/// (`pairing_check_code` in `libs/sync/src/pairing.rs`). The phone sends a
+/// new random nonce with each pairing request; the code is the first 4 bytes
+/// of SHA-256("spiral pairing check v1" ‖ secret ‖ nonce), big-endian, modulo
+/// 10 000, as 4 digits. Another device with the same QR code sends its own
+/// nonce, so the computer would show a code this phone doesn't.
+enum PairingCheck {
+    static let context = Data("spiral pairing check v1".utf8)
+
+    /// 32 random bytes, new for each attempt.
+    static func newNonce() -> Data {
+        var bytes = [UInt8](repeating: 0, count: 32)
+        let status = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        precondition(status == errSecSuccess, "no random bytes for the pairing nonce")
+        return Data(bytes)
+    }
+
+    static func code(secret: Data, nonce: Data) -> String {
+        let digest = Array(SHA256.hash(data: context + secret + nonce))
+        let n = digest[0..<4].reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
+        let code = String(n % 10_000)
+        return String(repeating: "0", count: 4 - code.count) + code
+    }
 }
 
 func base64url(_ data: Data) -> String {

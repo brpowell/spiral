@@ -68,6 +68,39 @@
   gap: 0.75rem;
 }
 
+/* The check code: four digits to compare with the device, at a glance. */
+.connect-device__check {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.75rem;
+  border-radius: var(--radius-md);
+  background: var(--color-surface-raised);
+}
+
+.connect-device__check-label {
+  font-size: 0.75rem;
+  color: var(--color-text-secondary);
+}
+
+.connect-device__check-digits {
+  display: flex;
+  gap: 0.4rem;
+}
+
+.connect-device__check-digit {
+  min-width: 1.9rem;
+  padding: 0.2rem 0;
+  border-radius: 0.4rem;
+  background: var(--color-bg);
+  font-size: 1.6rem;
+  font-weight: var(--weight-strong);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  line-height: 1.2;
+}
+
 /* The question wraps; a name can't push it past three lines. */
 .connect-device__question {
   font-size: 0.95rem;

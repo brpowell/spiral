@@ -97,6 +97,8 @@ export type PairingRequestEvent =
       kind: "ask";
       id: number;
       name: string;
+      /** 4 digits the device shows too: they match if it's the user's device. */
+      code: string;
       /** How long the host waits for the answer before it gives up. */
       expiresInMs: number;
     }

@@ -35,6 +35,22 @@ final class PinTests: XCTestCase {
     }
 }
 
+/// The check code must match `pairing_check_code` in Rust: the same values as
+/// `the_check_code_is_pinned` in `libs/sync/tests/protocol_json.rs`.
+final class PairingCheckTests: XCTestCase {
+    func testTheCodeMatchesTheRustOne() {
+        let code = PairingCheck.code(secret: Data(repeating: 9, count: 32),
+                                     nonce: Data(repeating: 7, count: 32))
+        XCTAssertEqual(code, "9857")
+    }
+
+    func testEachAttemptHasItsOwnNonce() {
+        let a = PairingCheck.newNonce(), b = PairingCheck.newNonce()
+        XCTAssertEqual(a.count, 32)
+        XCTAssertNotEqual(a, b)
+    }
+}
+
 final class PairingInviteTests: XCTestCase {
     static let pin = PinTests.rustPin
     static let secret = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"

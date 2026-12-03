@@ -490,15 +490,19 @@ impl Drop for Approval {
 pub type ConfirmFuture<'a> = Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
 
 /// Asks the user whether a device may pair, such as by showing
-/// "Pair <name>?" on the host. The host implements it.
+/// "Pair <name>?" on the host with the check code. The host implements it.
 ///
 /// Resolve `true` to approve. The future is dropped unanswered when
 /// [`confirm_timeout`](PairingConfig::confirm_timeout) passes or the device
 /// disconnects: dismiss the prompt then. The name is already cleaned
 /// ([`clean_device_name`](spiral_sync::clean_device_name)), but it comes from
 /// the device: show it as plain text.
+///
+/// `check_code` is the [`pairing_check_code`](spiral_sync::pairing_check_code)
+/// of this request: 4 digits the device shows too. Show it with the question,
+/// so the user can see the request is from the device in their hand.
 pub trait PairingConfirm: Send + Sync + 'static {
-    fn confirm<'a>(&'a self, device_name: &'a str) -> ConfirmFuture<'a>;
+    fn confirm<'a>(&'a self, device_name: &'a str, check_code: &'a str) -> ConfirmFuture<'a>;
 }
 
 /// Approves every device without asking. For tests only: a host that uses
@@ -507,7 +511,7 @@ pub trait PairingConfirm: Send + Sync + 'static {
 pub struct ApproveEveryDevice;
 
 impl PairingConfirm for ApproveEveryDevice {
-    fn confirm<'a>(&'a self, _device_name: &'a str) -> ConfirmFuture<'a> {
+    fn confirm<'a>(&'a self, _device_name: &'a str, _check_code: &'a str) -> ConfirmFuture<'a> {
         Box::pin(std::future::ready(true))
     }
 }

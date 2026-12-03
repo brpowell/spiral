@@ -291,6 +291,8 @@ pub enum PairingRequestEvent {
     Ask {
         id: u64,
         name: String,
+        /// The check code the device shows too: 4 digits.
+        code: String,
         /// How long the host waits for the answer, for the prompt's
         /// countdown. The host's timer decides; this only shows it.
         #[serde(rename = "expiresInMs")]
@@ -362,7 +364,7 @@ impl BridgeInner {
 }
 
 impl PairingConfirm for ConfirmBridge {
-    fn confirm<'a>(&'a self, device_name: &'a str) -> ConfirmFuture<'a> {
+    fn confirm<'a>(&'a self, device_name: &'a str, check_code: &'a str) -> ConfirmFuture<'a> {
         let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
         let (answer, answered) = oneshot::channel();
         let replaced = self.inner.pending().replace(Pending { id, answer });
@@ -374,6 +376,7 @@ impl PairingConfirm for ConfirmBridge {
         (self.inner.emit)(PairingRequestEvent::Ask {
             id,
             name: device_name.to_owned(),
+            code: check_code.to_owned(),
             expires_in_ms: u64::try_from(self.inner.confirm_timeout.as_millis())
                 .unwrap_or(u64::MAX),
         });

@@ -117,10 +117,10 @@ final class HostClient {
         try await send("GET", "/v1/sync/state", to: base, token: token, timeout: 4).0
     }
 
-    func pair(_ base: URL, secret: Data, deviceName: String) async throws -> PairResponse {
+    func pair(_ base: URL, secret: Data, deviceName: String, nonce: Data) async throws -> PairResponse {
         let (status, body) = try await send(
             "POST", "/v1/pair", to: base,
-            json: ["secret": base64url(secret), "device_name": deviceName],
+            json: ["secret": base64url(secret), "device_name": deviceName, "nonce": base64url(nonce)],
             timeout: 100
         )
         if status == 403 { throw HostError.pairRefused(PairRefusedReason.from(body: body)) }

@@ -142,9 +142,11 @@
       "finishing": "Finishing…",
       "devLink": "Pairing link (development builds only)",
       "prompt": "Pair <name></name>?",
-      "promptBody": "Only approve a device you are setting up right now.",
+      "promptBody": "Only approve a device you are setting up right now, and only if it shows this code.",
+      "checkCode": "Code on your device",
+      "checkCodeLabel": "Code on your device: {{digits}}",
       "answerWithin": "Answer within {{time}}",
-      "duplicate": "A paired device already has this name. If you aren't replacing it, decline: anyone with the code can choose any name.",
+      "duplicate": "A paired device already has this name. Anyone with the QR code can choose any name, so check the code: if it doesn't match your device, decline.",
       "approve": "Approve",
       "decline": "Decline",
       "closed": {

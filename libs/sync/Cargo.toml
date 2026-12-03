@@ -21,6 +21,8 @@ unicode-general-category = "1"
 unicode-segmentation = "1"
 # Device names that look the same compare equal (NFKC), so a repeated one is numbered.
 unicode-normalization = "0.1"
+# The pairing check code is a hash of the secret and the device's nonce.
+sha2 = "0.10"
 serde = { version = "1", features = ["derive"] }
 # Must match the desktop crate's version: two bundled `libsqlite3-sys` can't link in one workspace.
 rusqlite = { version = "0.32", features = ["bundled"], optional = true }

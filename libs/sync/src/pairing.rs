@@ -91,6 +91,65 @@ impl<'de> Deserialize<'de> for PairingSecret {
     }
 }
 
+/// A device's random value for one pairing attempt, sent with
+/// [`PairRequest`]: 256 bits, unpadded base64url. The host and the device
+/// each turn it, with the secret, into the same [`pairing_check_code`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PairingNonce([u8; 32]);
+
+impl PairingNonce {
+    pub fn from_bytes(bytes: [u8; 32]) -> Self {
+        PairingNonce(bytes)
+    }
+
+    pub fn to_base64url(&self) -> String {
+        URL_SAFE_NO_PAD.encode(self.0)
+    }
+
+    /// Reads unpadded base64url. Anything that isn't exactly 32 bytes in
+    /// canonical form is `None`.
+    pub fn from_base64url(text: &str) -> Option<Self> {
+        decode_32(text).map(PairingNonce)
+    }
+}
+
+impl Serialize for PairingNonce {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.to_base64url())
+    }
+}
+
+impl<'de> Deserialize<'de> for PairingNonce {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        PairingNonce::from_base64url(&text).ok_or_else(|| {
+            serde::de::Error::custom("a pairing nonce is 32 bytes of unpadded base64url")
+        })
+    }
+}
+
+/// What both screens show while the host asks "Pair <name>?": 4 digits the
+/// user checks are the same on the device and the host.
+///
+/// It is the first 4 bytes of SHA-256(`PAIRING_CHECK_CONTEXT` ‖ secret ‖
+/// nonce), big-endian, modulo 10 000, zero-padded. Another device that has the
+/// secret sends its own nonce, so the host shows a code the user's device
+/// doesn't, and it can't learn the user's nonce to copy it: that goes only to
+/// the pinned host, inside TLS.
+pub fn pairing_check_code(secret: &PairingSecret, nonce: &PairingNonce) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::new()
+        .chain_update(PAIRING_CHECK_CONTEXT)
+        .chain_update(secret.as_bytes())
+        .chain_update(nonce.0)
+        .finalize();
+    let n = u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]]);
+    format!("{:04}", n % 10_000)
+}
+
+/// Keeps the check code's hash apart from any other use of the secret.
+pub const PAIRING_CHECK_CONTEXT: &[u8] = b"spiral pairing check v1";
+
 fn decode_32(text: &str) -> Option<[u8; 32]> {
     // 32 bytes are 43 characters; checking first bounds the decode.
     if text.len() != 43 {
@@ -424,14 +483,16 @@ fn is_decimal(text: &str) -> bool {
     !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// The body of `POST /v1/pair`: the invite's secret and the name the host
-/// shows for this device.
+/// The body of `POST /v1/pair`: the invite's secret, the name the host
+/// shows for this device, and the device's nonce for the check code.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairRequest {
     pub secret: PairingSecret,
     /// Shown on the host ("Pair <name>?") and in its device list. The host
     /// cleans it with [`clean_device_name`].
     pub device_name: String,
+    /// New for each attempt. Both sides show [`pairing_check_code`] of it.
+    pub nonce: PairingNonce,
 }
 
 /// What a client keeps once paired. The token goes in the Keychain (or

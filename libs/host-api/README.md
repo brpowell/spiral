@@ -130,7 +130,8 @@ spiral://pair?v=1&host=192.168.1.20&host=fd00::20&port=7878&pin=<base64url>&mdns
 Unknown keys are ignored, so a client older than `mdns` reads an invite that has it.
 
 The client connects trusting only the pin, then sends
-`POST /v1/pair` with `{ "secret": "...", "device_name": "..." }`.
+`POST /v1/pair` with `{ "secret": "...", "device_name": "...", "nonce": "..." }`. `nonce` is 32
+random bytes, unpadded base64url, new for each attempt (see the check code below).
 
 The window is closed by default. `PairingWindow::open()` makes a new secret and opens it for
 2 minutes. It closes when it expires, after 5 wrong secrets, when the host closes it, or once a
@@ -172,6 +173,12 @@ spend the secret.
   the braille blank, variation selectors), keeps at most 2 combining marks per character, trims
   it and cuts it to 64 grapheme clusters and 256 bytes, between clusters. A name with no visible
   character left is refused.
+- **Both screens show a check code.** `pairing_check_code` turns the secret and the request's
+  `nonce` into 4 digits: the first 4 bytes of SHA-256(`"spiral pairing check v1"` ‖ secret ‖
+  nonce), big-endian, modulo 10 000, zero-padded. The host shows them with "Pair <name>?" and the
+  device shows them while it waits. Another device holding the secret sends its own nonce, so
+  its code won't match the one on the user's device, and it can't see that device's nonce,
+  which goes only to the pinned host inside TLS.
 - **Names don't repeat.** A device stored under a name another paired device already has (the
   same after NFKC folding, ignoring case) gets the first free number: `iPhone (2)`. Names are
   labels only: a device is known by its id and token.
@@ -381,7 +388,7 @@ curl -k --pinnedpubkey "$PIN" -i -H "$AUTH" -o cover-300.jpg \
 
 With `--pair`, dev-host keeps paired devices in `devices.db` in its identity folder, opens a
 pairing window at start-up and prints its invite URI and a curl command. Each request is
-confirmed on the terminal: `Pair "<name>"? [y/N]`. Restart dev-host to pair another device.
+confirmed on the terminal: `Pair "<name>" (code 1234)? [y/N]`. Restart dev-host to pair another device.
 
 Both kinds of token work: a paired device's, and the dev token if one is set. Device tokens are
 tried first.
@@ -391,7 +398,8 @@ cargo run -p spiral-host-api --features dev-host --bin dev-host -- --db /path/to
 
 # In another terminal, with the secret it printed. Answer y in the first one.
 curl -k --pinnedpubkey "$PIN" -H 'Content-Type: application/json' \
-  -d '{"secret":"<secret>","device_name":"curl"}' https://127.0.0.1:7878/v1/pair
+  -d '{"secret":"<secret>","device_name":"curl","nonce":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}' \
+  https://127.0.0.1:7878/v1/pair
 
 curl -k --pinnedpubkey "$PIN" -H "Authorization: Bearer <token>" \
   https://127.0.0.1:7878/v1/sync/state

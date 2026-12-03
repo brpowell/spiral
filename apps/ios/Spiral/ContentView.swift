@@ -70,8 +70,15 @@ struct ContentView: View {
             Text("Scan the code from Settings › Devices on your computer.")
         case .busy(let text):
             HStack { ProgressView(); Text(text) }
-        case .waitingForConfirm(let text):
-            HStack { ProgressView(); Text(text).bold() }
+        case .waitingForConfirm(let text, let code):
+            VStack(alignment: .leading, spacing: 8) {
+                HStack { ProgressView(); Text(text).bold() }
+                Text(code.map(String.init).joined(separator: " "))
+                    .font(.system(size: 34, weight: .semibold, design: .monospaced))
+                    .frame(maxWidth: .infinity)
+                    .accessibilityLabel("Code: \(code.map(String.init).joined(separator: " "))")
+                    .accessibilityIdentifier("checkCode")
+            }
         case .succeeded(let text):
             Label(text, systemImage: "checkmark.circle.fill").foregroundStyle(.green)
         case .failed(let text):

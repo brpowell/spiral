@@ -276,7 +276,13 @@ describe("ConnectDeviceDialog", () => {
       const stage = () =>
         document.querySelector<HTMLElement>(".connect-device__stage");
       expect(stage()?.style.minHeight).toBe("320px");
-      emitRequest({ kind: "ask", id: 20, name: "Phone", expiresInMs: 60_000 });
+      emitRequest({
+        kind: "ask",
+        code: "4719",
+        id: 20,
+        name: "Phone",
+        expiresInMs: 60_000,
+      });
       expect(stage()?.style.minHeight).toBe("320px");
       closeWindow("notConfirmed");
       expect(stage()?.style.minHeight).toBe("320px");
@@ -332,6 +338,7 @@ describe("ConnectDeviceDialog", () => {
       const { onClose } = await renderDialog();
       emitRequest({
         kind: "ask",
+        code: "4719",
         id: 11,
         name: "Kitchen iPad",
         expiresInMs: 60_000,
@@ -357,6 +364,7 @@ describe("ConnectDeviceDialog", () => {
       const { onDevicesChanged, onClose } = await renderDialog();
       emitRequest({
         kind: "ask",
+        code: "4719",
         id: 11,
         name: "Kitchen iPad",
         expiresInMs: 60_000,
@@ -388,7 +396,13 @@ describe("ConnectDeviceDialog", () => {
 
     it("names the device as asked when the list can't be read", async () => {
       await renderDialog();
-      emitRequest({ kind: "ask", id: 19, name: "Phone", expiresInMs: 60_000 });
+      emitRequest({
+        kind: "ask",
+        code: "4719",
+        id: 19,
+        name: "Phone",
+        expiresInMs: 60_000,
+      });
       fireEvent.click(screen.getByRole("button", { name: "Approve" }));
       tauri.listPairedDevices.mockRejectedValue(new Error("gone"));
       closeWindow("paired");
@@ -397,10 +411,35 @@ describe("ConnectDeviceDialog", () => {
       );
     });
 
+    it("shows the check code to compare with the device", async () => {
+      await renderDialog();
+      emitRequest({
+        kind: "ask",
+        code: "0472",
+        id: 21,
+        name: "Phone",
+        expiresInMs: 60_000,
+      });
+      const code = screen.getByRole("img", {
+        name: "Code on your device: 0 4 7 2",
+      });
+      expect(
+        [...code.querySelectorAll(".connect-device__check-digit")].map(
+          (d) => d.textContent,
+        ),
+      ).toEqual(["0", "4", "7", "2"]);
+    });
+
     it("counts down the time left to answer", async () => {
       vi.useFakeTimers({ shouldAdvanceTime: true });
       await renderDialog();
-      emitRequest({ kind: "ask", id: 18, name: "Phone", expiresInMs: 60_000 });
+      emitRequest({
+        kind: "ask",
+        code: "4719",
+        id: 18,
+        name: "Phone",
+        expiresInMs: 60_000,
+      });
       expect(screen.getByText("Answer within 1:00")).not.toHaveClass(
         "connect-device__countdown--low",
       );
@@ -417,6 +456,7 @@ describe("ConnectDeviceDialog", () => {
       await renderDialog();
       emitRequest({
         kind: "ask",
+        code: "4719",
         id: 19,
         name: "Kitchen iPad",
         expiresInMs: 60_000,
@@ -432,7 +472,13 @@ describe("ConnectDeviceDialog", () => {
 
     it("declines", async () => {
       await renderDialog();
-      emitRequest({ kind: "ask", id: 12, name: "Phone", expiresInMs: 60_000 });
+      emitRequest({
+        kind: "ask",
+        code: "4719",
+        id: 12,
+        name: "Phone",
+        expiresInMs: 60_000,
+      });
       fireEvent.click(screen.getByRole("button", { name: "Decline" }));
       expect(tauri.answerPairingRequest).toHaveBeenCalledWith(12, false);
       closeWindow("declined");
@@ -444,7 +490,13 @@ describe("ConnectDeviceDialog", () => {
     it("isolates the name and lets it wrap, as plain text", async () => {
       await renderDialog();
       const name = "‮enohp <b>x</b>" + "Ｗ".repeat(50);
-      emitRequest({ kind: "ask", id: 13, name, expiresInMs: 60_000 });
+      emitRequest({
+        kind: "ask",
+        code: "4719",
+        id: 13,
+        name,
+        expiresInMs: 60_000,
+      });
       const shown = screen.getByTestId("device-name");
       expect(shown.tagName).toBe("BDI");
       expect(shown).toHaveClass("device-name");
@@ -458,6 +510,7 @@ describe("ConnectDeviceDialog", () => {
       await renderDialog();
       emitRequest({
         kind: "ask",
+        code: "4719",
         id: 14,
         name: "bryan's iphone ",
         expiresInMs: 60_000,
@@ -478,6 +531,7 @@ describe("ConnectDeviceDialog", () => {
       await renderDialog();
       emitRequest({
         kind: "ask",
+        code: "4719",
         id: 15,
         name: "Kitchen iPad",
         expiresInMs: 60_000,
@@ -491,7 +545,13 @@ describe("ConnectDeviceDialog", () => {
 
     it("is dismissed when the device stops waiting", async () => {
       await renderDialog();
-      emitRequest({ kind: "ask", id: 16, name: "Phone", expiresInMs: 60_000 });
+      emitRequest({
+        kind: "ask",
+        code: "4719",
+        id: 16,
+        name: "Phone",
+        expiresInMs: 60_000,
+      });
       // Another request's dismissal changes nothing.
       emitRequest({ kind: "dismiss", id: 99 });
       expect(screen.getByRole("alert")).toHaveTextContent("Pair Phone?");
@@ -506,7 +566,13 @@ describe("ConnectDeviceDialog", () => {
 
     it("declines a waiting device when the dialog goes away", async () => {
       const { unmount } = await renderDialog();
-      emitRequest({ kind: "ask", id: 17, name: "Phone", expiresInMs: 60_000 });
+      emitRequest({
+        kind: "ask",
+        code: "4719",
+        id: 17,
+        name: "Phone",
+        expiresInMs: 60_000,
+      });
       unmount();
       expect(tauri.answerPairingRequest).toHaveBeenCalledWith(17, false);
       expect(tauri.closePairingWindow).toHaveBeenCalledWith(3);

@@ -20,8 +20,8 @@ use axum::routing::{delete, get, post};
 use axum::{middleware, Json, Router};
 use serde::{Deserialize, Serialize};
 use spiral_sync::{
-    clean_device_name, LibraryId, PairRefused, PairRefusedReason, PairRequest, PairResponse, Rev,
-    SyncCursor,
+    clean_device_name, pairing_check_code, LibraryId, PairRefused, PairRefusedReason, PairRequest,
+    PairResponse, Rev, SyncCursor,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -253,7 +253,9 @@ async fn pair(
     // takes the trust back unless the pairing succeeds, including when this
     // handler is dropped (the response timeout, or the client went away).
     let mut trust = TrustedForPairing::new(trust.map(|Extension(trust)| trust));
-    let mut response = match confirm_and_issue(&state, claim, name).await {
+    // Only now, with the secret checked: the code is a hash of it.
+    let check_code = pairing_check_code(&request.secret, &request.nonce);
+    let mut response = match confirm_and_issue(&state, claim, name, check_code).await {
         Ok(response) => {
             trust.keep();
             return Ok(response);
@@ -274,6 +276,7 @@ async fn confirm_and_issue(
     state: &PairState,
     claim: Claim,
     name: String,
+    check_code: String,
 ) -> Result<Response, ApiError> {
     tracing::info!(device = %name, "pairing secret accepted, asking the host to confirm");
     let window = &state.pairing.window;
@@ -282,7 +285,7 @@ async fn confirm_and_issue(
     // the host closes or reopens the window: the device needn't wait out
     // the timeout for a window that is gone.
     let answer = tokio::select! {
-        answered = tokio::time::timeout(confirm_timeout, state.pairing.confirm.confirm(&name)) => {
+        answered = tokio::time::timeout(confirm_timeout, state.pairing.confirm.confirm(&name, &check_code)) => {
             match answered {
                 Ok(true) => Answer::Approved,
                 Ok(false) => Answer::Declined,

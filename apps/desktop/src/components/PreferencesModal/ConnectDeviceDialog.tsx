@@ -73,6 +73,8 @@ type Phase =
 interface PairingRequest {
   id: number;
   name: string;
+  /** The check code: 4 digits the device shows too. */
+  code: string;
   /** A paired device already goes by this name. */
   duplicate: boolean;
   /** When the host stops waiting for the answer. */
@@ -250,6 +252,7 @@ export function ConnectDeviceDialog({
         setRequest({
           id: payload.id,
           name: payload.name,
+          code: payload.code,
           duplicate: false,
           expiresAt: Date.now() + payload.expiresInMs,
         });
@@ -526,6 +529,24 @@ function PairingPrompt({
           components={{ name: <DeviceName name={request.name} /> }}
         />
       </p>
+      <div
+        className="connect-device__check"
+        role="img"
+        aria-label={t("preferences:devices.connect.checkCodeLabel", {
+          digits: request.code.split("").join(" "),
+        })}
+      >
+        <span className="connect-device__check-label" aria-hidden>
+          {t("preferences:devices.connect.checkCode")}
+        </span>
+        <span className="connect-device__check-digits" aria-hidden>
+          {request.code.split("").map((digit, i) => (
+            <span key={i} className="connect-device__check-digit">
+              {digit}
+            </span>
+          ))}
+        </span>
+      </div>
       {request.duplicate ? (
         <Alert variant="warning" icon={<IconWarning />}>
           {t("preferences:devices.connect.duplicate")}
