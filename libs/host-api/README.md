@@ -189,6 +189,8 @@ spend the secret.
   device in place: same id, the name it sends now, a new token, and the old token stops working.
   Its own old name doesn't count as taken, so it isn't numbered against itself. The install id
   proves nothing: the user still approves with the check code. It only keeps the list tidy.
+  The question names the device it replaces (`PairingConfirm::confirm`'s `replaces`), so the
+  user knows that device stops working. That lookup is only a hint: storing decides again.
 - **Only a 200 stores a device.** The device is stored and the window closed as paired in one
   step under the window's lock, after the last await, so a decline, a timeout, a close or a
   dropped request leaves no device row behind.

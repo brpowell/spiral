@@ -194,7 +194,7 @@ async fn a_close_before_the_answer_refuses() {
     use spiral_host_api::{ConfirmFuture, PairingConfirm};
     struct Slow(Arc<Notify>, Arc<Notify>);
     impl PairingConfirm for Slow {
-        fn confirm<'a>(&'a self, _: &'a str, _: &'a str) -> ConfirmFuture<'a> {
+        fn confirm<'a>(&'a self, _: &'a str, _: &'a str, _: Option<&'a str>) -> ConfirmFuture<'a> {
             Box::pin(async move {
                 self.0.notify_one();
                 self.1.notified().await;

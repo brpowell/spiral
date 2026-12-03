@@ -400,12 +400,20 @@ impl StdinConfirm {
 }
 
 impl PairingConfirm for StdinConfirm {
-    fn confirm<'a>(&'a self, device_name: &'a str, check_code: &'a str) -> ConfirmFuture<'a> {
+    fn confirm<'a>(
+        &'a self,
+        device_name: &'a str,
+        check_code: &'a str,
+        replaces: Option<&'a str>,
+    ) -> ConfirmFuture<'a> {
         Box::pin(async move {
             let mut lines = self.lines.lock().await;
             while lines.try_recv().is_ok() {}
-            // The name has no control characters, so it can't drive the
+            // The names have no control characters, so they can't drive the
             // terminal.
+            if let Some(old) = replaces {
+                println!("This replaces \"{old}\", which can't connect until it pairs again.");
+            }
             print!("Pair \"{device_name}\" (code {check_code})? [y/N] ");
             let _ = std::io::stdout().flush();
             let answer = lines.recv().await.unwrap_or_default();

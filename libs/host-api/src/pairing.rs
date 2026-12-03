@@ -549,8 +549,18 @@ pub type ConfirmFuture<'a> = Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
 /// `check_code` is the [`pairing_check_code`](spiral_sync::pairing_check_code)
 /// of this request: 4 digits the device shows too. Show it with the question,
 /// so the user can see the request is from the device in their hand.
+///
+/// `replaces` is the name of the device this one would replace: the same
+/// install paired before ([`PairRequest::install_id`](spiral_sync::PairRequest)),
+/// whose token stops working once this one is stored. Say so with the
+/// question. Like `device_name`, show it as plain text.
 pub trait PairingConfirm: Send + Sync + 'static {
-    fn confirm<'a>(&'a self, device_name: &'a str, check_code: &'a str) -> ConfirmFuture<'a>;
+    fn confirm<'a>(
+        &'a self,
+        device_name: &'a str,
+        check_code: &'a str,
+        replaces: Option<&'a str>,
+    ) -> ConfirmFuture<'a>;
 }
 
 /// Approves every device without asking. For tests only: a host that uses
@@ -559,7 +569,12 @@ pub trait PairingConfirm: Send + Sync + 'static {
 pub struct ApproveEveryDevice;
 
 impl PairingConfirm for ApproveEveryDevice {
-    fn confirm<'a>(&'a self, _device_name: &'a str, _check_code: &'a str) -> ConfirmFuture<'a> {
+    fn confirm<'a>(
+        &'a self,
+        _device_name: &'a str,
+        _check_code: &'a str,
+        _replaces: Option<&'a str>,
+    ) -> ConfirmFuture<'a> {
         Box::pin(std::future::ready(true))
     }
 }

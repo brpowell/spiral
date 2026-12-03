@@ -61,7 +61,12 @@ struct AskTheTest(mpsc::UnboundedSender<(String, oneshot::Sender<bool>)>);
 const NONCE: [u8; 32] = [7; 32];
 
 impl PairingConfirm for AskTheTest {
-    fn confirm<'a>(&'a self, device_name: &'a str, _check_code: &'a str) -> ConfirmFuture<'a> {
+    fn confirm<'a>(
+        &'a self,
+        device_name: &'a str,
+        _check_code: &'a str,
+        _replaces: Option<&'a str>,
+    ) -> ConfirmFuture<'a> {
         let (answer, answered) = oneshot::channel();
         let _ = self.0.send((device_name.to_string(), answer));
         Box::pin(async move { answered.await.unwrap_or(false) })
@@ -741,8 +746,6 @@ async fn unpair_self(io: &mut TlsStream<TcpStream>, token: Option<&str>) -> Opti
     read_reply(io).await
 }
 
-/// `DELETE /v1/devices/self` removes the caller's own device and nothing
-/// else, and its token stops working at once.
 /// `PUT /v1/devices/self` with `body` on `io`.
 async fn hello(io: &mut TlsStream<TcpStream>, token: Option<&str>, body: &str) -> Reply {
     send(io, "PUT", "/v1/devices/self", token, Some(body)).await;
@@ -800,6 +803,7 @@ async fn a_device_says_its_name_when_it_connects() {
     assert_eq!(names(), ["Bryan's iPhone", "bryan's iphone (2)"]);
 }
 
+/// `POST /v1/devices/self/reconnect` with the code's `secret` on `io`.
 async fn reconnect(
     io: &mut TlsStream<TcpStream>,
     token: Option<&str>,
@@ -847,6 +851,8 @@ async fn a_paired_device_scanning_the_code_closes_it_as_reconnected() {
     assert_eq!(reply.status, 410, "{}", reply.body);
 }
 
+/// `DELETE /v1/devices/self` removes the caller's own device and nothing
+/// else, and its token stops working at once.
 #[tokio::test]
 async fn a_device_unpairs_itself_and_only_itself() {
     let host = start(Setup::default()).await;
@@ -1568,10 +1574,60 @@ fn devices_db_files_stay_private() {
 struct RecordCode(Arc<std::sync::Mutex<Vec<String>>>);
 
 impl PairingConfirm for RecordCode {
-    fn confirm<'a>(&'a self, _device_name: &'a str, check_code: &'a str) -> ConfirmFuture<'a> {
+    fn confirm<'a>(
+        &'a self,
+        _device_name: &'a str,
+        check_code: &'a str,
+        _replaces: Option<&'a str>,
+    ) -> ConfirmFuture<'a> {
         self.0.lock().unwrap().push(check_code.to_string());
         Box::pin(std::future::ready(true))
     }
+}
+
+/// Records which device each question says it replaces, and approves.
+#[derive(Clone, Default)]
+struct RecordReplaces(Arc<std::sync::Mutex<Vec<Option<String>>>>);
+
+impl PairingConfirm for RecordReplaces {
+    fn confirm<'a>(
+        &'a self,
+        _device_name: &'a str,
+        _check_code: &'a str,
+        replaces: Option<&'a str>,
+    ) -> ConfirmFuture<'a> {
+        self.0.lock().unwrap().push(replaces.map(str::to_owned));
+        Box::pin(std::future::ready(true))
+    }
+}
+
+/// The host asks about a re-pair naming the device it replaces, before the
+/// old token stops working.
+#[tokio::test]
+async fn the_host_asks_naming_the_device_a_pairing_replaces() {
+    let window = Arc::new(PairingWindow::default());
+    let asked = RecordReplaces::default();
+    let (app, _dir) = bare_app(Arc::clone(&window), asked.clone());
+    for (name, install_id) in [
+        ("iPhone", Some("phone-1")),
+        ("Bryan's iPhone", Some("phone-1")),
+        ("iPad", Some("tablet-1")),
+        ("Laptop", None),
+    ] {
+        let body = json!({
+            "secret": window.open().unwrap().secret,
+            "device_name": name,
+            "nonce": PairingNonce::from_bytes(NONCE),
+            "install_id": install_id,
+        })
+        .to_string();
+        let status = call(&app, post_pair("application/json", body)).await;
+        assert_eq!(status, StatusCode::OK, "{name}");
+    }
+    assert_eq!(
+        *asked.0.lock().unwrap(),
+        [None, Some("iPhone".to_string()), None, None]
+    );
 }
 
 /// The host asks with the code of the secret and the device's nonce: the
