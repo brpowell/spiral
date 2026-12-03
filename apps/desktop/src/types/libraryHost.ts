@@ -26,8 +26,20 @@ export interface PairedDevice {
   name: string;
   /** Unix milliseconds. */
   pairedAtMs: number;
-  /** Unix milliseconds; null if it never connected after pairing. */
+  /**
+   * Unix milliseconds, to within a minute. Starts at the pairing time; null
+   * only for a device paired by an older build that never connected after.
+   */
   lastSeenAtMs: number | null;
+}
+
+/**
+ * The paired devices connected right now: those with a request in flight or
+ * one within the host's idle window (90 s). Empty while the host is stopped.
+ */
+export interface ConnectedDevices {
+  /** Device ids, sorted. */
+  connected: string[];
 }
 
 /**

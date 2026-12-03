@@ -7,6 +7,7 @@ use crate::devices::DeviceStore;
 use crate::library::{is_artwork_hash, ArtworkOriginal, HostLibrary, HostLibraryError};
 use crate::limits::{self, HostLimits};
 use crate::pairing::{Answer, Claim, ClaimError, Pairing, StoreError};
+use crate::presence;
 use axum::body::Body;
 use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
 use axum::extract::{DefaultBodyLimit, Extension, Path as UrlPath, Query, Request, State};
@@ -104,8 +105,9 @@ const RESIZE_PERMITS: usize = 2;
 /// outside it.
 ///
 /// Layers, outermost first: the body size check (413), the response timeout
-/// (503), authentication (401), then the in-flight limit (503), so a request
-/// without a valid token never takes a permit. The snapshot and audio limits
+/// (503), authentication (401), the device's presence hold (with pairing:
+/// see [`DeviceStore::presence`]), then the in-flight limit (503), so a
+/// request without a valid token never takes a permit. The snapshot and audio limits
 /// are taken in their handlers. The pairing route has the body size check
 /// and a timeout of its own, long enough for the user to confirm.
 pub fn router(api: HostApi) -> Router {
@@ -138,7 +140,14 @@ pub fn router(api: HostApi) -> Router {
         .layer(middleware::from_fn_with_state(
             in_flight,
             limits::limit_in_flight,
-        ))
+        ));
+    if let Some(pairing) = &api.pairing {
+        app = app.layer(middleware::from_fn_with_state(
+            pairing.devices.presence().clone(),
+            presence::hold_while_in_flight,
+        ));
+    }
+    let mut app = app
         .layer(middleware::from_fn_with_state(api.auth, require_auth))
         .layer(middleware::from_fn_with_state(
             limits.response_timeout,

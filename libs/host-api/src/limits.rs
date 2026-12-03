@@ -124,25 +124,28 @@ pub(crate) fn try_permit(permits: &Arc<Semaphore>) -> Option<OwnedSemaphorePermi
     Arc::clone(permits).try_acquire_owned().ok()
 }
 
-/// Moves `permit` into the response body, so it is released when the body
-/// has been sent or is dropped (the client went away), not when the handler
-/// returns.
-pub(crate) fn hold_until_sent(response: Response, permit: OwnedSemaphorePermit) -> Response {
+/// Moves `guard` (a semaphore permit, a presence hold) into the response
+/// body, so it is released when the body has been sent or is dropped (the
+/// client went away), not when the handler returns.
+pub(crate) fn hold_until_sent<G>(response: Response, guard: G) -> Response
+where
+    G: Send + Unpin + 'static,
+{
     response.map(|inner| {
-        Body::new(PermitBody {
+        Body::new(GuardBody {
             inner,
-            _permit: permit,
+            _guard: guard,
         })
     })
 }
 
-/// A body that holds a semaphore permit for as long as it lives.
-struct PermitBody {
+/// A body that holds a guard for as long as it lives.
+struct GuardBody<G> {
     inner: Body,
-    _permit: OwnedSemaphorePermit,
+    _guard: G,
 }
 
-impl http_body::Body for PermitBody {
+impl<G: Unpin> http_body::Body for GuardBody<G> {
     type Data = Bytes;
     type Error = axum::Error;
 

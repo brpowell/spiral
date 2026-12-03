@@ -25,6 +25,7 @@ import type {
   RegistryVersionDetail,
 } from "@/types/itemRegistry";
 import type {
+  ConnectedDevices,
   LibraryHostStatus,
   PairedDevice,
   PairingInvite,
@@ -1701,6 +1702,17 @@ export async function setLibraryHostEnabled(
 /** Paired devices, oldest first. Rejects with a `LibraryHostError`. */
 export async function listPairedDevices(): Promise<PairedDevice[]> {
   return invoke<PairedDevice[]>("list_paired_devices");
+}
+
+/**
+ * Emitted with `ConnectedDevices` whenever the connected devices change, and
+ * with none when the host stops.
+ */
+export const LIBRARY_HOST_PRESENCE_EVENT = "library-host://presence";
+
+/** The paired devices connected right now. */
+export async function getConnectedDevices(): Promise<ConnectedDevices> {
+  return invoke<ConnectedDevices>("get_connected_devices");
 }
 
 /** False when the device was already gone. Rejects with a `LibraryHostError`. */

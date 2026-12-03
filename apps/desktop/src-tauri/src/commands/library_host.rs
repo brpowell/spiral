@@ -2,8 +2,8 @@
 //! Status changes also arrive as [`STATUS_EVENT`](crate::library_host::STATUS_EVENT).
 
 use crate::library_host::{
-    self, ConfirmBridge, HostError, HostStatus, PairedDeviceInfo, PairingInviteInfo,
-    ReconnectCodeInfo,
+    self, ConfirmBridge, ConnectedDevices, HostError, HostStatus, PairedDeviceInfo,
+    PairingInviteInfo, ReconnectCodeInfo,
 };
 use crate::settings;
 use tauri::{AppHandle, State};
@@ -25,6 +25,13 @@ pub async fn set_library_host_enabled(app: AppHandle, enabled: bool) -> Result<H
 #[tauri::command]
 pub async fn list_paired_devices(app: AppHandle) -> Result<Vec<PairedDeviceInfo>, HostError> {
     library_host::host(&app).list_devices().await
+}
+
+/// The paired devices connected right now. Changes follow on
+/// [`PRESENCE_EVENT`](crate::library_host::PRESENCE_EVENT).
+#[tauri::command]
+pub async fn get_connected_devices(app: AppHandle) -> ConnectedDevices {
+    library_host::host(&app).connected_devices().await
 }
 
 /// `false` when the device was already gone.

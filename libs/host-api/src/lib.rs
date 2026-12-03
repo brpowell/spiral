@@ -9,7 +9,8 @@
 //! [`PairingWindow`] is closed.
 //!
 //! Paired devices live in a [`DeviceStore`]; [`DeviceAuth`] accepts their
-//! tokens.
+//! tokens. The store's [`DevicePresence`] says which are connected right
+//! now: those with a request in flight or one within [`IDLE_WINDOW`].
 //!
 //! The crate never binds an address. A host hands [`serve_tls`] any
 //! [`axum::serve::Listener`] it opened, with the TLS config of its
@@ -49,6 +50,7 @@ mod identity;
 mod library;
 mod limits;
 mod pairing;
+mod presence;
 mod private_files;
 mod routes;
 mod serve;
@@ -69,6 +71,7 @@ pub use pairing::{
     ApproveEveryDevice, CloseReason, ConfirmFuture, OpenedWindow, Pairing, PairingConfig,
     PairingConfirm, PairingWindow, WindowState, WindowStatus,
 };
+pub use presence::{DevicePresence, PresenceHold, IDLE_WINDOW};
 pub use routes::{router, HostApi};
 pub use serve::{serve_connection, serve_tls, InvalidServeConfig, PeerIp, ServeConfig};
 pub use sqlite::{SqliteHostLibrary, AUDIO_EXTENSIONS};

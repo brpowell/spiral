@@ -388,6 +388,7 @@ pub fn run() {
             commands::library_host::get_library_host_status,
             commands::library_host::set_library_host_enabled,
             commands::library_host::list_paired_devices,
+            commands::library_host::get_connected_devices,
             commands::library_host::revoke_paired_device,
             commands::library_host::open_pairing_window,
             commands::library_host::close_pairing_window,
