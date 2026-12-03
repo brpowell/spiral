@@ -15,6 +15,14 @@
   --host-qr-ground: color-mix(in oklch, var(--color-accent) 9%, #fff);
 }
 
+/*
+ * On a light theme a near-white glow vanishes into the dialog: tint it with
+ * the accent so it reads as a halo. Still light enough for the ink.
+ */
+:root[data-appearance="light"] .host-qr {
+  --host-qr-ground: color-mix(in oklch, var(--color-accent) 20%, #fff);
+}
+
 .host-qr__ground {
   fill: var(--host-qr-ground);
 }
