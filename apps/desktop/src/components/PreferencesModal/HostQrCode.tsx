@@ -1,6 +1,6 @@
 import { useId, type CSSProperties } from "react";
 import type { QrMatrix } from "@/types/libraryHost";
-import { IconBrandmark } from "@/components/icons";
+import { IconBrandmarkTwoTone } from "@/components/icons";
 import "./HostQrCode.css";
 
 /**
@@ -183,7 +183,7 @@ export function HostQrCode({
           } as CSSProperties
         }
       >
-        <IconBrandmark
+        <IconBrandmarkTwoTone
           aria-hidden
           x={logo.x + offset + pad}
           y={logo.y + offset + pad}

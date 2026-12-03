@@ -36,6 +36,16 @@ describe("HostQrCode", () => {
     expect(logo).toHaveAttribute("width", "3");
   });
 
+  it("draws the brandmark in two tones, the heads clipped to the notes", () => {
+    const qr = renderCode();
+    const paths = qr.querySelectorAll(".host-qr__logo g > path");
+    expect(paths).toHaveLength(2);
+    const id = paths[1]
+      ?.getAttribute("clip-path")
+      ?.match(/^url\(#(.+)\)$/)?.[1];
+    expect(id && qr.querySelector(`clipPath[id="${id}"] path`)).toBeTruthy();
+  });
+
   it("turns the brandmark about its middle, over the whole reveal", () => {
     const logo = renderCode().querySelector<SVGGElement>(".host-qr__logo");
     // The logo's square is 14 to 17 past the margin: its middle is 15.5.

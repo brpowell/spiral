@@ -86,7 +86,9 @@
  * eases over the whole turn. The duration and centre are set inline.
  */
 .host-qr__logo {
-  color: var(--host-qr-accent);
+  /* The brand's own colours on a light ground, whatever the theme. */
+  --brandmark-ink: #202c0c;
+  --brandmark-leaf: #608123;
   transform-box: view-box;
   animation-name: host-qr-turn, host-qr-dip;
   animation-duration: 1320ms;
