@@ -11,15 +11,20 @@ import "./HostQrCode.css";
 const QUIET = 2;
 /** A finder pattern's side, in modules. */
 const FINDER = 7;
-/** How long the spiral reveal takes to reach the last module. */
-const REVEAL_MS = 900;
+/**
+ * The brandmark starts turning first; once it has picked up speed the dots
+ * start to spiral out of it, so it looks like the turn sends the code out.
+ */
+const LEAD_MS = 450;
+/** How long the spiral reveal then takes to reach the last module. */
+const REVEAL_MS = 1100;
 /** How long a module takes to grow in (`host-qr-dot` in the CSS). */
 const DOT_MS = 420;
 /**
- * The brandmark makes one turn while the code draws in, as if it sends it out,
- * and lands as the last module does. The CSS eases it (`host-qr-mark`).
+ * The brandmark's one turn lands as the last module does. The CSS eases it
+ * (`host-qr-turn`).
  */
-const TURN_MS = REVEAL_MS + DOT_MS;
+const TURN_MS = LEAD_MS + REVEAL_MS + DOT_MS;
 
 /** The card under the code reaches this far past the quiet zone, in modules. */
 const CARD_PAD = 0.5;
@@ -78,7 +83,7 @@ export function HostQrCode({
     const dy = y + 0.5 - centre;
     const turn = (Math.atan2(dy, dx) + Math.PI) / (2 * Math.PI);
     const along = Math.hypot(dx, dy) / maxRadius;
-    const delay = Math.min(1, along * 0.85 + turn * 0.15) * REVEAL_MS;
+    const delay = LEAD_MS + Math.min(1, along * 0.85 + turn * 0.15) * REVEAL_MS;
     dots.push({ x: x + offset, y: y + offset, delay });
   });
 

@@ -50,14 +50,14 @@ describe("HostQrCode", () => {
     const logo = renderCode().querySelector<SVGGElement>(".host-qr__logo");
     // The logo's square is 14 to 17 past the margin: its middle is 15.5.
     expect(logo?.style.transformOrigin).toBe("15.5px 15.5px");
-    // The last dot starts by 900 ms and grows in for 420.
-    expect(logo?.style.animationDuration).toBe("1320ms");
+    // The dots start after 450 ms, the last by 1550 and it grows in for 420.
+    expect(logo?.style.animationDuration).toBe("1970ms");
   });
 
   it("reveals the modules along a spiral, in order out from the middle", () => {
     const dot = renderCode().querySelector<SVGElement>(".host-qr__dot");
     // The far corner is last, or nearly.
-    expect(parseFloat(dot?.style.animationDelay ?? "")).toBeGreaterThan(700);
+    expect(parseFloat(dot?.style.animationDelay ?? "")).toBeGreaterThan(1300);
   });
 
   it("keeps the code the same size, whatever the card adds", () => {
