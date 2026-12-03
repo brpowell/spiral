@@ -137,6 +137,21 @@ final class PairingInviteTests: XCTestCase {
         XCTAssertNil(keychain.load())
     }
 
+    func testTheInstallIdIsMadeOnceAndKept() throws {
+        let identity = InstallIdentity(account: "test-\(UUID().uuidString)")
+        defer { identity.delete() }
+        let id = try XCTUnwrap(identity.id())
+        // What the host accepts: 1 to 64 letters, digits, '-' or '_'.
+        XCTAssertNotNil(id.range(of: "^[A-Za-z0-9_-]{1,64}$", options: .regularExpression))
+        XCTAssertEqual(identity.id(), id)
+        // Forgetting the host leaves it.
+        HostKeychain(account: "test-\(UUID().uuidString)").delete()
+        XCTAssertEqual(identity.id(), id)
+        // Only deleting it makes a new one.
+        identity.delete()
+        XCTAssertNotEqual(identity.id(), id)
+    }
+
     func testKeychainServiceFollowsTheBundleId() {
         // The tests run inside the app, so this is the app's bundle id.
         XCTAssertEqual(HostKeychain().service, "com.spiralpowered.music.host")

@@ -19,10 +19,12 @@ final class PairingModel: ObservableObject {
     @Published var deviceName = UIDevice.current.name
 
     private let keychain: HostKeychain
+    private let identity: InstallIdentity
     private var browser: NWBrowser?
 
-    init(keychain: HostKeychain = HostKeychain()) {
+    init(keychain: HostKeychain = HostKeychain(), identity: InstallIdentity = InstallIdentity()) {
         self.keychain = keychain
+        self.identity = identity
         saved = keychain.load()
     }
 
@@ -80,7 +82,8 @@ final class PairingModel: ObservableObject {
         note("Sent the pairing request to \(base.host() ?? "?"). Waiting for the computer.")
         let response: PairResponse
         do {
-            response = try await client.pair(base, secret: secret, deviceName: name, nonce: nonce)
+            response = try await client.pair(
+                base, secret: secret, deviceName: name, nonce: nonce, installId: identity.id())
         } catch HostError.pairRefused(let reason) {
             note("Pairing answered 403, reason \(reason).")
             switch reason {
