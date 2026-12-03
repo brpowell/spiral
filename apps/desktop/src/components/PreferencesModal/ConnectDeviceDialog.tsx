@@ -132,6 +132,8 @@ export function ConnectDeviceDialog({
   const [request, setRequest] = useState<PairingRequest | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const [retry, setRetry] = useState<RetryReason | null>(null);
+  /** The steps' tallest height, so a result doesn't move the dialog. */
+  const [stageMinHeight, setStageMinHeight] = useState<number | null>(null);
 
   /** The generation this dialog opened, while its window may be open. */
   const generationRef = useRef<number | null>(null);
@@ -187,13 +189,16 @@ export function ConnectDeviceDialog({
   const startRef = useRef(start);
   startRef.current = start;
 
-  // Open the window with the dialog, and close it with the dialog.
+  // Open the window with the dialog, and close it with the dialog. Each
+  // opening starts fresh: nothing from the last one carries over.
   useEffect(() => {
     if (!open) return;
     void start();
     return () => {
       release();
       setRequest(null);
+      setRetry(null);
+      setStageMinHeight(null);
     };
   }, [open, start, release]);
 
@@ -348,7 +353,6 @@ export function ConnectDeviceDialog({
   // The steps keep their height for a result, so the dialog doesn't change
   // size (and move) when the window closes.
   const stageRef = useRef<HTMLDivElement>(null);
-  const [stageMinHeight, setStageMinHeight] = useState<number | null>(null);
   const showingSteps =
     phase.kind === "opening" ||
     phase.kind === "open" ||

@@ -220,6 +220,30 @@ describe("ConnectDeviceDialog", () => {
     expect(tauri.closePairingWindow).toHaveBeenCalledWith(3);
   });
 
+  it("starts fresh when it opens again", async () => {
+    const { rerender } = await renderDialog();
+    closeWindow("notConfirmed");
+    await screen.findByRole("img", { name: "Connection code" });
+    expect(
+      screen.getByText(/^The device wasn't approved in time/),
+    ).toBeInTheDocument();
+
+    const dialog = (open: boolean) => (
+      <ConnectDeviceDialog
+        open={open}
+        onClose={vi.fn()}
+        onDevicesChanged={vi.fn()}
+      />
+    );
+    rerender(dialog(false));
+    rerender(dialog(true));
+    await screen.findByRole("img", { name: "Connection code" });
+    expect(
+      screen.queryByText(/^The device wasn't approved in time/),
+    ).not.toBeInTheDocument();
+    expect(steps().map((s) => s.dataset.state)).toEqual(["active", "waiting"]);
+  });
+
   it("closes a window that opens after the dialog closed", async () => {
     let resolve: (value: PairingInvite) => void = () => {};
     tauri.openPairingWindow.mockReturnValue(
