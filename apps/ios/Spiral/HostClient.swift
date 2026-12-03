@@ -128,6 +128,15 @@ final class HostClient {
         return try JSONDecoder().decode(PairResponse.self, from: body)
     }
 
+    /// `PUT /v1/devices/self`: tells the host this device's name now, as it
+    /// does each time it connects. 204 once taken.
+    func hello(_ base: URL, token: String, deviceName: String) async throws -> Int {
+        try await send(
+            "PUT", "/v1/devices/self", to: base, token: token,
+            json: ["device_name": deviceName], timeout: 10
+        ).0
+    }
+
     /// `DELETE /v1/devices/self`: the host removes this device, the one the
     /// token belongs to. 204 once removed; 401 if it was removed already.
     func unpairSelf(_ base: URL, token: String) async throws -> Int {

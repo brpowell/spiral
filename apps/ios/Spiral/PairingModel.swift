@@ -250,6 +250,7 @@ final class PairingModel: ObservableObject {
 
     private func checkState(client: HostClient, base: URL, token: String, verb: String) async {
         phase = .busy("Checking the connection…")
+        await sayHello(client: client, base: base, token: token)
         do {
             let state = try await client.syncState(base, token: token)
             let name = saved?.hostName ?? "the host"
@@ -259,6 +260,23 @@ final class PairingModel: ObservableObject {
             failRemoved()
         } catch {
             fail("Reached the computer, but the authenticated request failed: \(error)")
+        }
+    }
+
+    /// Tells the host this phone's name now, on every connection: the phone
+    /// owns its name, so a rename here shows on the computer the next time
+    /// they connect. Nothing to queue: only the latest name counts. A
+    /// failure is only noted; the connection doesn't depend on it.
+    private func sayHello(client: HostClient, base: URL, token: String) async {
+        let name = deviceName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        do {
+            let status = try await client.hello(base, token: token, deviceName: name)
+            note(status == 204
+                ? "PUT /v1/devices/self: sent this phone's name, \u{201C}\(name)\u{201D}."
+                : "PUT /v1/devices/self answered \(status).")
+        } catch {
+            note("Couldn't tell the computer this phone's name: \(error.localizedDescription)")
         }
     }
 

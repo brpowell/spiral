@@ -12,7 +12,8 @@ shows too, saves the host in the Keychain and checks
 Forget host asks the host to remove this phone (`DELETE /v1/devices/self`) before forgetting it
 here. Every pairing sends this install's id (a UUID made once and kept in the Keychain, apart from
 the host, so forgetting a host keeps it), so a host this phone paired with before replaces that
-pairing instead of listing the phone twice.
+pairing instead of listing the phone twice. Each connection starts with `PUT /v1/devices/self`
+and the name in the name field, so a rename shows on the computer the next time they connect.
 
 ## Build and test
 
