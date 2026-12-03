@@ -139,6 +139,11 @@
   color: var(--color-text-secondary);
 }
 
+/* Holds the countdown's line before a device asks. */
+.connect-device__placeholder {
+  visibility: hidden;
+}
+
 /* Why step 1 came back: it fades in with the new code. */
 .connect-device__retry {
   animation: connect-device-retry 0.3s ease both;
@@ -152,6 +157,8 @@
 
 .connect-device__countdown {
   font-size: 0.85rem;
+  /* The hint's, so it fills its placeholder's line exactly. */
+  line-height: 1.5;
   font-variant-numeric: tabular-nums;
   color: var(--color-text-secondary);
   transition: color 0.2s ease;

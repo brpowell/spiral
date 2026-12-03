@@ -575,6 +575,10 @@ function ApproveStep({
       <p className="connect-device__hint">
         {t("preferences:devices.connect.approveHint")}
       </p>
+      {/*
+        One line, always there: the countdown while a device waits, then
+        "Finishing…", so neither moves the dialog when it comes.
+      */}
       {request ? (
         <Countdown
           className="connect-device__countdown--answer"
@@ -584,12 +588,18 @@ function ApproveStep({
             time: formatCountdown(request.expiresAt - now),
           })}
         </Countdown>
-      ) : null}
-      {phase.kind === "answered" ? (
+      ) : phase.kind === "answered" ? (
         <p className="connect-device__hint" role="status">
           {t("preferences:devices.connect.finishing")}
         </p>
-      ) : null}
+      ) : (
+        <p
+          className="connect-device__hint connect-device__placeholder"
+          aria-hidden
+        >
+          {"\u00a0"}
+        </p>
+      )}
     </Step>
   );
 }
