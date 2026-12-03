@@ -800,6 +800,53 @@ async fn a_device_says_its_name_when_it_connects() {
     assert_eq!(names(), ["Bryan's iPhone", "bryan's iphone (2)"]);
 }
 
+async fn reconnect(
+    io: &mut TlsStream<TcpStream>,
+    token: Option<&str>,
+    secret: &PairingSecret,
+) -> Reply {
+    let body = json!({ "secret": secret }).to_string();
+    send(io, "POST", "/v1/devices/self/reconnect", token, Some(&body)).await;
+    read_reply(io).await.expect("a reconnect answer")
+}
+
+#[tokio::test]
+async fn a_paired_device_scanning_the_code_closes_it_as_reconnected() {
+    let host = start(Setup::default()).await;
+    let phone: PairResponse =
+        serde_json::from_str(&pair(&host, &host.open(), "Phone").await.body).unwrap();
+    let secret = host.open();
+
+    // Without a token: 401, and the code stays open.
+    let reply = reconnect(&mut host.connect().await, None, &secret).await;
+    assert_eq!(reply.status, 401);
+    assert!(matches!(host.window.status(), WindowStatus::Open { .. }));
+
+    // A code that isn't the open one: 410, and it counts as a wrong secret.
+    let reply = reconnect(
+        &mut host.connect().await,
+        Some(&phone.token),
+        &random_secret(),
+    )
+    .await;
+    assert_eq!(reply.status, 410, "{}", reply.body);
+    assert!(matches!(host.window.status(), WindowStatus::Open { .. }));
+
+    let mut io = host.connect().await;
+    let reply = reconnect(&mut io, Some(&phone.token), &secret).await;
+    assert_eq!(reply.status, 204, "{}", reply.body);
+    let state = host.window.subscribe().borrow().clone();
+    assert_eq!(state.close_reason, Some(CloseReason::Reconnected));
+    assert_eq!(state.device_id.as_deref(), Some(phone.device_id.as_str()));
+    // Nothing new is paired, and the connection stays usable.
+    assert_eq!(host.devices.list().unwrap().len(), 1);
+    assert_eq!(sync_state(&mut io, &phone.token).await, 200);
+
+    // The code is spent.
+    let reply = reconnect(&mut host.connect().await, Some(&phone.token), &secret).await;
+    assert_eq!(reply.status, 410, "{}", reply.body);
+}
+
 #[tokio::test]
 async fn a_device_unpairs_itself_and_only_itself() {
     let host = start(Setup::default()).await;

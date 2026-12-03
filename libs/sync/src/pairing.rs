@@ -563,6 +563,16 @@ pub struct DeviceHello {
     pub device_name: String,
 }
 
+/// The body of `POST /v1/devices/self/reconnect`, sent with the device's
+/// token: a device that is already paired scanned the host's open code to
+/// find it again. The host closes the code as used, and its UI says the
+/// device reconnected. Nothing is paired.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReconnectRequest {
+    /// The secret from the code the device scanned.
+    pub secret: PairingSecret,
+}
+
 /// What a client keeps once paired. The token goes in the Keychain (or
 /// the platform's equivalent) and is sent as `Authorization: Bearer`.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]

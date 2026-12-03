@@ -226,8 +226,14 @@ pairs a new device and reconnects a paired one; the device decides by the pin
 - **Different pin: another host.** That needs a normal pairing, with the user's approval on
   that host.
 
-The host can't tell a reconnect from someone looking at the code: the device never presents the
-secret. The pairing window it opened closes when the dialog does, unused.
+Once it has reached the host, the device tells it so: `POST /v1/devices/self/reconnect` with
+`{ "secret": "..." }` from the code it scanned and its bearer token. If that code is still open,
+the host closes it as `Reconnected`, naming the device (`WindowState::device_id`), and answers 204,
+so the host's dialog can close and say which device came back. Otherwise it answers 410: the code
+expired, a newer one replaced it, or it is confirming a pairing. A wrong secret counts toward the
+window's cap, as at `/v1/pair`. Nothing is paired either way, and the device treats any answer
+as done: the reconnect already worked. An older device that never sends it leaves the code open
+until the dialog closes.
 
 The `mdns` hint is the name the computer's own responder answers to: macOS's Local Hostname,
 or on Linux the host name's first label, which avahi-daemon publishes even though Spiral
