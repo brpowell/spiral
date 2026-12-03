@@ -1,7 +1,5 @@
 import {
   type CSSProperties,
-  Fragment,
-  type MouseEvent,
   type ReactNode,
   useCallback,
   useEffect,
@@ -333,8 +331,8 @@ export function ConnectDeviceDialog({
     return () => window.clearInterval(timer);
   }, [counting]);
 
-  // The answer's buttons go away with the question: focus moves to the
-  // waiting footer's Cancel, not to the page.
+  // Answering disables the button that was pressed: focus moves to Cancel,
+  // not to the page.
   const cancelRef = useRef<HTMLButtonElement>(null);
   const focusCancelRef = useRef(false);
   const answer = (approved: boolean) => {
@@ -354,13 +352,6 @@ export function ConnectDeviceDialog({
   const close = () => {
     release();
     onClose();
-  };
-
-  // Cancel sits where Decline was: the second click of a double-click on
-  // Decline lands on it, and isn't a choice to leave.
-  const cancel = (event: MouseEvent<HTMLButtonElement>) => {
-    if (event.detail > 1) return;
-    close();
   };
 
   // The steps keep their height for a result, so the dialog doesn't change
@@ -415,42 +406,34 @@ export function ConnectDeviceDialog({
           )}
         </div>
       </ModalBody>
-      <ModalFooter>
-        {/* Each footer's own keys: no button turns into another under the cursor. */}
-        {request ? (
-          <Fragment key="answer">
+      {/*
+        Cancel on the left, as in other dialogs. Decline and Approve stay in
+        place, disabled until a device asks, so neither turns into another
+        button under the cursor.
+      */}
+      <ModalFooter
+        onCancel={showingSteps ? close : undefined}
+        cancelRef={cancelRef}
+      >
+        {showingSteps ? (
+          <>
             <Button
-              key="decline"
               variant="secondary"
+              disabled={request == null}
               onClick={() => answer(false)}
             >
               {t("preferences:devices.connect.decline")}
             </Button>
             <Button
-              key="approve"
               variant="primary"
+              disabled={request == null}
               onClick={() => answer(true)}
             >
               {t("preferences:devices.connect.approve")}
             </Button>
-          </Fragment>
-        ) : showingSteps ? (
-          <Fragment key="waiting">
-            <Button
-              key="cancel"
-              ref={cancelRef}
-              variant="secondary"
-              onClick={cancel}
-            >
-              {t("common:cancel")}
-            </Button>
-            {/* Waits for a device to ask, so the dialog's answer has a place. */}
-            <Button key="approve-waiting" variant="primary" disabled>
-              {t("preferences:devices.connect.approve")}
-            </Button>
-          </Fragment>
+          </>
         ) : (
-          <Button key="close" variant="secondary" onClick={close}>
+          <Button variant="secondary" onClick={close}>
             {t("common:close")}
           </Button>
         )}

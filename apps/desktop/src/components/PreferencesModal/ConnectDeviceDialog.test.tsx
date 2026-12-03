@@ -678,8 +678,21 @@ describe("ConnectDeviceDialog", () => {
       },
     );
 
-    it("doesn't close on a double-click of Decline", async () => {
+    it("keeps Decline in place, so a double-click can't cancel", async () => {
       const { onClose } = await renderDialog();
+      const footer = () => document.querySelector(".modal-footer")!;
+      const decline = screen.getByRole("button", { name: "Decline" });
+      // Waiting for a device: Cancel on the left, Decline and Approve off.
+      expect(decline).toBeDisabled();
+      const cancel = screen.getByRole("button", { name: "Cancel" });
+      expect(cancel.closest(".modal-footer__start")).toBeTruthy();
+      expect(cancel).toHaveClass("btn--ghost");
+      expect(
+        [...footer().querySelectorAll(".modal-footer__end button")].map(
+          (b) => b.textContent,
+        ),
+      ).toEqual(["Decline", "Approve"]);
+
       emitRequest({
         kind: "ask",
         code: "4719",
@@ -687,18 +700,16 @@ describe("ConnectDeviceDialog", () => {
         name: "Phone",
         expiresInMs: 60_000,
       });
-      const decline = screen.getByRole("button", { name: "Decline" });
-      fireEvent.click(decline, { detail: 1 });
+      expect(decline).toBeEnabled();
+      fireEvent.click(decline);
+      fireEvent.click(decline);
+      expect(tauri.answerPairingRequest).toHaveBeenCalledTimes(1);
       expect(tauri.answerPairingRequest).toHaveBeenCalledWith(42, false);
-      // Cancel is a new button where Decline was, and has the focus.
-      const cancel = screen.getByRole("button", { name: "Cancel" });
-      expect(cancel).not.toBe(decline);
+      // The same button, off again; focus moved to Cancel.
+      expect(screen.getByRole("button", { name: "Decline" })).toBe(decline);
+      expect(decline).toBeDisabled();
       expect(cancel).toHaveFocus();
-      fireEvent.click(cancel, { detail: 2 });
       expect(onClose).not.toHaveBeenCalled();
-      // A click of its own still cancels.
-      fireEvent.click(cancel, { detail: 1 });
-      expect(onClose).toHaveBeenCalledTimes(1);
     });
 
     it("moves focus to Cancel after Approve", async () => {

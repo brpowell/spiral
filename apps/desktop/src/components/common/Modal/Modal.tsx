@@ -303,6 +303,7 @@ export function ModalFooter({
   cancelLabel = t("common:cancel"),
   onCancel,
   cancelDisabled = false,
+  cancelRef,
   inert,
   fade = false,
 }: {
@@ -310,6 +311,8 @@ export function ModalFooter({
   cancelLabel?: string;
   onCancel?: () => void;
   cancelDisabled?: boolean;
+  /** The cancel button, to move focus to it. */
+  cancelRef?: RefObject<HTMLButtonElement | null>;
   inert?: boolean;
   /** Soft edge into the body when content scrolls under the footer. */
   fade?: boolean;
@@ -324,6 +327,7 @@ export function ModalFooter({
       <div className="modal-footer__start">
         {onCancel != null && (
           <Button
+            ref={cancelRef}
             variant="ghost"
             size="md"
             onClick={onCancel}
