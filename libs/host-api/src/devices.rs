@@ -272,8 +272,10 @@ impl DeviceStore {
 
     /// Adds a device named `name` with a new id and a new 256-bit token,
     /// and returns both. The caller cleans the name first, with
-    /// [`clean_device_name`](spiral_sync::clean_device_name). The token
-    /// works as soon as this returns.
+    /// [`clean_device_name`](spiral_sync::clean_device_name). If a paired
+    /// device already goes by that name, the new one is numbered: `iPhone
+    /// (2)` ([`unique_device_name`](spiral_sync::unique_device_name)). The
+    /// token works as soon as this returns.
     pub fn issue(&self, name: &str) -> Result<IssuedDevice, DeviceStoreError> {
         let mut bytes = [0u8; 32];
         self.random
@@ -282,14 +284,21 @@ impl DeviceStore {
         let token = URL_SAFE_NO_PAD.encode(bytes);
         let hash = token_sha256(&token);
         let created_at_ms = now_ms();
+        // Held from reading the names to the insert, so two pairings can't
+        // pick the same number.
+        let conn = self.conn();
+        let taken: Vec<String> = conn
+            .prepare("SELECT name FROM devices")?
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        let taken: Vec<&str> = taken.iter().map(String::as_str).collect();
         // Pairing is the device's first contact, so it was seen then.
         let device = PairedDevice {
             id: uuid::Uuid::now_v7().to_string(),
-            name: name.to_string(),
+            name: spiral_sync::unique_device_name(name, &taken),
             created_at_ms,
             last_seen_at_ms: Some(created_at_ms),
         };
-        let conn = self.conn();
         conn.execute(
             "INSERT INTO devices (id, name, token_sha256, created_at_ms, last_seen_at_ms) \
              VALUES (?1, ?2, ?3, ?4, ?4)",
@@ -775,5 +784,21 @@ mod tests {
             matches!(err, DeviceStoreError::NewerSchema { version: 99, .. }),
             "{err}"
         );
+    }
+
+    #[test]
+    fn a_second_device_with_a_taken_name_is_numbered() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = DeviceStore::open(dir.path()).unwrap();
+        assert_eq!(store.issue("iPhone").unwrap().device.name, "iPhone");
+        assert_eq!(store.issue("iPhone").unwrap().device.name, "iPhone (2)");
+        let third = store.issue("iphone").unwrap();
+        assert_eq!(third.device.name, "iphone (3)");
+        let names: Vec<_> = store.list().unwrap().into_iter().map(|d| d.name).collect();
+        assert_eq!(names, ["iPhone", "iPhone (2)", "iphone (3)"]);
+        // Once a name is free again, it is used as is.
+        let first = store.list().unwrap().remove(0);
+        store.revoke(&first.id).unwrap();
+        assert_eq!(store.issue("iPhone").unwrap().device.name, "iPhone");
     }
 }

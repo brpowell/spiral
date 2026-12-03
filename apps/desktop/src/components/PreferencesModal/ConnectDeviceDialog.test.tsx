@@ -341,8 +341,13 @@ describe("ConnectDeviceDialog", () => {
       setConnected(["dev-9"]);
       expect(toast.showDeviceReconnectedToast).not.toHaveBeenCalled();
       closeWindow("paired");
-      expect(toast.showDevicePairedToast).toHaveBeenCalledWith("Kitchen iPad");
       expect(onClose).toHaveBeenCalledTimes(1);
+      await waitFor(() =>
+        expect(toast.showDevicePairedToast).toHaveBeenCalledWith(
+          "Kitchen iPad",
+        ),
+      );
+      expect(toast.showDeviceReconnectedToast).not.toHaveBeenCalled();
     });
   });
 
@@ -366,10 +371,30 @@ describe("ConnectDeviceDialog", () => {
       expect(tauri.answerPairingRequest).toHaveBeenCalledWith(11, true);
       expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 
+      // The host numbered it: another device already had the name.
+      tauri.listPairedDevices.mockResolvedValue([
+        { ...phone, name: "Kitchen iPad", pairedAtMs: 1 },
+        { ...phone, id: "dev-2", name: "Kitchen iPad (2)", pairedAtMs: 2 },
+      ]);
       closeWindow("paired");
-      expect(toast.showDevicePairedToast).toHaveBeenCalledWith("Kitchen iPad");
       expect(onClose).toHaveBeenCalledTimes(1);
       expect(onDevicesChanged).toHaveBeenCalled();
+      await waitFor(() =>
+        expect(toast.showDevicePairedToast).toHaveBeenCalledWith(
+          "Kitchen iPad (2)",
+        ),
+      );
+    });
+
+    it("names the device as asked when the list can't be read", async () => {
+      await renderDialog();
+      emitRequest({ kind: "ask", id: 19, name: "Phone", expiresInMs: 60_000 });
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      tauri.listPairedDevices.mockRejectedValue(new Error("gone"));
+      closeWindow("paired");
+      await waitFor(() =>
+        expect(toast.showDevicePairedToast).toHaveBeenCalledWith("Phone"),
+      );
     });
 
     it("counts down the time left to answer", async () => {

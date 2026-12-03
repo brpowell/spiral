@@ -29,6 +29,7 @@ import {
   PAIRING_WINDOW_EVENT,
 } from "@/lib/tauri";
 import type {
+  PairedDevice,
   PairingCloseReason,
   PairingInvite,
   PairingRequestEvent,
@@ -193,7 +194,22 @@ export function ConnectDeviceDialog({
         setRequest(null);
         onDevicesChangedRef.current();
         if (reason === "paired") {
-          showDevicePairedToast(pairedNameRef.current);
+          // The host may have numbered the name ("iPhone (2)"): the toast
+          // says what the list will. The newest device is the one just paired.
+          const asked = pairedNameRef.current;
+          void listPairedDevices()
+            .then((devices) =>
+              devices.reduce<PairedDevice | null>(
+                (newest, d) =>
+                  newest == null || d.pairedAtMs >= newest.pairedAtMs
+                    ? d
+                    : newest,
+                null,
+              ),
+            )
+            .then((newest) => newest?.name ?? asked)
+            .catch(() => asked)
+            .then(showDevicePairedToast);
           onCloseRef.current();
           return;
         }

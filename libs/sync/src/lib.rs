@@ -29,10 +29,10 @@ mod records;
 
 pub use ids::{LibraryId, Rev};
 pub use pairing::{
-    clean_device_name, local_host_name, HostAddresses, InviteError, PairRefused, PairRefusedReason,
-    PairRequest, PairResponse, PairingInvite, PairingSecret, INVITE_URI_PREFIX,
-    MAX_DEVICE_NAME_BYTES, MAX_DEVICE_NAME_GRAPHEMES, MAX_INVITE_HOSTS, MAX_MARKS_PER_CHARACTER,
-    PAIRING_VERSION,
+    clean_device_name, local_host_name, same_device_name, unique_device_name, HostAddresses,
+    InviteError, PairRefused, PairRefusedReason, PairRequest, PairResponse, PairingInvite,
+    PairingSecret, INVITE_URI_PREFIX, MAX_DEVICE_NAME_BYTES, MAX_DEVICE_NAME_GRAPHEMES,
+    MAX_INVITE_HOSTS, MAX_MARKS_PER_CHARACTER, PAIRING_VERSION,
 };
 pub use plan::{plan_sync, ResnapshotReason, SyncAction};
 pub use protocol::{Change, ChangeSet, ChangesResponse, HostState, Snapshot, SyncCursor};

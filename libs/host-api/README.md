@@ -172,6 +172,9 @@ spend the secret.
   the braille blank, variation selectors), keeps at most 2 combining marks per character, trims
   it and cuts it to 64 grapheme clusters and 256 bytes, between clusters. A name with no visible
   character left is refused.
+- **Names don't repeat.** A device stored under a name another paired device already has (the
+  same after NFKC folding, ignoring case) gets the first free number: `iPhone (2)`. Names are
+  labels only: a device is known by its id and token.
 - **Only a 200 stores a device.** The device is stored and the window closed as paired in one
   step under the window's lock, after the last await, so a decline, a timeout, a close or a
   dropped request leaves no device row behind.

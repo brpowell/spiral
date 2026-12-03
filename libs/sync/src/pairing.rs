@@ -20,6 +20,7 @@ use std::fmt;
 use std::net::IpAddr;
 use std::str::FromStr;
 use unicode_general_category::{get_general_category, GeneralCategory};
+use unicode_normalization::UnicodeNormalization;
 use unicode_segmentation::UnicodeSegmentation;
 
 /// The pairing protocol version an invite carries as `v`.
@@ -559,12 +560,50 @@ pub fn clean_device_name(name: &str) -> Option<String> {
         .then(|| cleaned.to_string())
 }
 
+/// Whether two device names look the same in a list: equal after Unicode
+/// compatibility folding (NFKC), ignoring case and surrounding whitespace.
+/// The desktop's `sameDeviceName` agrees.
+pub fn same_device_name(a: &str, b: &str) -> bool {
+    let fold = |name: &str| name.nfkc().collect::<String>().trim().to_lowercase();
+    fold(a) == fold(b)
+}
+
+/// `name` if no name in `taken` looks the same ([`same_device_name`]),
+/// otherwise the first free `name (2)`, `name (3)` and so on, so two devices
+/// never share a name in the list. `name` is a cleaned name
+/// ([`clean_device_name`]); it is cut, between grapheme clusters, as far as
+/// the number needs to stay within the same limits.
+pub fn unique_device_name(name: &str, taken: &[&str]) -> String {
+    let free = |candidate: &str| !taken.iter().any(|t| same_device_name(t, candidate));
+    if free(name) {
+        return name.to_string();
+    }
+    (2..)
+        .map(|n| {
+            let suffix = format!(" ({n})");
+            let room_graphemes = MAX_DEVICE_NAME_GRAPHEMES - suffix.len();
+            let room_bytes = MAX_DEVICE_NAME_BYTES - suffix.len();
+            format!(
+                "{}{suffix}",
+                cut_within(name, room_graphemes, room_bytes).trim_end()
+            )
+        })
+        .find(|candidate| free(candidate))
+        .expect("a finite list leaves a number free")
+}
+
 /// The longest prefix of whole grapheme clusters within both limits.
 fn cut_to_limits(name: &str) -> &str {
+    cut_within(name, MAX_DEVICE_NAME_GRAPHEMES, MAX_DEVICE_NAME_BYTES)
+}
+
+/// The longest prefix of whole grapheme clusters, at most `graphemes` of
+/// them and `bytes` long.
+fn cut_within(name: &str, graphemes: usize, bytes: usize) -> &str {
     let mut end = 0;
     for (count, (at, grapheme)) in name.grapheme_indices(true).enumerate() {
         let next = at + grapheme.len();
-        if count == MAX_DEVICE_NAME_GRAPHEMES || next > MAX_DEVICE_NAME_BYTES {
+        if count == graphemes || next > bytes {
             break;
         }
         end = next;
@@ -1132,5 +1171,50 @@ mod tests {
         assert!(!cleaned
             .chars()
             .any(|c| matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')));
+    }
+
+    #[test]
+    fn a_name_already_taken_gets_the_next_free_number() {
+        assert_eq!(unique_device_name("iPhone", &[]), "iPhone");
+        assert_eq!(unique_device_name("iPhone", &["iPad"]), "iPhone");
+        assert_eq!(unique_device_name("iPhone", &["iPhone"]), "iPhone (2)");
+        assert_eq!(
+            unique_device_name("iPhone", &["iPhone", "iPhone (2)"]),
+            "iPhone (3)"
+        );
+        // A gap is filled: the first free number, not one past the highest.
+        assert_eq!(
+            unique_device_name("iPhone", &["iPhone", "iPhone (3)"]),
+            "iPhone (2)"
+        );
+    }
+
+    #[test]
+    fn names_that_look_the_same_count_as_taken() {
+        assert!(same_device_name("Bryan's iPhone", " bryan's iphone"));
+        assert!(same_device_name("\u{FF49}\u{FF30}\u{FF41}\u{FF44}", "iPad"));
+        assert!(!same_device_name("iPad", "iPad 2"));
+        assert_eq!(unique_device_name("iphone", &["iPhone"]), "iphone (2)");
+        assert_eq!(
+            unique_device_name("iPhone", &["IPHONE", "iphone (2)"]),
+            "iPhone (3)"
+        );
+    }
+
+    #[test]
+    fn the_number_fits_within_the_name_limits() {
+        let long = "a".repeat(MAX_DEVICE_NAME_GRAPHEMES);
+        let numbered = unique_device_name(&long, &[&long]);
+        assert!(numbered.ends_with(" (2)"), "{numbered}");
+        assert_eq!(numbered.graphemes(true).count(), MAX_DEVICE_NAME_GRAPHEMES);
+        // A whole flag (two code points) is cut, never half of one.
+        let flags = "\u{1F1EF}\u{1F1F5}".repeat(MAX_DEVICE_NAME_GRAPHEMES);
+        let flags = clean_device_name(&flags).unwrap();
+        let numbered = unique_device_name(&flags, &[&flags]);
+        assert!(numbered.len() <= MAX_DEVICE_NAME_BYTES);
+        assert_eq!(
+            clean_device_name(&numbered).as_deref(),
+            Some(numbered.as_str())
+        );
     }
 }
