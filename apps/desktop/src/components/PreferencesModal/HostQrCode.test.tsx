@@ -94,6 +94,18 @@ describe("HostQrCode", () => {
     expect(container.querySelector("circle")).toBeNull();
   });
 
+  it("fades the corners' eyes in when the spiral reaches them", () => {
+    const eyes = [
+      ...renderCode().querySelectorAll<SVGGElement>(".host-qr__eye"),
+    ];
+    const delays = eyes.map((eye) => parseFloat(eye.style.animationDelay));
+    // Not at once with the code: after the brandmark's lead, within the reveal.
+    for (const delay of delays) {
+      expect(delay).toBeGreaterThan(350);
+      expect(delay).toBeLessThanOrEqual(1150);
+    }
+  });
+
   it("keeps the code the same size, whatever the card adds", () => {
     const qr = renderCode();
     // 15rem for the code and its quiet zone: 25 of the 31 modules.

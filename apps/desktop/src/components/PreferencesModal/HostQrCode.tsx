@@ -100,6 +100,15 @@ export function HostQrCode({
 
   const centre = size / 2;
   const maxRadius = Math.hypot(centre, centre);
+  /** How far along the reveal the spiral reaches a point, from 0 to 1. */
+  const reached = (px: number, py: number) => {
+    // Out from the middle, a turn per ring: an Archimedean spiral.
+    const dx = px - centre;
+    const dy = py - centre;
+    const turn = (Math.atan2(dy, dx) + Math.PI) / (2 * Math.PI);
+    const along = Math.hypot(dx, dy) / maxRadius;
+    return Math.min(1, along * 0.85 + turn * 0.15);
+  };
   // Each band is one path of circles: its modules' spiral delays, rounded to
   // the band's.
   const bands: string[][] = Array.from({ length: BANDS }, () => []);
@@ -107,12 +116,7 @@ export function HostQrCode({
     const x = i % size;
     const y = Math.floor(i / size);
     if (!dark || inFinder(x, y) || underLogo(x, y)) return;
-    // Out from the middle, a turn per ring: an Archimedean spiral.
-    const dx = x + 0.5 - centre;
-    const dy = y + 0.5 - centre;
-    const turn = (Math.atan2(dy, dx) + Math.PI) / (2 * Math.PI);
-    const along = Math.hypot(dx, dy) / maxRadius;
-    const progress = Math.min(1, along * 0.85 + turn * 0.15);
+    const progress = reached(x + 0.5, y + 0.5);
     const left = round(x + offset + 0.5 - DOT_RADIUS);
     const cy = round(y + offset + 0.5);
     bands[Math.round(progress * (BANDS - 1))].push(
@@ -197,7 +201,14 @@ export function HostQrCode({
         )}
       </g>
       {finders.map(([fx, fy]) => (
-        <g key={`${fx},${fy}`} className="host-qr__eye">
+        <g
+          key={`${fx},${fy}`}
+          className="host-qr__eye"
+          // Each corner fades in as the spiral reaches its middle.
+          style={{
+            animationDelay: `${LEAD_MS + reached(fx + FINDER / 2, fy + FINDER / 2) * REVEAL_MS}ms`,
+          }}
+        >
           <rect
             x={fx + offset + 0.5}
             y={fy + offset + 0.5}
