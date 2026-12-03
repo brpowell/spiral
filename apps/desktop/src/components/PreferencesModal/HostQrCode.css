@@ -15,16 +15,6 @@
   --host-qr-ground: color-mix(in oklch, var(--color-accent) 9%, #fff);
 }
 
-/* TEMPORARY: glow strengths being compared. Dimmer grounds glare less on a
- * dark dialog and stay far lighter than the ink. */
-.host-qr--softer {
-  --host-qr-ground: color-mix(in oklch, var(--color-accent) 8%, #f1f1f5);
-}
-
-.host-qr--subtle {
-  --host-qr-ground: color-mix(in oklch, var(--color-accent) 7%, #ebebf0);
-}
-
 .host-qr__ground {
   fill: var(--host-qr-ground);
 }
@@ -68,16 +58,4 @@
   .host-qr__dot {
     animation: none;
   }
-}
-
-/* TEMPORARY: development builds only, to compare glows. */
-.host-qr__dev-style {
-  align-self: center;
-  font-size: 0.72rem;
-  color: var(--color-text-secondary);
-  background: none;
-  border: 1px dashed var(--color-border, currentColor);
-  border-radius: var(--radius-sm, 4px);
-  padding: 0.15rem 0.5rem;
-  cursor: pointer;
 }

@@ -1,4 +1,4 @@
-import { useId, useState, type CSSProperties } from "react";
+import { useId, type CSSProperties } from "react";
 import type { QrMatrix } from "@/types/libraryHost";
 import { IconBrandmark } from "@/components/icons";
 import "./HostQrCode.css";
@@ -11,23 +11,10 @@ const FINDER = 7;
 const REVEAL_MS = 900;
 
 /**
- * TEMPORARY: how far the light ground glows into the dialog. Development
- * builds can cycle through these under the code; once one is chosen, the
- * others go.
+ * How far the light ground fades out past the quiet zone, in modules. Only
+ * looks: the quiet zone itself stays solid.
  */
-const GLOWS = {
-  original: { name: "Original", feather: 6 },
-  softer: { name: "Softer", feather: 4 },
-  subtle: { name: "Subtle", feather: 2 },
-} as const;
-type Glow = keyof typeof GLOWS;
-const GLOW_NAMES = Object.keys(GLOWS) as Glow[];
-const GLOW_KEY = "spiral.dev.hostQrGlow";
-
-function savedGlow(): Glow {
-  const saved = window.localStorage.getItem(GLOW_KEY);
-  return GLOW_NAMES.find((glow) => glow === saved) ?? "softer";
-}
+const FEATHER = 3;
 
 /**
  * A code the library host shows for a device to scan: dots in a gradient of
@@ -43,39 +30,9 @@ export function HostQrCode({
   matrix: QrMatrix;
   label: string;
 }) {
-  const [glow, setGlow] = useState<Glow>(savedGlow);
-  const cycle = () => {
-    const next = GLOW_NAMES[(GLOW_NAMES.indexOf(glow) + 1) % GLOW_NAMES.length];
-    window.localStorage.setItem(GLOW_KEY, next);
-    setGlow(next);
-  };
-  return (
-    <>
-      {/* Keyed by glow, so switching replays the reveal. */}
-      <QrSvg key={glow} matrix={matrix} label={label} glow={glow} />
-      {import.meta.env.DEV ? (
-        <button type="button" className="host-qr__dev-style" onClick={cycle}>
-          QR glow: {GLOWS[glow].name} ({GLOW_NAMES.indexOf(glow) + 1}/
-          {GLOW_NAMES.length})
-        </button>
-      ) : null}
-    </>
-  );
-}
-
-function QrSvg({
-  matrix,
-  label,
-  glow,
-}: {
-  matrix: QrMatrix;
-  label: string;
-  glow: Glow;
-}) {
   const ids = useId().replace(/:/g, "");
   const { size, modules, logo } = matrix;
-  const feather = GLOWS[glow].feather;
-  const offset = QUIET + feather;
+  const offset = QUIET + FEATHER;
   const span = size + offset * 2;
   const finders = [
     [0, 0],
@@ -113,7 +70,7 @@ function QrSvg({
   const scale = span / (size + QUIET * 2);
   return (
     <svg
-      className={`host-qr host-qr--${glow}`}
+      className="host-qr"
       viewBox={`0 0 ${span} ${span}`}
       role="img"
       aria-label={label}
@@ -138,7 +95,7 @@ function QrSvg({
           width="200%"
           height="200%"
         >
-          <feGaussianBlur stdDeviation={feather / 3} />
+          <feGaussianBlur stdDeviation={FEATHER / 3} />
         </filter>
       </defs>
       {/*
@@ -147,8 +104,8 @@ function QrSvg({
        */}
       <rect
         className="host-qr__ground"
-        x={feather - 2}
-        y={feather - 2}
+        x={FEATHER - 2}
+        y={FEATHER - 2}
         width={size + QUIET * 2 + 4}
         height={size + QUIET * 2 + 4}
         rx={4}
