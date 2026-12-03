@@ -91,6 +91,11 @@ const phone: PairedDevice = {
   lastSeenAtMs: null,
 };
 
+/** The numbered steps, in order. */
+function steps() {
+  return [...document.querySelectorAll<HTMLElement>(".connect-device__step")];
+}
+
 async function renderDialog() {
   const onClose = vi.fn();
   const onDevicesChanged = vi.fn();
@@ -141,7 +146,7 @@ describe("ConnectDeviceDialog", () => {
     );
     expect(screen.getByRole("status")).toHaveTextContent("Making a code…");
     expect(document.querySelector(".host-qr--waiting")).toBeTruthy();
-    expect(screen.getByText(/^Scan this code with Spiral/)).toBeInTheDocument();
+    expect(screen.getByText(/^Open Spiral on your phone/)).toBeInTheDocument();
     expect(
       screen.queryByRole("img", { name: "Connection code" }),
     ).not.toBeInTheDocument();
@@ -172,7 +177,7 @@ describe("ConnectDeviceDialog", () => {
     expect(onClose).not.toHaveBeenCalled();
 
     // The new window is the one the dialog closes.
-    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(tauri.closePairingWindow).toHaveBeenCalledWith(4);
   });
 
@@ -188,7 +193,7 @@ describe("ConnectDeviceDialog", () => {
 
   it("closes its window when the dialog closes", async () => {
     const { onClose, rerender, onDevicesChanged } = await renderDialog();
-    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(onClose).toHaveBeenCalled();
     expect(tauri.closePairingWindow).toHaveBeenCalledWith(3);
 
@@ -369,15 +374,23 @@ describe("ConnectDeviceDialog", () => {
         name: "Kitchen iPad",
         expiresInMs: 60_000,
       });
-      expect(screen.getByRole("alert")).toHaveTextContent("Pair Kitchen iPad?");
-      // The countdown and code give way to the question.
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "Pair “Kitchen iPad”?",
+      );
+      // Step 1 is done; its code stays up beside it.
       expect(
-        screen.queryByRole("img", { name: "Connection code" }),
-      ).not.toBeInTheDocument();
+        screen.getByRole("img", { name: "Connection code" }),
+      ).toBeInTheDocument();
+      expect(steps().map((s) => s.dataset.state)).toEqual(["done", "active"]);
 
       fireEvent.click(screen.getByRole("button", { name: "Approve" }));
       expect(tauri.answerPairingRequest).toHaveBeenCalledWith(11, true);
       expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      // The check code stays up while the host finishes.
+      expect(screen.getByRole("status")).toHaveTextContent("Finishing…");
+      expect(
+        screen.getByRole("img", { name: "Code on your device: 4 7 1 9" }),
+      ).toBeInTheDocument();
 
       // The host numbered it: another device already had the name.
       tauri.listPairedDevices.mockResolvedValue([
@@ -409,6 +422,23 @@ describe("ConnectDeviceDialog", () => {
       await waitFor(() =>
         expect(toast.showDevicePairedToast).toHaveBeenCalledWith("Phone"),
       );
+    });
+
+    it("waits for a device: empty code boxes and Approve off", async () => {
+      await renderDialog();
+      expect(steps().map((s) => s.dataset.state)).toEqual([
+        "active",
+        "waiting",
+      ]);
+      expect(
+        [...document.querySelectorAll(".connect-device__check-digit")].map(
+          (d) => d.textContent,
+        ),
+      ).toEqual(["", "", "", ""]);
+      expect(
+        screen.queryByRole("img", { name: /^Code on your device/ }),
+      ).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled();
     });
 
     it("shows the check code to compare with the device", async () => {
@@ -506,6 +536,21 @@ describe("ConnectDeviceDialog", () => {
       expect(shown).toHaveAttribute("title", name);
     });
 
+    it("asks in step 2's title, the name in quotes", async () => {
+      await renderDialog();
+      const title = () =>
+        steps()[1].querySelector(".connect-device__step-title");
+      expect(title()).toHaveTextContent("Approve the connection");
+      emitRequest({
+        kind: "ask",
+        code: "4719",
+        id: 22,
+        name: "Kitchen iPad",
+        expiresInMs: 60_000,
+      });
+      expect(title()).toHaveTextContent(/^Pair “Kitchen iPad”\?$/);
+    });
+
     it("warns when a paired device has the same name", async () => {
       await renderDialog();
       emitRequest({
@@ -554,7 +599,7 @@ describe("ConnectDeviceDialog", () => {
       });
       // Another request's dismissal changes nothing.
       emitRequest({ kind: "dismiss", id: 99 });
-      expect(screen.getByRole("alert")).toHaveTextContent("Pair Phone?");
+      expect(screen.getByRole("alert")).toHaveTextContent("Pair “Phone”?");
       emitRequest({ kind: "dismiss", id: 16 });
       expect(screen.queryByRole("alert")).not.toBeInTheDocument();
       expect(tauri.answerPairingRequest).not.toHaveBeenCalled();
@@ -579,19 +624,9 @@ describe("ConnectDeviceDialog", () => {
     });
   });
 
-  it("never shows the secret outside the development link", async () => {
+  it("never shows the secret", async () => {
     await renderDialog();
-    const text = document.body.textContent ?? "";
-    if (import.meta.env.DEV) {
-      // Vitest runs as a development build: the link is in a closed
-      // disclosure, and only there.
-      const dev = screen.getByText(/Pairing link/).closest("details");
-      expect(dev).not.toBeNull();
-      expect(dev).not.toHaveAttribute("open");
-      expect(text.split(SECRET)).toHaveLength(2);
-      expect(dev?.textContent).toContain(SECRET);
-    } else {
-      expect(text).not.toContain(SECRET);
-    }
+    expect(document.body.textContent).not.toContain(SECRET);
+    expect(document.body.innerHTML).not.toContain(SECRET);
   });
 });

@@ -251,7 +251,7 @@ describe("DevicesSection", () => {
         payload: { generation: 1, state: "closed", reason: "paired" },
       }),
     );
-    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     const list = await screen.findByRole("list", { name: "Paired devices" });
     expect(list).toHaveTextContent(/Last seen Mar 5, 2026/);
     expect(list).not.toHaveTextContent(/Paired|Never seen/);

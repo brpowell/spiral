@@ -1,4 +1,6 @@
 import {
+  type CSSProperties,
+  type ReactNode,
   useCallback,
   useEffect,
   useId,
@@ -45,6 +47,7 @@ import {
   ModalTitle,
 } from "@/components/common/Modal/Modal";
 import {
+  IconCheck,
   IconClock,
   IconErrorAlert,
   IconInfo,
@@ -59,8 +62,8 @@ type Phase =
   | { kind: "opening" }
   | { kind: "failed"; message: string }
   | { kind: "open"; invite: PairingInvite }
-  /** Answered; waiting for the host to finish. */
-  | { kind: "answered" }
+  /** Answered; waiting for the host to finish. The check code stays up. */
+  | { kind: "answered"; code: string }
   /**
    * Closed without pairing; a pairing closes the dialog instead, and an
    * expired code is replaced with a new one.
@@ -92,9 +95,10 @@ export interface ConnectDeviceDialogProps {
 }
 
 /**
- * Settings › Devices › Connect a device: opens the pairing window, shows its
- * invite as a QR code, asks "Pair <name>?" when a device
- * presents it, and says why the window closed. A pairing closes the dialog
+ * Settings › Devices › Connect a device: opens the pairing window and walks
+ * through two steps. 1: scan the invite's QR code. 2: approve the device that
+ * asks, comparing the check code it shows with the one here. Says why the
+ * window closed. A pairing closes the dialog
  * and says so in a toast. Closing the dialog closes the window. A code that
  * expires unused is replaced: the dialog opens a new window, and the old code
  * stays up until the new one is ready.
@@ -309,7 +313,7 @@ export function ConnectDeviceDialog({
     if (!request) return;
     if (approved) pairedNameRef.current = request.name;
     setRequest(null);
-    setPhase({ kind: "answered" });
+    setPhase({ kind: "answered", code: request.code });
     void answerPairingRequest(request.id, approved).catch(() => {});
   };
 
@@ -318,24 +322,34 @@ export function ConnectDeviceDialog({
     onClose();
   };
 
-  // Every step keeps the QR code step's height, so the dialog doesn't change
-  // size (and move) as it goes from the code to the prompt to the result.
+  // The steps keep their height for a result, so the dialog doesn't change
+  // size (and move) when the window closes.
   const stageRef = useRef<HTMLDivElement>(null);
   const [stageMinHeight, setStageMinHeight] = useState<number | null>(null);
-  const showingCode = phase.kind === "open" && request == null;
+  const showingSteps =
+    phase.kind === "opening" ||
+    phase.kind === "open" ||
+    phase.kind === "answered";
   useLayoutEffect(() => {
     const stage = stageRef.current;
-    if (!showingCode || !stage) return;
+    if (!showingSteps || !stage) return;
     const height = stage.offsetHeight;
     setStageMinHeight((current) => Math.max(current ?? 0, height));
-  }, [showingCode]);
+    // A request, its warning or an answer can each make the steps taller.
+  }, [showingSteps, request, phase]);
 
   // A same-name device is likely an impostor: declining is the safe answer,
   // so it takes the emphasis.
   const declineFirst = request?.duplicate ?? false;
 
   return (
-    <Modal open={open} onClose={close} size="sm" labelledBy={titleId}>
+    <Modal
+      open={open}
+      onClose={close}
+      size="xl"
+      panelClassName="connect-device-panel"
+      labelledBy={titleId}
+    >
       <ModalHeader>
         <ModalTitle id={titleId}>
           {t("preferences:devices.connect.title")}
@@ -347,10 +361,7 @@ export function ConnectDeviceDialog({
           className={[
             "connect-device",
             "connect-device__stage",
-            !request &&
-              phase.kind !== "open" &&
-              phase.kind !== "opening" &&
-              "connect-device--centered",
+            !showingSteps && "connect-device--centered",
           ]
             .filter(Boolean)
             .join(" ")}
@@ -358,10 +369,13 @@ export function ConnectDeviceDialog({
             stageMinHeight != null ? { minHeight: stageMinHeight } : undefined
           }
         >
-          {request ? (
-            <PairingPrompt request={request} now={now} />
+          {showingSteps ? (
+            <ol className="connect-device__steps">
+              <ScanStep phase={phase} scanned={request != null} />
+              <ApproveStep phase={phase} request={request} now={now} />
+            </ol>
           ) : (
-            <PhaseView phase={phase} />
+            <PhaseResult phase={phase} />
           )}
         </div>
       </ModalBody>
@@ -381,6 +395,16 @@ export function ConnectDeviceDialog({
               {t("preferences:devices.connect.approve")}
             </Button>
           </>
+        ) : showingSteps ? (
+          <>
+            <Button variant="secondary" onClick={close}>
+              {t("common:cancel")}
+            </Button>
+            {/* Waits for a device to ask, so the dialog's answer has a place. */}
+            <Button variant="primary" disabled>
+              {t("preferences:devices.connect.approve")}
+            </Button>
+          </>
         ) : (
           <Button variant="secondary" onClick={close}>
             {t("common:close")}
@@ -391,52 +415,181 @@ export function ConnectDeviceDialog({
   );
 }
 
-function PhaseView({ phase }: { phase: Phase }) {
+type StepState = "waiting" | "active" | "done";
+
+/** One numbered step: its title and text, with what it's about beside them. */
+function Step({
+  number,
+  state,
+  title,
+  aside,
+  children,
+  below,
+}: {
+  number: number;
+  state: StepState;
+  title: ReactNode;
+  aside: ReactNode;
+  children: ReactNode;
+  /** Full width, under the text and the aside. */
+  below?: ReactNode;
+}) {
+  return (
+    <li className="connect-device__step" data-state={state}>
+      <span className="connect-device__step-number" aria-hidden>
+        {state === "done" ? <IconCheck /> : number}
+      </span>
+      <div className="connect-device__step-text">
+        <h3 className="connect-device__step-title">{title}</h3>
+        {children}
+      </div>
+      <div className="connect-device__step-aside">{aside}</div>
+      {below ? <div className="connect-device__step-below">{below}</div> : null}
+    </li>
+  );
+}
+
+/** Step 1: the code to scan, its card empty while the code is made. */
+function ScanStep({
+  phase,
+  scanned,
+}: {
+  phase: Phase;
+  /** A device scanned the code and asks to pair. */
+  scanned: boolean;
+}) {
   const { t } = useTranslation("preferences");
-  switch (phase.kind) {
-    case "opening":
-      // The code's own layout, its card empty, so the code draws in where it
-      // will stay instead of replacing a line of text.
-      return (
-        <>
-          <p className="connect-device__instructions">
-            {t("preferences:devices.connect.instructions")}
-          </p>
-          <HostQrCode matrix={null} label="" />
-          <p className="connect-device__hidden" role="status">
-            {t("preferences:devices.connect.opening")}
-          </p>
-        </>
-      );
-    case "answered":
-      return (
-        <p className="preferences__hint" role="status">
-          {t("preferences:devices.connect.finishing")}
-        </p>
-      );
-    case "failed":
-      return (
-        <PairingResult tone="error" message={phase.message} role="alert" />
-      );
-    case "open":
-      return (
-        <>
-          <p className="connect-device__instructions">
-            {t("preferences:devices.connect.instructions")}
-          </p>
+  const answered = phase.kind === "answered";
+  return (
+    <Step
+      number={1}
+      state={scanned || answered ? "done" : "active"}
+      title={t("preferences:devices.connect.scanTitle")}
+      aside={
+        phase.kind === "open" ? (
           <HostQrCode
             // A new code draws itself in again.
             key={phase.invite.generation}
             matrix={phase.invite.qr}
             label={t("preferences:devices.connect.qrLabel")}
           />
-          {import.meta.env.DEV ? (
-            <details className="connect-device__dev">
-              <summary>{t("preferences:devices.connect.devLink")}</summary>
-              <code>{phase.invite.uri}</code>
-            </details>
-          ) : null}
-        </>
+        ) : (
+          // The code's own card, empty, so the code draws in where it will
+          // stay; after an answer it stays empty.
+          <HostQrCode matrix={null} label="" />
+        )
+      }
+    >
+      <p className="connect-device__hint">
+        {t("preferences:devices.connect.instructions")}
+      </p>
+      {phase.kind === "opening" ? (
+        <p className="connect-device__hidden" role="status">
+          {t("preferences:devices.connect.opening")}
+        </p>
+      ) : null}
+    </Step>
+  );
+}
+
+/** Step 2: "Pair <name>?", with the check code to compare with the device. */
+function ApproveStep({
+  phase,
+  request,
+  now,
+}: {
+  phase: Phase;
+  request: PairingRequest | null;
+  now: number;
+}) {
+  const { t } = useTranslation("preferences");
+  const code = request?.code ?? (phase.kind === "answered" ? phase.code : null);
+  return (
+    <Step
+      number={2}
+      state={request || phase.kind === "answered" ? "active" : "waiting"}
+      title={
+        request ? (
+          // The question replaces the title, and is read out when it comes.
+          <span className="connect-device__question" role="alert">
+            <Trans
+              t={t}
+              i18nKey="preferences:devices.connect.prompt"
+              components={{ name: <DeviceName name={request.name} /> }}
+            />
+          </span>
+        ) : (
+          t("preferences:devices.connect.approveTitle")
+        )
+      }
+      aside={<CheckCode code={code} />}
+      below={
+        request?.duplicate ? (
+          <Alert variant="warning" icon={<IconWarning />}>
+            {t("preferences:devices.connect.duplicate")}
+          </Alert>
+        ) : null
+      }
+    >
+      <p className="connect-device__hint">
+        {t("preferences:devices.connect.approveHint")}
+      </p>
+      {request ? (
+        <Countdown
+          className="connect-device__countdown--answer"
+          low={request.expiresAt - now <= ANSWER_LOW_MS}
+        >
+          {t("preferences:devices.connect.answerWithin", {
+            time: formatCountdown(request.expiresAt - now),
+          })}
+        </Countdown>
+      ) : null}
+      {phase.kind === "answered" ? (
+        <p className="connect-device__hint" role="status">
+          {t("preferences:devices.connect.finishing")}
+        </p>
+      ) : null}
+    </Step>
+  );
+}
+
+/** Four boxes: empty until a device asks, then its check code. */
+function CheckCode({ code }: { code: string | null }) {
+  const { t } = useTranslation("preferences");
+  const digits = code?.split("") ?? ["", "", "", ""];
+  return (
+    <div
+      className="connect-device__check"
+      {...(code
+        ? {
+            role: "img",
+            "aria-label": t("preferences:devices.connect.checkCodeLabel", {
+              digits: digits.join(" "),
+            }),
+          }
+        : { "aria-hidden": true })}
+    >
+      {digits.map((digit, i) => (
+        <span
+          key={i}
+          className="connect-device__check-digit"
+          data-filled={digit !== "" || undefined}
+          style={{ "--digit-index": i } as CSSProperties}
+          aria-hidden
+        >
+          {digit}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+/** The window couldn't open, or closed without pairing. */
+function PhaseResult({ phase }: { phase: Phase }) {
+  switch (phase.kind) {
+    case "failed":
+      return (
+        <PairingResult tone="error" message={phase.message} role="alert" />
       );
     case "closed":
       return (
@@ -446,6 +599,8 @@ function PhaseView({ phase }: { phase: Phase }) {
           message={describePairingCloseReason(phase.reason)}
         />
       );
+    default:
+      return null;
   }
 }
 
@@ -508,61 +663,5 @@ function Countdown({
     >
       {children}
     </p>
-  );
-}
-
-function PairingPrompt({
-  request,
-  now,
-}: {
-  request: PairingRequest;
-  now: number;
-}) {
-  const { t } = useTranslation("preferences");
-  const left = request.expiresAt - now;
-  return (
-    <div className="connect-device__prompt" role="alert">
-      <p className="connect-device__question">
-        <Trans
-          t={t}
-          i18nKey="preferences:devices.connect.prompt"
-          components={{ name: <DeviceName name={request.name} /> }}
-        />
-      </p>
-      <div
-        className="connect-device__check"
-        role="img"
-        aria-label={t("preferences:devices.connect.checkCodeLabel", {
-          digits: request.code.split("").join(" "),
-        })}
-      >
-        <span className="connect-device__check-label" aria-hidden>
-          {t("preferences:devices.connect.checkCode")}
-        </span>
-        <span className="connect-device__check-digits" aria-hidden>
-          {request.code.split("").map((digit, i) => (
-            <span key={i} className="connect-device__check-digit">
-              {digit}
-            </span>
-          ))}
-        </span>
-      </div>
-      {request.duplicate ? (
-        <Alert variant="warning" icon={<IconWarning />}>
-          {t("preferences:devices.connect.duplicate")}
-        </Alert>
-      ) : null}
-      <p className="preferences__hint">
-        {t("preferences:devices.connect.promptBody")}
-      </p>
-      <Countdown
-        className="connect-device__countdown--answer"
-        low={left <= ANSWER_LOW_MS}
-      >
-        {t("preferences:devices.connect.answerWithin", {
-          time: formatCountdown(left),
-        })}
-      </Countdown>
-    </div>
   );
 }
