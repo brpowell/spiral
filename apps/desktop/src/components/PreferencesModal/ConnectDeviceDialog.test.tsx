@@ -129,25 +129,51 @@ describe("ConnectDeviceDialog", () => {
       screen.getByRole("img", { name: "Connection code" }),
     ).toBeInTheDocument();
     // A second may tick on a busy machine before this looks.
-    expect(
-      screen.getByText(/^Code expires in (2:00|1:59)$/),
-    ).toBeInTheDocument();
+    expect(screen.getByText(/^New code in (2:00|1:59)$/)).toBeInTheDocument();
   });
 
-  it("counts down to expiry, as a warning at the end", async () => {
+  it("counts down to the next code, without a warning", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     await renderDialog();
     act(() => {
-      vi.advanceTimersByTime(65_000);
+      vi.advanceTimersByTime(107_000);
     });
-    const timer = screen.getByText("Code expires in 0:55");
-    expect(timer).not.toHaveClass("connect-device__countdown--low");
-    act(() => {
-      vi.advanceTimersByTime(42_000);
-    });
-    expect(screen.getByText(/^Code expires in 0:1[0-4]$/)).toHaveClass(
+    expect(screen.getByText(/^New code in 0:1[0-4]$/)).not.toHaveClass(
       "connect-device__countdown--low",
     );
+  });
+
+  it("replaces an expired code with a new one, keeping the old one up meanwhile", async () => {
+    const { onClose } = await renderDialog();
+    const old = screen.getByRole("img", { name: "Connection code" });
+    let resolve: (value: PairingInvite) => void = () => {};
+    tauri.openPairingWindow.mockReturnValue(
+      new Promise<PairingInvite>((r) => (resolve = r)),
+    );
+    closeWindow("expired");
+    expect(tauri.openPairingWindow).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole("img", { name: "Connection code" })).toBe(old);
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+
+    await act(async () => resolve({ ...invite(4), expiresInMs: 120_000 }));
+    // Drawn again, so it plays its reveal.
+    expect(screen.getByRole("img", { name: "Connection code" })).not.toBe(old);
+    expect(screen.getByText(/^New code in (2:00|1:59)$/)).toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+
+    // The new window is the one the dialog closes.
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(tauri.closePairingWindow).toHaveBeenCalledWith(4);
+  });
+
+  it("says why it couldn't make a new code", async () => {
+    await renderDialog();
+    tauri.openPairingWindow.mockRejectedValue({ kind: "notRunning" });
+    closeWindow("expired");
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("img", { name: "Connection code" }),
+    ).not.toBeInTheDocument();
   });
 
   it("closes its window when the dialog closes", async () => {
@@ -186,8 +212,7 @@ describe("ConnectDeviceDialog", () => {
     expect(tauri.closePairingWindow).toHaveBeenCalledWith(9);
   });
 
-  it.each<[Exclude<PairingCloseReason, "paired">, string]>([
-    ["expired", "The code expired before a device used it."],
+  it.each<[Exclude<PairingCloseReason, "paired" | "expired">, string]>([
     [
       "tooManyWrongCodes",
       "The code stopped working because too many wrong codes were tried.",
@@ -219,9 +244,8 @@ describe("ConnectDeviceDialog", () => {
     ]);
   });
 
-  it.each<[Exclude<PairingCloseReason, "paired">, string]>([
+  it.each<[Exclude<PairingCloseReason, "paired" | "expired">, string]>([
     ["declined", "neutral"],
-    ["expired", "warning"],
     ["notConfirmed", "warning"],
     ["deviceLeft", "warning"],
     ["tooManyWrongCodes", "error"],

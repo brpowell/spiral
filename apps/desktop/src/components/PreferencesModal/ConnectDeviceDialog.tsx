@@ -60,8 +60,14 @@ type Phase =
   | { kind: "open"; invite: PairingInvite; expiresAt: number }
   /** Answered; waiting for the host to finish. */
   | { kind: "answered" }
-  /** Closed without pairing; a pairing closes the dialog instead. */
-  | { kind: "closed"; reason: Exclude<PairingCloseReason, "paired"> };
+  /**
+   * Closed without pairing; a pairing closes the dialog instead, and an
+   * expired code is replaced with a new one.
+   */
+  | {
+      kind: "closed";
+      reason: Exclude<PairingCloseReason, "paired" | "expired">;
+    };
 
 interface PairingRequest {
   id: number;
@@ -72,9 +78,7 @@ interface PairingRequest {
   expiresAt: number;
 }
 
-/** The code's countdown turns to a warning for its last seconds. */
-const CODE_LOW_MS = 15_000;
-/** So does the answer's. */
+/** The answer's countdown turns to a warning for its last seconds. */
 const ANSWER_LOW_MS = 10_000;
 
 export interface ConnectDeviceDialogProps {
@@ -88,7 +92,9 @@ export interface ConnectDeviceDialogProps {
  * Settings › Devices › Connect a device: opens the pairing window, shows its
  * invite as a QR code with a countdown, asks "Pair <name>?" when a device
  * presents it, and says why the window closed. A pairing closes the dialog
- * and says so in a toast. Closing the dialog closes the window.
+ * and says so in a toast. Closing the dialog closes the window. A code that
+ * expires unused is replaced: the dialog opens a new window, and the old code
+ * stays up until the new one is ready.
  *
  * The same code reconnects a device that is already paired: it keeps its
  * pairing, ignores the secret and only takes the addresses. Nothing tells the
@@ -136,11 +142,14 @@ export function ConnectDeviceDialog({
     if (generation != null) void closePairingWindow(generation).catch(() => {});
   }, []);
 
-  const start = useCallback(async () => {
+  /** Opens a window; `rotating` keeps the expired code up until it's ready. */
+  const start = useCallback(async (rotating = false) => {
     const attempt = ++attemptRef.current;
-    setPhase({ kind: "opening" });
-    setRequest(null);
-    pairedNameRef.current = null;
+    if (!rotating) {
+      setPhase({ kind: "opening" });
+      setRequest(null);
+      pairedNameRef.current = null;
+    }
     try {
       const invite = await openPairingWindow();
       if (attempt !== attemptRef.current) {
@@ -161,6 +170,9 @@ export function ConnectDeviceDialog({
       }
     }
   }, []);
+
+  const startRef = useRef(start);
+  startRef.current = start;
 
   // Open the window with the dialog, and close it with the dialog.
   useEffect(() => {
@@ -188,6 +200,10 @@ export function ConnectDeviceDialog({
         if (reason === "paired") {
           showDevicePairedToast(pairedNameRef.current);
           onCloseRef.current();
+          return;
+        }
+        if (reason === "expired") {
+          void startRef.current(true);
           return;
         }
         setPhase({ kind: "closed", reason: reason ?? "closed" });
@@ -385,14 +401,13 @@ function PhaseView({ phase, now }: { phase: Phase; now: number }) {
             {t("preferences:devices.connect.instructions")}
           </p>
           <HostQrCode
+            // A new code draws itself in again.
+            key={phase.invite.generation}
             matrix={phase.invite.qr}
             label={t("preferences:devices.connect.qrLabel")}
           />
-          <Countdown
-            className="connect-device__countdown--code"
-            low={left <= CODE_LOW_MS}
-          >
-            {t("preferences:devices.connect.expiresIn", {
+          <Countdown className="connect-device__countdown--code">
+            {t("preferences:devices.connect.newCodeIn", {
               time: formatCountdown(left),
             })}
           </Countdown>
@@ -424,14 +439,14 @@ function PairingResult({
   role = "status",
 }: {
   tone: PairingCloseTone;
-  reason?: Exclude<PairingCloseReason, "paired">;
+  reason?: Exclude<PairingCloseReason, "paired" | "expired">;
   message: string;
   role?: "status" | "alert";
 }) {
   const icon =
     tone === "neutral" ? (
       <IconInfo />
-    ) : reason === "expired" || reason === "notConfirmed" ? (
+    ) : reason === "notConfirmed" ? (
       <IconClock />
     ) : tone === "warning" ? (
       <IconWarning />
@@ -454,11 +469,11 @@ function PairingResult({
 
 function Countdown({
   className,
-  low,
+  low = false,
   children,
 }: {
   className: string;
-  low: boolean;
+  low?: boolean;
   children: string;
 }) {
   return (
