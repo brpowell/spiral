@@ -29,9 +29,32 @@
 }
 
 .devices-section__icon {
+  position: relative;
   flex-shrink: 0;
   display: inline-flex;
   color: var(--color-text-secondary);
+}
+
+/* Connected now: a small light on the device icon's corner. */
+.devices-section__light {
+  position: absolute;
+  right: -3px;
+  bottom: -2px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--color-alert-success);
+  box-shadow:
+    0 0 0 2px var(--color-surface-raised, var(--color-surface)),
+    0 0 6px color-mix(in srgb, var(--color-alert-success) 60%, transparent);
+}
+
+.devices-section__item--connected .devices-section__icon {
+  color: var(--color-text-primary);
+}
+
+.devices-section__item--connected .devices-section__meta {
+  color: var(--color-alert-success);
 }
 
 .devices-section__icon svg {

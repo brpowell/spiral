@@ -127,6 +127,7 @@
     },
     "paired": "Paired devices",
     "lastSeen": "Last seen {{date}}",
+    "connectedNow": "Connected now",
     "revoke": "Revoke…",
     "revokeAria": "Revoke {{name}}",
     "revokeTitle": "Revoke this device?",

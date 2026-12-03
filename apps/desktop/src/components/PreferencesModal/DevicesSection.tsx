@@ -29,6 +29,11 @@ import { IconSmartphone } from "@/components/icons";
 import { AddDeviceDialog } from "./AddDeviceDialog";
 import { DeviceName } from "./DeviceName";
 import { ReconnectDeviceDialog } from "./ReconnectDeviceDialog";
+import {
+  startConnectedDevices,
+  useConnectedDevicesStore,
+  useIsDeviceConnected,
+} from "@/store/useConnectedDevicesStore";
 import "./DevicesSection.css";
 
 /**
@@ -79,6 +84,18 @@ export function DevicesSection() {
       setError(describeDevicesCommandError(err));
     }
   }, []);
+
+  // A device that leaves has a newer last-seen time: reload the list.
+  const connected = useConnectedDevicesStore((state) => state.connected);
+  useEffect(() => {
+    void startConnectedDevices();
+  }, []);
+  const wasConnected = useRef(connected);
+  useEffect(() => {
+    const left = [...wasConnected.current].some((id) => !connected.has(id));
+    wasConnected.current = connected;
+    if (left) void loadDevices();
+  }, [connected, loadDevices]);
 
   useEffect(() => {
     let active = true;
@@ -181,37 +198,14 @@ export function DevicesSection() {
         >
           <ul className="devices-section__list" aria-labelledby={listHeadingId}>
             {devices.map((device) => (
-              <li key={device.id} className="devices-section__item">
-                <span className="devices-section__icon" aria-hidden>
-                  <IconSmartphone />
-                </span>
-                <div className="devices-section__body">
-                  <span className="devices-section__name" title={device.name}>
-                    {device.name}
-                  </span>
-                  <span className="devices-section__meta">
-                    {/* Pairing is its first contact, so it counts as seen. */}
-                    {t("preferences:devices.lastSeen", {
-                      date: formatDeviceTime(
-                        device.lastSeenAtMs ?? device.pairedAtMs,
-                      ),
-                    })}
-                  </span>
-                </div>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  aria-label={t("preferences:devices.revokeAria", {
-                    name: device.name,
-                  })}
-                  onClick={() => {
-                    setError(null);
-                    setRevoking(device);
-                  }}
-                >
-                  {t("preferences:devices.revoke")}
-                </Button>
-              </li>
+              <DeviceRow
+                key={device.id}
+                device={device}
+                onRevoke={() => {
+                  setError(null);
+                  setRevoking(device);
+                }}
+              />
             ))}
           </ul>
         </FormField>
@@ -253,5 +247,55 @@ export function DevicesSection() {
         </p>
       </AlertConfirmation>
     </div>
+  );
+}
+
+/** One paired device: its name, whether it's connected or when last seen, and Revoke. */
+function DeviceRow({
+  device,
+  onRevoke,
+}: {
+  device: PairedDevice;
+  onRevoke: () => void;
+}) {
+  const { t } = useTranslation("preferences");
+  const connected = useIsDeviceConnected(device.id);
+  return (
+    <li
+      className={`devices-section__item${connected ? " devices-section__item--connected" : ""}`}
+    >
+      <span className="devices-section__icon" aria-hidden>
+        <IconSmartphone />
+        {connected ? (
+          <span
+            className="devices-section__light"
+            data-testid="device-connected-light"
+          />
+        ) : null}
+      </span>
+      <div className="devices-section__body">
+        <span className="devices-section__name" title={device.name}>
+          {device.name}
+        </span>
+        <span className="devices-section__meta">
+          {connected
+            ? t("preferences:devices.connectedNow")
+            : // Pairing is its first contact, so it counts as seen.
+              t("preferences:devices.lastSeen", {
+                date: formatDeviceTime(
+                  device.lastSeenAtMs ?? device.pairedAtMs,
+                ),
+              })}
+        </span>
+      </div>
+      <Button
+        size="sm"
+        variant="secondary"
+        aria-label={t("preferences:devices.revokeAria", { name: device.name })}
+        onClick={onRevoke}
+      >
+        {t("preferences:devices.revoke")}
+      </Button>
+    </li>
   );
 }

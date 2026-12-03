@@ -8,6 +8,7 @@ import {
 } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { LibraryHostStatus, PairedDevice } from "@/types/libraryHost";
+import { resetConnectedDevicesForTests } from "@/store/useConnectedDevicesStore";
 import { DevicesSection } from "./DevicesSection";
 
 const tauri = vi.hoisted(() => ({
@@ -19,10 +20,12 @@ const tauri = vi.hoisted(() => ({
   closePairingWindow: vi.fn(),
   answerPairingRequest: vi.fn(),
   getReconnectCode: vi.fn(),
+  getConnectedDevices: vi.fn(),
   LIBRARY_HOST_STATUS_EVENT: "library-host://status",
   LIBRARY_HOST_DEVICES_EVENT: "library-host://devices",
   PAIRING_WINDOW_EVENT: "library-host://pairing",
   PAIRING_REQUEST_EVENT: "library-host://pairing-request",
+  LIBRARY_HOST_PRESENCE_EVENT: "library-host://presence",
 }));
 
 const events = vi.hoisted(() => ({
@@ -104,6 +107,8 @@ describe("DevicesSection", () => {
     tauri.getLibraryHostStatus.mockResolvedValue(off);
     tauri.listPairedDevices.mockResolvedValue([]);
     tauri.revokePairedDevice.mockResolvedValue(true);
+    tauri.getConnectedDevices.mockResolvedValue({ connected: [] });
+    resetConnectedDevicesForTests();
   });
 
   it("is off by default, with only the switch to say so", async () => {
@@ -298,6 +303,37 @@ describe("DevicesSection", () => {
     expect(rows[1].querySelector("b")).toBeNull();
     // Not connected since pairing: last seen when it paired.
     expect(rows[1]).toHaveTextContent(/Last seen Mar 5, 2026/);
+  });
+
+  it("lights up a connected device and says so", async () => {
+    tauri.listPairedDevices.mockResolvedValue([phone, neverSeen]);
+    tauri.getConnectedDevices.mockResolvedValue({ connected: ["dev-1"] });
+    await renderSection();
+    const list = await screen.findByRole("list", { name: "Paired devices" });
+    const [phoneRow, ipadRow] = within(list).getAllByRole("listitem");
+
+    await waitFor(() => expect(phoneRow).toHaveTextContent("Connected now"));
+    expect(phoneRow).not.toHaveTextContent(/Last seen/);
+    expect(
+      within(phoneRow).getByTestId("device-connected-light"),
+    ).toBeInTheDocument();
+    expect(ipadRow).toHaveTextContent(/Last seen/);
+    expect(
+      within(ipadRow).queryByTestId("device-connected-light"),
+    ).not.toBeInTheDocument();
+
+    // It leaves: the light goes, and the list reloads for its last-seen time.
+    const loads = tauri.listPairedDevices.mock.calls.length;
+    const handler = events.handlers.get("library-host://presence");
+    if (!handler) throw new Error("not listening for presence");
+    act(() => handler({ payload: { connected: [] } }));
+    expect(phoneRow).toHaveTextContent(/Last seen Mar 4, 2026/);
+    expect(
+      within(phoneRow).queryByTestId("device-connected-light"),
+    ).not.toBeInTheDocument();
+    await waitFor(() =>
+      expect(tauri.listPairedDevices.mock.calls.length).toBe(loads + 1),
+    );
   });
 
   it("reloads the list when a device unpairs itself", async () => {
