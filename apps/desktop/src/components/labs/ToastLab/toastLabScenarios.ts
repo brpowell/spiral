@@ -32,6 +32,7 @@ import {
   playlistAddedPayload,
   queueAddedPayload,
   devicePairedPayload,
+  deviceReconnectedPayload,
   deviceHostFailedPayload,
   sourceScanPayload,
   sourceScanSettleOptions,
@@ -2039,6 +2040,15 @@ export const TOAST_LAB_SCENARIOS: ToastLabScenario[] = [
     source: "deviceToasts.ts",
     fire: ({ showToast, dismissMs }) => {
       showToast(devicePairedPayload("Bryan's iPhone", { dismissMs }));
+    },
+  },
+  {
+    id: "device-reconnected",
+    group: "Devices",
+    buttonLabel: "Device reconnected",
+    source: "deviceToasts.ts",
+    fire: ({ showToast, dismissMs }) => {
+      showToast(deviceReconnectedPayload("Bryan's iPhone", { dismissMs }));
     },
   },
   {

@@ -191,37 +191,12 @@ fn no_invite_without_a_running_host_or_an_address() {
 }
 
 #[test]
-fn the_reconnect_code_matches_the_invite_without_its_secret() {
-    let status = running(&["127.0.0.1", "192.168.1.20", "fd00::20"]);
+fn the_invite_carries_the_local_name_hint() {
+    let status = running(&["192.168.1.20"]);
     let local = Some("Studio-Mac.local".to_string());
-    let invite = build_invite(&status, [3; 32], local.clone(), secret()).unwrap();
-    let code = build_reconnect(&status, [3; 32], local).unwrap();
-    assert_eq!(code, ReconnectCode::from_invite(&invite));
-    assert_eq!(code.local_name.as_deref(), Some("Studio-Mac.local"));
-
-    let uri = code.to_uri();
-    assert!(uri.starts_with("spiral://reconnect?"), "{uri}");
-    assert!(!uri.contains(&secret().to_base64url()), "{uri}");
-    assert_eq!(ReconnectCode::parse(&uri).unwrap(), code);
-    // A paired device that pinned this host takes the new addresses.
-    let scanned = spiral_sync::ScannedCode::parse(&uri).unwrap();
-    assert_eq!(scanned.addresses_for(&[3; 32]), Some(code));
-}
-
-#[test]
-fn no_reconnect_code_without_a_running_host_or_an_address() {
-    let stopped = HostStatus {
-        running: false,
-        ..running(&["192.168.1.2"])
-    };
-    assert_eq!(
-        build_reconnect(&stopped, [0; 32], None).err(),
-        Some(HostError::NotRunning)
-    );
-    assert_eq!(
-        build_reconnect(&running(&["::1"]), [0; 32], None).err(),
-        Some(HostError::NoAddresses)
-    );
+    let invite = build_invite(&status, [3; 32], local, secret()).unwrap();
+    assert_eq!(invite.local_name.as_deref(), Some("Studio-Mac.local"));
+    assert!(invite.to_uri().contains("mdns=Studio-Mac.local"));
 }
 
 #[test]

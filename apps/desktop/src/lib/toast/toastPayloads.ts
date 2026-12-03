@@ -660,7 +660,7 @@ export function cdImportFailedSettleOptions(options: {
 // —— Devices ——
 
 /**
- * Settings › Devices › Add device: a device was approved and stored. The
+ * Settings › Devices › Connect a device: a device was approved and stored. The
  * name comes from the device, so it is the plain-text detail.
  */
 export function devicePairedPayload(
@@ -671,6 +671,24 @@ export function devicePairedPayload(
     {
       key: "device-paired",
       label: t("toasts:devices.paired"),
+      ...(name ? { detail: name } : {}),
+    },
+    options?.dismissMs,
+  );
+}
+
+/**
+ * Settings › Devices › Connect a device: a device that was already paired
+ * scanned the code and reached this computer again. Plain-text name detail.
+ */
+export function deviceReconnectedPayload(
+  name: string | null,
+  options?: { dismissMs?: number | null },
+): ToastPayload {
+  return withOptionalDismiss(
+    {
+      key: "device-reconnected",
+      label: t("toasts:devices.reconnected"),
       ...(name ? { detail: name } : {}),
     },
     options?.dismissMs,

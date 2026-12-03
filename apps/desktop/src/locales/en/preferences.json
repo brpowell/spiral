@@ -133,20 +133,11 @@
     "revokeTitle": "Revoke this device?",
     "revokeBody": "<name></name> will no longer be able to connect. To use it again, pair it again.",
     "revokeConfirm": "Revoke",
-    "addDevice": "Add device…",
-    "reconnectDevice": "Reconnect a device…",
-    "reconnect": {
-      "title": "Reconnect a device",
-      "instructions": "If a paired phone or tablet can't find this computer, for example after this computer joined another network, scan this code with Spiral on that device.",
-      "notPairing": "This code only tells paired devices where this computer is. It can't pair a new device.",
-      "qrLabel": "Reconnect code",
-      "loading": "Making a code…",
-      "devLink": "Reconnect link (development builds only)"
-    },
-    "add": {
-      "title": "Add device",
-      "instructions": "Scan this code with Spiral on your phone or tablet. It must be on the same network as this computer.",
-      "qrLabel": "Pairing code",
+    "connectDevice": "Connect a device…",
+    "connect": {
+      "title": "Connect a device",
+      "instructions": "Scan this code with Spiral on your phone or tablet, on the same network as this computer. A new device asks to pair. A paired device reconnects.",
+      "qrLabel": "Connection code",
       "expiresIn": "Code expires in {{time}}",
       "opening": "Making a code…",
       "finishing": "Finishing…",

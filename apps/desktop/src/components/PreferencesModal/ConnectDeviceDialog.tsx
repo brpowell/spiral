@@ -8,7 +8,10 @@ import {
 } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import { listen } from "@tauri-apps/api/event";
-import { showDevicePairedToast } from "@/lib/devices/deviceToasts";
+import {
+  showDevicePairedToast,
+  showDeviceReconnectedToast,
+} from "@/lib/devices/deviceToasts";
 import {
   describeDevicesCommandError,
   describePairingCloseReason,
@@ -46,9 +49,10 @@ import {
   IconInfo,
   IconWarning,
 } from "@/components/icons";
+import { useConnectedDevicesStore } from "@/store/useConnectedDevicesStore";
 import { DeviceName } from "./DeviceName";
 import { HostQrCode } from "./HostQrCode";
-import "./AddDeviceDialog.css";
+import "./ConnectDeviceDialog.css";
 
 type Phase =
   | { kind: "opening" }
@@ -73,7 +77,7 @@ const CODE_LOW_MS = 15_000;
 /** So does the answer's. */
 const ANSWER_LOW_MS = 10_000;
 
-export interface AddDeviceDialogProps {
+export interface ConnectDeviceDialogProps {
   open: boolean;
   onClose: () => void;
   /** A pairing ended: the device list may have changed. */
@@ -81,19 +85,24 @@ export interface AddDeviceDialogProps {
 }
 
 /**
- * Settings › Devices › Add device: opens the pairing window, shows its
+ * Settings › Devices › Connect a device: opens the pairing window, shows its
  * invite as a QR code with a countdown, asks "Pair <name>?" when a device
  * presents it, and says why the window closed. A pairing closes the dialog
  * and says so in a toast. Closing the dialog closes the window.
  *
+ * The same code reconnects a device that is already paired: it keeps its
+ * pairing, ignores the secret and only takes the addresses. Nothing tells the
+ * host that happened, so a paired device that connects while the code shows
+ * counts as reconnected, and closes the dialog with its own toast.
+ *
  * The invite's secret stays in this component's state. Device names come
  * from the device: they are rendered as isolated plain text.
  */
-export function AddDeviceDialog({
+export function ConnectDeviceDialog({
   open,
   onClose,
   onDevicesChanged,
-}: AddDeviceDialogProps) {
+}: ConnectDeviceDialogProps) {
   const { t } = useTranslation(["preferences", "common"]);
   const titleId = useId();
   const [phase, setPhase] = useState<Phase>({ kind: "opening" });
@@ -236,6 +245,28 @@ export function AddDeviceDialog({
     };
   }, [open]);
 
+  // A paired device that scans the code reconnects without pairing again.
+  const connected = useConnectedDevicesStore((state) => state.connected);
+  const seenRef = useRef(connected);
+  const waitingForScan = open && phase.kind === "open" && request == null;
+  useEffect(() => {
+    const before = seenRef.current;
+    seenRef.current = connected;
+    if (!waitingForScan) return;
+    const arrived = [...connected].find((id) => !before.has(id));
+    if (arrived == null) return;
+    const attempt = attemptRef.current;
+    void listPairedDevices()
+      .then((devices) => devices.find((d) => d.id === arrived)?.name ?? null)
+      .catch(() => null)
+      .then((name) => {
+        if (attempt !== attemptRef.current) return;
+        showDeviceReconnectedToast(name);
+        release();
+        onCloseRef.current();
+      });
+  }, [connected, waitingForScan, release]);
+
   // The code's countdown, and the answer's while a device waits.
   const counting = phase.kind === "open";
   useEffect(() => {
@@ -277,16 +308,16 @@ export function AddDeviceDialog({
     <Modal open={open} onClose={close} size="sm" labelledBy={titleId}>
       <ModalHeader>
         <ModalTitle id={titleId}>
-          {t("preferences:devices.add.title")}
+          {t("preferences:devices.connect.title")}
         </ModalTitle>
       </ModalHeader>
       <ModalBody>
         <div
           ref={stageRef}
           className={[
-            "add-device",
-            "add-device__stage",
-            !request && phase.kind !== "open" && "add-device--centered",
+            "connect-device",
+            "connect-device__stage",
+            !request && phase.kind !== "open" && "connect-device--centered",
           ]
             .filter(Boolean)
             .join(" ")}
@@ -308,13 +339,13 @@ export function AddDeviceDialog({
               variant={declineFirst ? "primary" : "secondary"}
               onClick={() => answer(false)}
             >
-              {t("preferences:devices.add.decline")}
+              {t("preferences:devices.connect.decline")}
             </Button>
             <Button
               variant={declineFirst ? "secondary" : "primary"}
               onClick={() => answer(true)}
             >
-              {t("preferences:devices.add.approve")}
+              {t("preferences:devices.connect.approve")}
             </Button>
           </>
         ) : (
@@ -333,13 +364,13 @@ function PhaseView({ phase, now }: { phase: Phase; now: number }) {
     case "opening":
       return (
         <p className="preferences__hint" role="status">
-          {t("preferences:devices.add.opening")}
+          {t("preferences:devices.connect.opening")}
         </p>
       );
     case "answered":
       return (
         <p className="preferences__hint" role="status">
-          {t("preferences:devices.add.finishing")}
+          {t("preferences:devices.connect.finishing")}
         </p>
       );
     case "failed":
@@ -350,24 +381,24 @@ function PhaseView({ phase, now }: { phase: Phase; now: number }) {
       const left = phase.expiresAt - now;
       return (
         <>
-          <p className="add-device__instructions">
-            {t("preferences:devices.add.instructions")}
+          <p className="connect-device__instructions">
+            {t("preferences:devices.connect.instructions")}
           </p>
           <HostQrCode
             matrix={phase.invite.qr}
-            label={t("preferences:devices.add.qrLabel")}
+            label={t("preferences:devices.connect.qrLabel")}
           />
           <Countdown
-            className="add-device__countdown--code"
+            className="connect-device__countdown--code"
             low={left <= CODE_LOW_MS}
           >
-            {t("preferences:devices.add.expiresIn", {
+            {t("preferences:devices.connect.expiresIn", {
               time: formatCountdown(left),
             })}
           </Countdown>
           {import.meta.env.DEV ? (
-            <details className="add-device__dev">
-              <summary>{t("preferences:devices.add.devLink")}</summary>
+            <details className="connect-device__dev">
+              <summary>{t("preferences:devices.connect.devLink")}</summary>
               <code>{phase.invite.uri}</code>
             </details>
           ) : null}
@@ -409,14 +440,14 @@ function PairingResult({
     );
   return (
     <div
-      className={`add-device__result add-device__result--${tone}`}
+      className={`connect-device__result connect-device__result--${tone}`}
       role={role}
       data-tone={tone}
     >
-      <span className="add-device__result-icon" aria-hidden>
+      <span className="connect-device__result-icon" aria-hidden>
         {icon}
       </span>
-      <p className="add-device__result-message">{message}</p>
+      <p className="connect-device__result-message">{message}</p>
     </div>
   );
 }
@@ -433,9 +464,9 @@ function Countdown({
   return (
     <p
       className={[
-        "add-device__countdown",
+        "connect-device__countdown",
         className,
-        low && "add-device__countdown--low",
+        low && "connect-device__countdown--low",
       ]
         .filter(Boolean)
         .join(" ")}
@@ -457,27 +488,27 @@ function PairingPrompt({
   const { t } = useTranslation("preferences");
   const left = request.expiresAt - now;
   return (
-    <div className="add-device__prompt" role="alert">
-      <p className="add-device__question">
+    <div className="connect-device__prompt" role="alert">
+      <p className="connect-device__question">
         <Trans
           t={t}
-          i18nKey="preferences:devices.add.prompt"
+          i18nKey="preferences:devices.connect.prompt"
           components={{ name: <DeviceName name={request.name} /> }}
         />
       </p>
       {request.duplicate ? (
         <Alert variant="warning" icon={<IconWarning />}>
-          {t("preferences:devices.add.duplicate")}
+          {t("preferences:devices.connect.duplicate")}
         </Alert>
       ) : null}
       <p className="preferences__hint">
-        {t("preferences:devices.add.promptBody")}
+        {t("preferences:devices.connect.promptBody")}
       </p>
       <Countdown
-        className="add-device__countdown--answer"
+        className="connect-device__countdown--answer"
         low={left <= ANSWER_LOW_MS}
       >
-        {t("preferences:devices.add.answerWithin", {
+        {t("preferences:devices.connect.answerWithin", {
           time: formatCountdown(left),
         })}
       </Countdown>

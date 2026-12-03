@@ -43,7 +43,7 @@ export interface ConnectedDevices {
 }
 
 /**
- * What Add device gets when it opens the pairing window. Holds the one-time
+ * What Connect a device gets when it opens the pairing window. Holds the one-time
  * secret: keep it in the dialog's state only, never log or store it.
  */
 export interface PairingInvite {
@@ -54,16 +54,6 @@ export interface PairingInvite {
   qr: QrMatrix;
   /** From when the window opened until it closes unused. */
   expiresInMs: number;
-}
-
-/**
- * What Reconnect a device shows: the running host's addresses and key pin.
- * No secret, so it grants nothing.
- */
-export interface ReconnectCode {
-  /** The QR code's text, `spiral://reconnect?...`. */
-  uri: string;
-  qr: QrMatrix;
 }
 
 /** A QR code's modules, row by row, true for dark. No quiet zone. */

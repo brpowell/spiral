@@ -197,6 +197,7 @@
   },
   "devices": {
     "paired": "Device paired",
+    "reconnected": "Device reconnected",
     "hostFailed": "Devices can't connect",
     "hostFailedDetail": "Spiral couldn't start listening for devices. Turn it off and on again."
   }

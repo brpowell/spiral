@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   devicePairedPayload,
   deviceHostFailedPayload,
+  deviceReconnectedPayload,
   removedFilesUnreachablePayload,
   sourceScanPayload,
 } from "./toastPayloads";
@@ -66,6 +67,20 @@ describe("devicePairedPayload", () => {
     expect(devicePairedPayload(null)).toEqual({
       key: "device-paired",
       label: "Device paired",
+    });
+  });
+});
+
+describe("deviceReconnectedPayload", () => {
+  it("names the device that found this computer again", () => {
+    expect(deviceReconnectedPayload("Kitchen iPad")).toEqual({
+      key: "device-reconnected",
+      label: "Device reconnected",
+      detail: "Kitchen iPad",
+    });
+    expect(deviceReconnectedPayload(null)).toEqual({
+      key: "device-reconnected",
+      label: "Device reconnected",
     });
   });
 });

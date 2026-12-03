@@ -19,7 +19,6 @@ const tauri = vi.hoisted(() => ({
   openPairingWindow: vi.fn(),
   closePairingWindow: vi.fn(),
   answerPairingRequest: vi.fn(),
-  getReconnectCode: vi.fn(),
   getConnectedDevices: vi.fn(),
   LIBRARY_HOST_STATUS_EVENT: "library-host://status",
   LIBRARY_HOST_DEVICES_EVENT: "library-host://devices",
@@ -35,6 +34,7 @@ const events = vi.hoisted(() => ({
 const toasts = vi.hoisted(() => ({
   showDevicePairedToast: vi.fn(),
   showDeviceHostFailedToast: vi.fn(),
+  showDeviceReconnectedToast: vi.fn(),
 }));
 
 vi.mock("@/lib/tauri", () => tauri);
@@ -118,46 +118,12 @@ describe("DevicesSection", () => {
     expect(screen.queryByText(/Turn this on/)).not.toBeInTheDocument();
     // With nothing paired, there is no list at all.
     expect(screen.queryByText("Paired devices")).not.toBeInTheDocument();
-    // Add device needs the host running.
-    expect(screen.getByRole("button", { name: "Add device…" })).toBeDisabled();
-    // Reconnect a device shows only while it runs.
+    // Connecting a device needs the host running.
     expect(
-      screen.queryByRole("button", { name: "Reconnect a device…" }),
-    ).not.toBeInTheDocument();
-  });
-
-  it("shows the reconnect code while the host runs, and closes it when it stops", async () => {
-    tauri.getLibraryHostStatus.mockResolvedValue(running);
-    tauri.getReconnectCode.mockResolvedValue({
-      uri: "spiral://reconnect?v=1&host=192.168.1.20&port=47474&pin=cGlu",
-      qr: { size: 21, modules: Array.from({ length: 441 }, () => false) },
-    });
-    await renderSection();
-
-    fireEvent.click(
-      screen.getByRole("button", { name: "Reconnect a device…" }),
-    );
-    const dialog = await screen.findByRole("dialog");
-    expect(
-      await within(dialog).findByRole("img", { name: "Reconnect code" }),
-    ).toBeInTheDocument();
-    // No pairing window opens for it.
-    expect(tauri.openPairingWindow).not.toHaveBeenCalled();
-
-    // New addresses: a fresh code.
-    emitStatus({ ...running, addresses: ["10.0.0.5"] });
-    await waitFor(() =>
-      expect(tauri.getReconnectCode).toHaveBeenCalledTimes(2),
-    );
-
-    // The host stops: the code goes, and so does the button.
-    emitStatus({ ...off, enabled: false });
-    await waitFor(() =>
-      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
-    );
-    expect(
-      screen.queryByRole("button", { name: "Reconnect a device…" }),
-    ).not.toBeInTheDocument();
+      screen.getByRole("button", { name: "Connect a device…" }),
+    ).toBeDisabled();
+    // One button for new and paired devices alike.
+    expect(screen.queryByRole("button", { name: /Reconnect/ })).toBeNull();
   });
 
   it("turns the host on without listing its port or addresses", async () => {
@@ -167,7 +133,9 @@ describe("DevicesSection", () => {
     fireEvent.click(toggle);
     expect(tauri.setLibraryHostEnabled).toHaveBeenCalledWith(true);
     await waitFor(() => expect(toggle).toBeChecked());
-    expect(screen.getByRole("button", { name: "Add device…" })).toBeEnabled();
+    expect(
+      screen.getByRole("button", { name: "Connect a device…" }),
+    ).toBeEnabled();
     expect(screen.queryByText(/47474/)).not.toBeInTheDocument();
     expect(screen.queryByText("192.168.1.20")).not.toBeInTheDocument();
     expect(screen.queryByText("Starting…")).not.toBeInTheDocument();
@@ -186,7 +154,9 @@ describe("DevicesSection", () => {
     expect(tauri.setLibraryHostEnabled).toHaveBeenCalledWith(false);
     await waitFor(() => expect(toggle).not.toBeChecked());
     expect(screen.queryByText("Starting…")).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Add device…" })).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: "Connect a device…" }),
+    ).toBeDisabled();
   });
 
   it("says why the host isn't running in a toast, not inline", async () => {
@@ -224,7 +194,9 @@ describe("DevicesSection", () => {
   it("follows status events", async () => {
     await renderSection();
     emitStatus(running);
-    expect(screen.getByRole("button", { name: "Add device…" })).toBeEnabled();
+    expect(
+      screen.getByRole("button", { name: "Connect a device…" }),
+    ).toBeEnabled();
 
     emitStatus({
       ...off,
@@ -260,11 +232,11 @@ describe("DevicesSection", () => {
     });
     tauri.closePairingWindow.mockResolvedValue(true);
     await renderSection();
-    const add = screen.getByRole("button", { name: "Add device…" });
+    const add = screen.getByRole("button", { name: "Connect a device…" });
     expect(add).toBeEnabled();
     fireEvent.click(add);
     expect(
-      await screen.findByRole("img", { name: "Pairing code" }),
+      await screen.findByRole("img", { name: "Connection code" }),
     ).toBeInTheDocument();
 
     // The device pairs; the list reloads with it.
@@ -334,6 +306,38 @@ describe("DevicesSection", () => {
     await waitFor(() =>
       expect(tauri.listPairedDevices.mock.calls.length).toBe(loads + 1),
     );
+  });
+
+  it("closes Connect a device when a paired device reconnects with its code", async () => {
+    tauri.getLibraryHostStatus.mockResolvedValue(running);
+    tauri.listPairedDevices.mockResolvedValue([phone, neverSeen]);
+    tauri.openPairingWindow.mockResolvedValue({
+      generation: 1,
+      uri: "spiral://pair?v=1",
+      qr: { size: 21, modules: new Array(441).fill(false) },
+      expiresInMs: 120_000,
+    });
+    tauri.closePairingWindow.mockResolvedValue(true);
+    await renderSection();
+    await waitFor(() =>
+      expect(events.handlers.has("library-host://presence")).toBe(true),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Connect a device…" }));
+    await screen.findByRole("img", { name: "Connection code" });
+
+    // The phone scans the code: it reconnects without pairing again.
+    const handler = events.handlers.get("library-host://presence");
+    act(() => handler?.({ payload: { connected: ["dev-1"] } }));
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+    );
+    expect(toasts.showDeviceReconnectedToast).toHaveBeenCalledWith(
+      "Bryan's iPhone",
+    );
+    expect(toasts.showDevicePairedToast).not.toHaveBeenCalled();
+    // Closing the dialog closes the pairing window it opened.
+    expect(tauri.closePairingWindow).toHaveBeenCalledWith(1);
   });
 
   it("reloads the list when a device unpairs itself", async () => {

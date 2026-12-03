@@ -58,8 +58,8 @@ describe("formatDeviceTime", () => {
   });
 });
 
-describe("Add device helpers", () => {
-  it("describes the errors Add device can meet", () => {
+describe("Connect a device helpers", () => {
+  it("describes the errors Connect a device can meet", () => {
     expect(describeLibraryHostError({ kind: "notRunning" })).toMatch(
       /Allow devices on the same network to connect/,
     );

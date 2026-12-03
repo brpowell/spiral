@@ -756,46 +756,27 @@ async fn add_device_opens_the_window_only_while_running_and_closes_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_reconnect_code_needs_a_running_host_and_opens_no_window() {
-    use spiral_host_api::WindowStatus;
+async fn the_invite_says_where_the_host_is() {
     let _ports = PORTS.lock().await;
-    let fx = Fixture::with("reconnect", |w| w.enabled = false);
-    fx.host.apply().await;
-    assert!(matches!(
-        fx.host.reconnect_code().await,
-        Err(HostError::NotRunning)
-    ));
-
-    fx.settings.update(|w| w.enabled = true);
+    let fx = Fixture::with("invite-hint", |w| w.enabled = true);
     let status = fx.host.apply().await;
     assert_running(&status, fx.default_port);
     if status.addresses.is_empty() {
-        assert!(matches!(
-            fx.host.reconnect_code().await,
-            Err(HostError::NoAddresses)
-        ));
         return;
     }
-    let shown = fx.host.reconnect_code().await.unwrap();
-    let code = spiral_sync::ReconnectCode::parse(&shown.uri).unwrap();
+    // A paired device reconnects from these, so they must be the host's.
+    let opened = fx.host.open_pairing().await.unwrap();
+    let invite = spiral_sync::PairingInvite::parse(&opened.uri).unwrap();
     assert_eq!(
-        code.spki_sha256,
+        invite.spki_sha256,
         fx.host.identity().await.unwrap().spki_sha256()
     );
-    assert_eq!(code.port, fx.default_port);
-    assert_eq!(code.local_name.as_deref(), Some("Test-Mac.local"));
-    assert!(code
+    assert_eq!(invite.port, fx.default_port);
+    assert_eq!(invite.local_name.as_deref(), Some("Test-Mac.local"));
+    assert!(invite
         .hosts
         .iter()
         .all(|ip| status.addresses.contains(&ip.to_string())));
-    assert_eq!(shown.qr.modules.len(), shown.qr.size * shown.qr.size);
-    // Showing it opens nothing a device could pair through.
-    assert_eq!(fx.host.pairing_window().status(), WindowStatus::Closed);
-
-    // The invite carries the same hint.
-    let opened = fx.host.open_pairing().await.unwrap();
-    let invite = spiral_sync::PairingInvite::parse(&opened.uri).unwrap();
-    assert_eq!(spiral_sync::ReconnectCode::from_invite(&invite), code);
     fx.host.close_pairing(opened.generation);
 }
 

@@ -4,7 +4,7 @@
 //! [`LibraryHost`] owns the running server and everything it shares with
 //! the app: the TLS identity and the one [`DeviceStore`] in
 //! `<app data>/host`, and the [`PairingWindow`]. It is managed as
-//! `Arc<LibraryHost>` app state. The window stays closed until the Add device
+//! `Arc<LibraryHost>` app state. The window stays closed until the Connect a device
 //! dialog opens it ([`add_device`]), which also asks the user to confirm
 //! each device.
 //!
@@ -38,9 +38,7 @@ use tokio::sync::{oneshot, Mutex as AsyncMutex};
 use tokio::task::JoinHandle;
 
 mod add_device;
-pub use add_device::{
-    ConfirmBridge, PairingInviteInfo, ReconnectCodeInfo, PAIRING_EVENT, PAIRING_REQUEST_EVENT,
-};
+pub use add_device::{ConfirmBridge, PairingInviteInfo, PAIRING_EVENT, PAIRING_REQUEST_EVENT};
 
 /// The port the first start tries. Outside the ephemeral range, so an
 /// outgoing connection can't be holding it.
@@ -93,9 +91,9 @@ pub enum HostError {
     PortInUse { port: u16 },
     /// The Spiral folder has no `Library.db`.
     LibraryMissing { path: String },
-    /// Add device needs the host running.
+    /// Connect a device needs the host running.
     NotRunning,
-    /// Add device found no address a device on the LAN could reach.
+    /// Connect a device found no address a device on the LAN could reach.
     NoAddresses,
     /// Anything else, as a message.
     Other { message: String },
@@ -225,7 +223,7 @@ pub struct HostConfig {
     /// Sent to devices when they pair.
     pub host_name: String,
     /// This computer's multicast DNS name, such as `Studio-Mac.local`: a
-    /// hint in pairing and reconnect codes, for when the addresses go stale.
+    /// hint in pairing invites, for when the addresses go stale.
     pub local_name: Option<String>,
     pub default_port: u16,
     pub serve: ServeConfig,
@@ -316,7 +314,7 @@ impl LibraryHost {
         self
     }
 
-    /// The pairing window the server checks. The Add device UI opens it.
+    /// The pairing window the server checks. The Connect a device UI opens it.
     pub fn pairing_window(&self) -> &Arc<PairingWindow> {
         &self.window
     }

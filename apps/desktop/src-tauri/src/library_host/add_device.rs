@@ -1,9 +1,8 @@
-//! Settings › Devices › Add device: the pairing invite shown as a QR code,
-//! and the "Pair <name>?" prompt that answers [`PairingConfirm`]. Also
-//! Reconnect a device: the [`ReconnectCode`] a paired device scans to learn
-//! the host's addresses again.
+//! Settings › Devices › Connect a device: the pairing invite shown as a QR
+//! code, and the "Pair <name>?" prompt that answers [`PairingConfirm`]. A
+//! paired device scans the same invite to learn the host's addresses again.
 //!
-//! The invite's secret goes only to the Add device dialog, in the answer to
+//! The invite's secret goes only to the Connect a device dialog, in the answer to
 //! [`LibraryHost::open_pairing`]. It is never logged, saved or sent in an
 //! event. [`PAIRING_EVENT`] tells the dialog how the window stands and why
 //! it closed; [`PAIRING_REQUEST_EVENT`] asks it, and tells it to dismiss.
@@ -14,7 +13,7 @@ use serde::Serialize;
 use spiral_host_api::{
     CloseReason, ConfirmFuture, PairingConfirm, PairingWindow, WindowState, WindowStatus,
 };
-use spiral_sync::{PairingInvite, PairingSecret, ReconnectCode, MAX_INVITE_HOSTS};
+use spiral_sync::{PairingInvite, PairingSecret, MAX_INVITE_HOSTS};
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -29,7 +28,7 @@ pub const PAIRING_EVENT: &str = "library-host://pairing";
 /// question went away unanswered.
 pub const PAIRING_REQUEST_EVENT: &str = "library-host://pairing-request";
 
-/// What the Add device dialog gets when it opens the window. Holds the
+/// What the Connect a device dialog gets when it opens the window. Holds the
 /// secret, so it has no `Debug` and goes nowhere but the dialog.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -41,15 +40,6 @@ pub struct PairingInviteInfo {
     pub qr: QrMatrix,
     /// From now until the window closes unused.
     pub expires_in_ms: u64,
-}
-
-/// What Reconnect a device shows: the host's addresses and pin, no secret.
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ReconnectCodeInfo {
-    /// The QR code's text, `spiral://reconnect?...`.
-    pub uri: String,
-    pub qr: QrMatrix,
 }
 
 /// A QR code's modules, row by row, `true` for dark. No quiet zone.
@@ -150,28 +140,13 @@ pub fn build_invite(
     local_name: Option<String>,
     secret: PairingSecret,
 ) -> Result<PairingInvite, HostError> {
-    let code = build_reconnect(status, spki_sha256, local_name)?;
-    Ok(PairingInvite {
-        hosts: code.hosts,
-        port: code.port,
-        spki_sha256: code.spki_sha256,
-        local_name: code.local_name,
-        secret,
-    })
-}
-
-/// The reconnect code: the same addresses, port and pin as an invite.
-pub fn build_reconnect(
-    status: &HostStatus,
-    spki_sha256: [u8; 32],
-    local_name: Option<String>,
-) -> Result<ReconnectCode, HostError> {
     let (hosts, port) = invite_hosts(status)?;
-    Ok(ReconnectCode {
+    Ok(PairingInvite {
         hosts,
         port,
         spki_sha256,
         local_name,
+        secret,
     })
 }
 
@@ -193,7 +168,7 @@ pub fn qr_matrix(text: &str) -> Result<QrMatrix, HostError> {
 }
 
 impl LibraryHost {
-    /// Opens the pairing window for Add device, replacing any earlier
+    /// Opens the pairing window for Connect a device, replacing any earlier
     /// secret, and returns the invite. Only while the host runs.
     pub async fn open_pairing(&self) -> Result<PairingInviteInfo, HostError> {
         // The identity first: `start` takes it while holding `running`.
@@ -240,19 +215,6 @@ impl LibraryHost {
                 .try_into()
                 .unwrap_or(u64::MAX),
         })
-    }
-
-    /// The reconnect code for the running host. Opens no pairing window:
-    /// the code grants nothing, it only says where the host is.
-    pub async fn reconnect_code(&self) -> Result<ReconnectCodeInfo, HostError> {
-        let pin = self.identity().await?.spki_sha256();
-        let status = match self.running.lock().await.as_ref() {
-            Some(current) => super::running_status(current),
-            None => return Err(HostError::NotRunning),
-        };
-        let uri = build_reconnect(&status, pin, self.config.local_name.clone())?.to_uri();
-        let qr = qr_matrix(&uri)?;
-        Ok(ReconnectCodeInfo { uri, qr })
     }
 
     /// Closes the window the dialog opened as `generation`. A later opening

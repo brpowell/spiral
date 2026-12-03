@@ -26,9 +26,8 @@ import {
 } from "@/components/common/Field/Field";
 import { Switch } from "@/components/common/Switch/Switch";
 import { IconSmartphone } from "@/components/icons";
-import { AddDeviceDialog } from "./AddDeviceDialog";
+import { ConnectDeviceDialog } from "./ConnectDeviceDialog";
 import { DeviceName } from "./DeviceName";
-import { ReconnectDeviceDialog } from "./ReconnectDeviceDialog";
 import {
   startConnectedDevices,
   useConnectedDevicesStore,
@@ -52,14 +51,10 @@ export function DevicesSection() {
   const [toggling, setToggling] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [revoking, setRevoking] = useState<PairedDevice | null>(null);
-  const [adding, setAdding] = useState(false);
-  const [reconnecting, setReconnecting] = useState(false);
+  const [connecting, setConnecting] = useState(false);
   const running = status?.running ?? false;
   const starting =
     status != null && status.enabled && !status.running && !status.error;
-  const hostKey = running
-    ? `${status?.port ?? ""}|${status?.addresses.join(",") ?? ""}`
-    : "";
 
   // A host that can't start says why in a toast, once per new error.
   const toastedHostError = useRef<string | null>(null);
@@ -71,11 +66,6 @@ export function DevicesSection() {
     }
     toastedHostError.current = key;
   }, [status]);
-
-  // The reconnect code is only good while the host runs.
-  useEffect(() => {
-    if (!running) setReconnecting(false);
-  }, [running]);
 
   const loadDevices = useCallback(async () => {
     try {
@@ -173,22 +163,17 @@ export function DevicesSection() {
         </FieldContent>
       </Field>
 
-      <div className="devices-section__add">
+      <div className="devices-section__connect">
         <Button
           variant="secondary"
-          disabled={!status?.running}
+          disabled={!running}
           onClick={() => {
             setError(null);
-            setAdding(true);
+            setConnecting(true);
           }}
         >
-          {t("preferences:devices.addDevice")}
+          {t("preferences:devices.connectDevice")}
         </Button>
-        {running ? (
-          <Button variant="secondary" onClick={() => setReconnecting(true)}>
-            {t("preferences:devices.reconnectDevice")}
-          </Button>
-        ) : null}
       </div>
 
       {devices && devices.length > 0 ? (
@@ -217,16 +202,10 @@ export function DevicesSection() {
         </p>
       ) : null}
 
-      <AddDeviceDialog
-        open={adding}
-        onClose={() => setAdding(false)}
+      <ConnectDeviceDialog
+        open={connecting}
+        onClose={() => setConnecting(false)}
         onDevicesChanged={() => void loadDevices()}
-      />
-
-      <ReconnectDeviceDialog
-        open={reconnecting}
-        onClose={() => setReconnecting(false)}
-        hostKey={hostKey}
       />
 
       <AlertConfirmation

@@ -74,19 +74,19 @@ export function describePairingCloseReason(
 ): string {
   switch (reason) {
     case "expired":
-      return t("preferences:devices.add.closed.expired");
+      return t("preferences:devices.connect.closed.expired");
     case "tooManyWrongCodes":
-      return t("preferences:devices.add.closed.tooManyWrongCodes");
+      return t("preferences:devices.connect.closed.tooManyWrongCodes");
     case "declined":
-      return t("preferences:devices.add.closed.declined");
+      return t("preferences:devices.connect.closed.declined");
     case "notConfirmed":
-      return t("preferences:devices.add.closed.notConfirmed");
+      return t("preferences:devices.connect.closed.notConfirmed");
     case "deviceLeft":
-      return t("preferences:devices.add.closed.deviceLeft");
+      return t("preferences:devices.connect.closed.deviceLeft");
     case "failed":
-      return t("preferences:devices.add.closed.failed");
+      return t("preferences:devices.connect.closed.failed");
     case "closed":
-      return t("preferences:devices.add.closed.hostStopped");
+      return t("preferences:devices.connect.closed.hostStopped");
   }
 }
 
