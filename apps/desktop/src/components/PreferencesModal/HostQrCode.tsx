@@ -1,4 +1,4 @@
-import { useId, type CSSProperties } from "react";
+import { useId, useState, type CSSProperties } from "react";
 import type { QrMatrix } from "@/types/libraryHost";
 import { IconBrandmark } from "@/components/icons";
 import "./HostQrCode.css";
@@ -14,24 +14,36 @@ const FINDER = 7;
 /** How long the spiral reveal takes to reach the last module. */
 const REVEAL_MS = 900;
 
+/** The card under the code reaches this far past the quiet zone, in modules. */
+const CARD_PAD = 0.5;
+/** The card's corner radius, in modules. */
+const CARD_RADIUS = 2.4;
+/** How far the offset plate peeks out below right, in modules. */
+const PLATE_OFFSET = 1.4;
+/** Room around the card for its shadow or plate, so the canvas never cuts them. */
+const MARGIN = 2.5;
+
 /**
- * The glow: the light ground stays solid a module past the quiet zone, then
- * blurs out. Only looks; the quiet zone itself stays light.
+ * TEMPORARY: the card styles being compared. Development builds can cycle
+ * through them under the code; once one is chosen, the others go.
  */
-const GLOW_SOLID = 1;
-const GLOW_BLUR = 0.9;
-/**
- * Light themes add a soft accent shadow behind the ground, wider than the
- * glow, so its edge stands out from a light dialog.
- */
-const SHADOW_BLUR = 1.5;
-/** Room past the quiet zone for the widest blur, so the canvas edge never cuts it. */
-const FEATHER = Math.ceil(GLOW_SOLID + SHADOW_BLUR * 3);
+const CARDS = {
+  raised: "Raised",
+  bezel: "Bezel",
+  plate: "Offset plate",
+} as const;
+type Card = keyof typeof CARDS;
+const CARD_NAMES = Object.keys(CARDS) as Card[];
+const CARD_KEY = "spiral.dev.hostQrCard";
+
+function savedCard(): Card {
+  const saved = window.localStorage.getItem(CARD_KEY);
+  return CARD_NAMES.find((card) => card === saved) ?? "raised";
+}
 
 /**
  * A code the library host shows for a device to scan: dots in a gradient of
- * the accent on a light ground that feathers into the dialog, with the
- * brandmark in the middle. The dots grow in along a spiral out from the
+ * the accent on a light card, with the brandmark in the middle. The dots grow in along a spiral out from the
  * brandmark. The modules under the brandmark are left out; the code's error
  * correction rebuilds them.
  */
@@ -42,9 +54,37 @@ export function HostQrCode({
   matrix: QrMatrix;
   label: string;
 }) {
+  const [card, setCard] = useState<Card>(savedCard);
+  const cycle = () => {
+    const next = CARD_NAMES[(CARD_NAMES.indexOf(card) + 1) % CARD_NAMES.length];
+    window.localStorage.setItem(CARD_KEY, next);
+    setCard(next);
+  };
+  return (
+    <>
+      <QrSvg matrix={matrix} label={label} card={card} />
+      {import.meta.env.DEV ? (
+        <button type="button" className="host-qr__dev-style" onClick={cycle}>
+          QR card: {CARDS[card]} ({CARD_NAMES.indexOf(card) + 1}/
+          {CARD_NAMES.length})
+        </button>
+      ) : null}
+    </>
+  );
+}
+
+function QrSvg({
+  matrix,
+  label,
+  card,
+}: {
+  matrix: QrMatrix;
+  label: string;
+  card: Card;
+}) {
   const ids = useId().replace(/:/g, "");
   const { size, modules, logo } = matrix;
-  const offset = QUIET + FEATHER;
+  const offset = QUIET + CARD_PAD + MARGIN;
   const span = size + offset * 2;
   const finders = [
     [0, 0],
@@ -78,11 +118,12 @@ export function HostQrCode({
   });
 
   const pad = 1;
-  // The glow adds room past the quiet zone; widen so the code keeps its size.
+  const cardSide = size + (QUIET + CARD_PAD) * 2;
+  // The card adds room past the quiet zone; widen so the code keeps its size.
   const scale = span / (size + QUIET * 2);
   return (
     <svg
-      className="host-qr"
+      className={`host-qr host-qr--${card}`}
       viewBox={`0 0 ${span} ${span}`}
       role="img"
       aria-label={label}
@@ -100,42 +141,38 @@ export function HostQrCode({
           <stop offset="0" className="host-qr__ink-from" />
           <stop offset="1" className="host-qr__ink-to" />
         </linearGradient>
-        <filter
-          id={`${ids}-feather`}
-          x="-50%"
-          y="-50%"
-          width="200%"
-          height="200%"
-        >
-          <feGaussianBlur stdDeviation={GLOW_BLUR} />
-        </filter>
-        <filter
-          id={`${ids}-shadow`}
-          x="-50%"
-          y="-50%"
-          width="200%"
-          height="200%"
-        >
-          <feGaussianBlur stdDeviation={SHADOW_BLUR} />
+        <linearGradient id={`${ids}-card`} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" className="host-qr__card-top" />
+          <stop offset="1" className="host-qr__card-bottom" />
+        </linearGradient>
+        <filter id={`${ids}-lift`} x="-20%" y="-20%" width="140%" height="140%">
+          <feDropShadow
+            className="host-qr__lift"
+            dx={0}
+            dy={0.5}
+            stdDeviation={0.6}
+          />
         </filter>
       </defs>
+      {card === "plate" ? (
+        <rect
+          className="host-qr__plate"
+          x={MARGIN + PLATE_OFFSET}
+          y={MARGIN + PLATE_OFFSET}
+          width={cardSide}
+          height={cardSide}
+          rx={CARD_RADIUS}
+        />
+      ) : null}
       <rect
-        className="host-qr__shadow"
-        x={FEATHER - GLOW_SOLID}
-        y={FEATHER - GLOW_SOLID}
-        width={size + (QUIET + GLOW_SOLID) * 2}
-        height={size + (QUIET + GLOW_SOLID) * 2}
-        rx={2}
-        filter={`url(#${ids}-shadow)`}
-      />
-      <rect
-        className="host-qr__ground"
-        x={FEATHER - GLOW_SOLID}
-        y={FEATHER - GLOW_SOLID}
-        width={size + (QUIET + GLOW_SOLID) * 2}
-        height={size + (QUIET + GLOW_SOLID) * 2}
-        rx={2}
-        filter={`url(#${ids}-feather)`}
+        className="host-qr__card"
+        x={MARGIN}
+        y={MARGIN}
+        width={cardSide}
+        height={cardSide}
+        rx={CARD_RADIUS}
+        fill={card === "raised" ? `url(#${ids}-card)` : undefined}
+        filter={card === "raised" ? `url(#${ids}-lift)` : undefined}
       />
       <g className="host-qr__modules" fill={`url(#${ids}-ink)`}>
         {dots.map(({ x, y, delay }) => (
