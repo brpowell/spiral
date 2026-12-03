@@ -80,8 +80,9 @@
 }
 
 /*
- * The brandmark makes one turn as the code draws in: it gets going before the
- * dots start, is quickest as they spread and settles as the last ones land. It dips a little in
+ * The brandmark makes one turn as the code draws in: it winds up before the
+ * dots start, whips round as they spread and settles, without overshooting,
+ * as the last ones land. It dips a little in
  * size on the way round. Rotation and size are separate properties so each
  * eases over the whole turn. The duration and centre are set inline.
  */
@@ -92,7 +93,7 @@
   transform-box: view-box;
   animation-name: host-qr-turn, host-qr-dip;
   animation-duration: 1510ms;
-  animation-timing-function: cubic-bezier(0.5, 0, 0.2, 1), ease-in-out;
+  animation-timing-function: cubic-bezier(0.6, 0, 0.1, 1), ease-in-out;
   animation-fill-mode: both;
 }
 
@@ -104,7 +105,7 @@
 
 @keyframes host-qr-dip {
   50% {
-    scale: 0.9;
+    scale: 0.86;
   }
 }
 

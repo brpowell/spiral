@@ -80,7 +80,7 @@ interface PairingRequest {
 }
 
 /** How long the dialog's first code waits before it draws in. */
-const FIRST_REVEAL_DELAY_MS = 500;
+const FIRST_REVEAL_DELAY_MS = 150;
 /** The answer's countdown turns to a warning for its last seconds. */
 const ANSWER_LOW_MS = 10_000;
 

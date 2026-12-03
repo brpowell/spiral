@@ -129,11 +129,11 @@ describe("ConnectDeviceDialog", () => {
       screen.getByRole("img", { name: "Connection code" }),
     ).toBeInTheDocument();
     expect(screen.queryByRole("timer")).not.toBeInTheDocument();
-    // It waits half a second for the dialog to settle before it draws in.
+    // It waits a moment for the dialog to settle before it draws in.
     expect(
       document.querySelector<SVGGElement>(".host-qr__logo")?.style
         .animationDelay,
-    ).toBe("500ms");
+    ).toBe("150ms");
   });
 
   it("replaces an expired code with a new one, keeping the old one up meanwhile", async () => {
