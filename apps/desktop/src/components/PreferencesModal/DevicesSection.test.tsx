@@ -227,7 +227,11 @@ describe("DevicesSection", () => {
     tauri.openPairingWindow.mockResolvedValue({
       generation: 1,
       uri: "spiral://pair?v=1",
-      qr: { size: 21, modules: new Array(441).fill(false) },
+      qr: {
+        size: 21,
+        modules: new Array(441).fill(false),
+        logo: { x: 8, y: 8, size: 5 },
+      },
       expiresInMs: 120_000,
     });
     tauri.closePairingWindow.mockResolvedValue(true);
@@ -314,7 +318,11 @@ describe("DevicesSection", () => {
     tauri.openPairingWindow.mockResolvedValue({
       generation: 1,
       uri: "spiral://pair?v=1",
-      qr: { size: 21, modules: new Array(441).fill(false) },
+      qr: {
+        size: 21,
+        modules: new Array(441).fill(false),
+        logo: { x: 8, y: 8, size: 5 },
+      },
       expiresInMs: 120_000,
     });
     tauri.closePairingWindow.mockResolvedValue(true);

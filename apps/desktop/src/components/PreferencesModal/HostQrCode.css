@@ -6,4 +6,41 @@
   height: auto;
   aspect-ratio: 1;
   border-radius: var(--radius-sm, 4px);
+  /* Dark on light in every theme: scanners need the contrast. */
+  --host-qr-ink: #000;
+  --host-qr-accent: #000;
+}
+
+/* Deep enough on white for a scanner whatever the accent. */
+.host-qr--brand {
+  --host-qr-accent: color-mix(in oklch, var(--color-accent) 65%, #000);
+}
+
+.host-qr__modules {
+  fill: var(--host-qr-ink);
+}
+
+.host-qr__eye {
+  fill: var(--host-qr-accent);
+  stroke: var(--host-qr-accent);
+}
+
+.host-qr__eye rect:last-child {
+  stroke: none;
+}
+
+.host-qr__logo {
+  color: var(--host-qr-accent);
+}
+
+/* TEMPORARY: development builds only, to compare styles. */
+.host-qr__dev-style {
+  align-self: center;
+  font-size: 0.72rem;
+  color: var(--color-text-secondary);
+  background: none;
+  border: 1px dashed var(--color-border, currentColor);
+  border-radius: var(--radius-sm, 4px);
+  padding: 0.15rem 0.5rem;
+  cursor: pointer;
 }

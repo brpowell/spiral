@@ -217,6 +217,63 @@ fn the_qr_matrix_is_square_and_holds_the_text() {
     assert!((0..7).all(|i| qr.modules[i] && qr.modules[i * qr.size]));
 }
 
+/// The invite with the most a host lists: every address slot, IPv6, and the
+/// longest `mdns` hint.
+fn longest_invite_uri() -> String {
+    let hosts: Vec<String> = (0..spiral_sync::MAX_INVITE_HOSTS)
+        .map(|i| format!("fd00:1234:5678:9abc:def0:1234:5678:{i:x}"))
+        .collect();
+    let hosts: Vec<&str> = hosts.iter().map(String::as_str).collect();
+    let local = Some(format!("{}.local", "a".repeat(63)));
+    build_invite(&running(&hosts), [9; 32], local, secret())
+        .unwrap()
+        .to_uri()
+}
+
+#[test]
+fn the_brandmark_square_is_centred_and_small() {
+    for size in (21..=177).step_by(4) {
+        let logo = logo_region(size);
+        assert_eq!(logo.x, logo.y);
+        assert_eq!(logo.x * 2 + logo.size, size, "centred at {size}");
+        // Never wider than a quarter of the side: about 6% of the code.
+        assert!(logo.size * 4 <= size, "{size}: {logo:?}");
+    }
+}
+
+#[test]
+fn the_code_still_reads_with_the_brandmark_over_its_middle() {
+    let short = build_invite(&running(&["192.168.1.20"]), [9; 32], None, secret())
+        .unwrap()
+        .to_uri();
+    for uri in [short, longest_invite_uri()] {
+        let qr = qr_matrix(&uri).unwrap();
+        // Draw it as a scanner would see it: light under the logo, with the
+        // quiet zone, a few pixels per module.
+        let (quiet, scale) = (4, 4);
+        let side = (qr.size + quiet * 2) * scale;
+        let logo = qr.logo;
+        let mut image = rqrr::PreparedImage::prepare_from_greyscale(side, side, |x, y| {
+            let (mx, my) = (x / scale, y / scale);
+            if mx < quiet || my < quiet || mx >= qr.size + quiet || my >= qr.size + quiet {
+                return 255;
+            }
+            let (mx, my) = (mx - quiet, my - quiet);
+            let covered = (logo.x..logo.x + logo.size).contains(&mx)
+                && (logo.y..logo.y + logo.size).contains(&my);
+            if !covered && qr.modules[my * qr.size + mx] {
+                0
+            } else {
+                255
+            }
+        });
+        let grids = image.detect_grids();
+        assert_eq!(grids.len(), 1, "{uri}");
+        let (_, text) = grids[0].decode().unwrap();
+        assert_eq!(text, uri);
+    }
+}
+
 #[test]
 fn window_events_carry_state_and_reason_only() {
     let event = PairingWindowEvent::from(WindowState {

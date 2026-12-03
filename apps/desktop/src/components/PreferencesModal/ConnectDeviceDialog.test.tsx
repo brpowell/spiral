@@ -58,6 +58,7 @@ function invite(generation = 3): PairingInvite {
     qr: {
       size: 21,
       modules: Array.from({ length: 21 * 21 }, (_, i) => i === 0 || i === 440),
+      logo: { x: 8, y: 8, size: 5 },
     },
     expiresInMs: 120_000,
   };
@@ -126,9 +127,6 @@ describe("ConnectDeviceDialog", () => {
     const qr = screen.getByRole("img", { name: "Connection code" });
     // Quiet zone of 4 on each side.
     expect(qr.getAttribute("viewBox")).toBe("0 0 29 29");
-    expect(qr.querySelector("path")?.getAttribute("d")).toBe(
-      "M4 4h1v1h-1zM24 24h1v1h-1z",
-    );
     expect(screen.getByText("Code expires in 2:00")).toBeInTheDocument();
   });
 

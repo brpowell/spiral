@@ -47,6 +47,37 @@ pub struct PairingInviteInfo {
 pub struct QrMatrix {
     pub size: usize,
     pub modules: Vec<bool>,
+    /// The square in the middle left clear for the brandmark. The code's
+    /// error correction rebuilds the modules under it.
+    pub logo: QrRegion,
+}
+
+/// A square of modules: its top-left corner and side, in modules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct QrRegion {
+    pub x: usize,
+    pub y: usize,
+    pub size: usize,
+}
+
+/// How much of the code's side the brandmark's square takes: about 6% of
+/// the code, well under the quarter of codewords quartile error correction
+/// recovers.
+const LOGO_SIDE: f64 = 0.24;
+
+/// The centred square for the brandmark: the same parity as the code, so it
+/// sits exactly in the middle.
+fn logo_region(size: usize) -> QrRegion {
+    let mut side = (size as f64 * LOGO_SIDE).floor() as usize;
+    if side % 2 != size % 2 {
+        side -= 1;
+    }
+    let x = (size - side) / 2;
+    QrRegion {
+        x,
+        y: x,
+        size: side,
+    }
 }
 
 /// The window's state, for the dialog. Never carries the secret.
@@ -150,15 +181,18 @@ pub fn build_invite(
     })
 }
 
-/// `text` as a QR code, at medium error correction: a phone reads it off a
-/// screen at an angle.
+/// `text` as a QR code, at quartile error correction so the brandmark can
+/// cover its middle ([`QrMatrix::logo`]) and a phone still reads it off a screen at
+/// an angle.
 pub fn qr_matrix(text: &str) -> Result<QrMatrix, HostError> {
     let code =
-        QrCode::with_error_correction_level(text, EcLevel::M).map_err(|e| HostError::Other {
+        QrCode::with_error_correction_level(text, EcLevel::Q).map_err(|e| HostError::Other {
             message: format!("couldn't make the QR code: {e}"),
         })?;
+    let size = code.width();
     Ok(QrMatrix {
-        size: code.width(),
+        size,
+        logo: logo_region(size),
         modules: code
             .into_colors()
             .into_iter()

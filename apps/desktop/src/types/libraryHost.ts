@@ -60,6 +60,15 @@ export interface PairingInvite {
 export interface QrMatrix {
   size: number;
   modules: boolean[];
+  /** The square in the middle left clear for the brandmark, in modules. */
+  logo: QrRegion;
+}
+
+/** A square of modules: its top-left corner and side. */
+export interface QrRegion {
+  x: number;
+  y: number;
+  size: number;
 }
 
 /** Why the pairing window closed. */
