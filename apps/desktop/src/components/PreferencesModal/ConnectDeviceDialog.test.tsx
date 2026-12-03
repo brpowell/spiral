@@ -74,10 +74,18 @@ function closeWindow(
   emitWindow({ generation, state: "closed", reason, deviceId });
 }
 
-function emitRequest(event: PairingRequestEvent) {
+type Ask = Extract<PairingRequestEvent, { kind: "ask" }>;
+
+/** A question replaces nothing unless the test says so. */
+function emitRequest(
+  event:
+    | Exclude<PairingRequestEvent, Ask>
+    | (Omit<Ask, "replaces"> & Partial<Pick<Ask, "replaces">>),
+) {
   const handler = events.handlers.get("library-host://pairing-request");
   if (!handler) throw new Error("not listening for requests");
-  act(() => handler({ payload: event }));
+  const payload = event.kind === "ask" ? { replaces: null, ...event } : event;
+  act(() => handler({ payload }));
 }
 
 const phone: PairedDevice = {
@@ -677,6 +685,97 @@ describe("ConnectDeviceDialog", () => {
         expect(screen.queryByText(notice)).not.toBeInTheDocument();
       },
     );
+
+    it("says which paired device a pairing replaces", async () => {
+      await renderDialog();
+      emitRequest({
+        kind: "ask",
+        code: "4719",
+        id: 40,
+        name: "Bryan's iPhone",
+        replaces: "iPhone",
+        expiresInMs: 60_000,
+      });
+      const note = screen.getByText(/^This replaces/);
+      expect(note).toHaveTextContent(
+        "This replaces iPhone, which can't connect until it pairs again.",
+      );
+      expect(note.querySelector("bdi")).toHaveTextContent("iPhone");
+      expect(note.closest(".alert")).toHaveClass("alert--warning");
+    });
+
+    it("says nothing about replacing for a new device", async () => {
+      await renderDialog();
+      emitRequest({
+        kind: "ask",
+        code: "4719",
+        id: 41,
+        name: "Phone",
+        expiresInMs: 60_000,
+      });
+      expect(screen.queryByText(/^This replaces/)).not.toBeInTheDocument();
+    });
+
+    it("doesn't close on a double-click of Decline", async () => {
+      const { onClose } = await renderDialog();
+      emitRequest({
+        kind: "ask",
+        code: "4719",
+        id: 42,
+        name: "Phone",
+        expiresInMs: 60_000,
+      });
+      const decline = screen.getByRole("button", { name: "Decline" });
+      fireEvent.click(decline, { detail: 1 });
+      expect(tauri.answerPairingRequest).toHaveBeenCalledWith(42, false);
+      // Cancel is a new button where Decline was, and has the focus.
+      const cancel = screen.getByRole("button", { name: "Cancel" });
+      expect(cancel).not.toBe(decline);
+      expect(cancel).toHaveFocus();
+      fireEvent.click(cancel, { detail: 2 });
+      expect(onClose).not.toHaveBeenCalled();
+      // A click of its own still cancels.
+      fireEvent.click(cancel, { detail: 1 });
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it("moves focus to Cancel after Approve", async () => {
+      await renderDialog();
+      emitRequest({
+        kind: "ask",
+        code: "4719",
+        id: 43,
+        name: "Phone",
+        expiresInMs: 60_000,
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
+    });
+
+    it("drops an earlier attempt's note when the new code expires", async () => {
+      await renderDialog();
+      emitRequest({
+        kind: "ask",
+        code: "4719",
+        id: 44,
+        name: "Phone",
+        expiresInMs: 60_000,
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Decline" }));
+      tauri.openPairingWindow.mockResolvedValue(invite(4));
+      closeWindow("declined");
+      await waitFor(() =>
+        expect(
+          screen.getByText(/^You declined the device/),
+        ).toBeInTheDocument(),
+      );
+      await screen.findByRole("img", { name: "Connection code" });
+      tauri.openPairingWindow.mockResolvedValue(invite(5));
+      closeWindow("expired", 4);
+      expect(
+        screen.queryByText(/^You declined the device/),
+      ).not.toBeInTheDocument();
+    });
 
     it("declines a waiting device when the dialog goes away", async () => {
       const { unmount } = await renderDialog();

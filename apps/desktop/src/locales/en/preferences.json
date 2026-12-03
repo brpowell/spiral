@@ -142,6 +142,7 @@
       "opening": "Making a code…",
       "finishing": "Finishing…",
       "prompt": "Pair “<name></name>”?",
+      "replaces": "This replaces <name></name>, which can't connect until it pairs again.",
       "approveTitle": "Approve the connection",
       "approveHint": "Verify the code here matches the one on your device. Decline the pairing if it doesn't.",
       "checkCodeLabel": "Code on your device: {{digits}}",

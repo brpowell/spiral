@@ -1,5 +1,7 @@
 import {
   type CSSProperties,
+  Fragment,
+  type MouseEvent,
   type ReactNode,
   useCallback,
   useEffect,
@@ -92,6 +94,8 @@ interface PairingRequest {
   name: string;
   /** The check code: 4 digits the device shows too. */
   code: string;
+  /** The paired device's name this one replaces, if it paired before. */
+  replaces: string | null;
   /** When the host stops waiting for the answer. */
   expiresAt: number;
 }
@@ -262,6 +266,8 @@ export function ConnectDeviceDialog({
           return;
         }
         if (reason === "expired") {
+          // Nobody used the code, so an earlier attempt's note is old news.
+          setRetry(null);
           void startRef.current(true);
           return;
         }
@@ -311,6 +317,7 @@ export function ConnectDeviceDialog({
           id: payload.id,
           name: payload.name,
           code: payload.code,
+          replaces: payload.replaces ?? null,
           expiresAt: Date.now() + payload.expiresInMs,
         });
       },
@@ -329,17 +336,34 @@ export function ConnectDeviceDialog({
     return () => window.clearInterval(timer);
   }, [counting]);
 
+  // The answer's buttons go away with the question: focus moves to the
+  // waiting footer's Cancel, not to the page.
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  const focusCancelRef = useRef(false);
   const answer = (approved: boolean) => {
     if (!request) return;
     if (approved) pairedNameRef.current = request.name;
+    focusCancelRef.current = true;
     setRequest(null);
     setPhase({ kind: "answered", code: request.code });
     void answerPairingRequest(request.id, approved).catch(() => {});
   };
+  useEffect(() => {
+    if (!focusCancelRef.current || request != null) return;
+    focusCancelRef.current = false;
+    cancelRef.current?.focus();
+  }, [request, phase]);
 
   const close = () => {
     release();
     onClose();
+  };
+
+  // Cancel sits where Decline was: the second click of a double-click on
+  // Decline lands on it, and isn't a choice to leave.
+  const cancel = (event: MouseEvent<HTMLButtonElement>) => {
+    if (event.detail > 1) return;
+    close();
   };
 
   // The steps keep their height for a result, so the dialog doesn't change
@@ -395,27 +419,41 @@ export function ConnectDeviceDialog({
         </div>
       </ModalBody>
       <ModalFooter>
+        {/* Each footer's own keys: no button turns into another under the cursor. */}
         {request ? (
-          <>
-            <Button variant="secondary" onClick={() => answer(false)}>
+          <Fragment key="answer">
+            <Button
+              key="decline"
+              variant="secondary"
+              onClick={() => answer(false)}
+            >
               {t("preferences:devices.connect.decline")}
             </Button>
-            <Button variant="primary" onClick={() => answer(true)}>
+            <Button
+              key="approve"
+              variant="primary"
+              onClick={() => answer(true)}
+            >
               {t("preferences:devices.connect.approve")}
             </Button>
-          </>
+          </Fragment>
         ) : showingSteps ? (
-          <>
-            <Button variant="secondary" onClick={close}>
+          <Fragment key="waiting">
+            <Button
+              key="cancel"
+              ref={cancelRef}
+              variant="secondary"
+              onClick={cancel}
+            >
               {t("common:cancel")}
             </Button>
             {/* Waits for a device to ask, so the dialog's answer has a place. */}
-            <Button variant="primary" disabled>
+            <Button key="approve-waiting" variant="primary" disabled>
               {t("preferences:devices.connect.approve")}
             </Button>
-          </>
+          </Fragment>
         ) : (
-          <Button variant="secondary" onClick={close}>
+          <Button key="close" variant="secondary" onClick={close}>
             {t("common:close")}
           </Button>
         )}
@@ -546,6 +584,22 @@ function ApproveStep({
       <p className="connect-device__hint">
         {t("preferences:devices.connect.approveHint")}
       </p>
+      {request?.replaces != null ? (
+        // Approving ends that pairing: its token stops working.
+        <Alert
+          className="connect-device__replaces"
+          variant="warning"
+          icon={<IconWarning />}
+          // Read with the question, which is the alert.
+          role="status"
+        >
+          <Trans
+            t={t}
+            i18nKey="preferences:devices.connect.replaces"
+            components={{ name: <DeviceName name={request.replaces} /> }}
+          />
+        </Alert>
+      ) : null}
       {/*
         One line, always there: the countdown while a device waits, then
         "Finishing…", so neither moves the dialog when it comes.
