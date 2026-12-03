@@ -199,16 +199,21 @@ export function ConnectDeviceDialog({
   startRef.current = start;
 
   // Open the window with the dialog, and close it with the dialog. Each
-  // opening starts fresh: nothing from the last one carries over.
+  // opening starts fresh: everything goes back to how the dialog first
+  // mounts, so a reopened dialog's first frame is step 1 waiting for its
+  // code, not the last session's step 2. (The closing panel keeps showing
+  // what it showed: it animates out as it was.)
   useEffect(() => {
     if (!open) return;
     openedAtRef.current = Date.now();
     void start();
     return () => {
       release();
+      setPhase({ kind: "opening" });
       setRequest(null);
       setRetry(null);
       setStageMinHeight(null);
+      pairedNameRef.current = null;
     };
   }, [open, start, release]);
 

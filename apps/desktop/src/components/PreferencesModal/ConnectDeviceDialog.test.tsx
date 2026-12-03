@@ -246,6 +246,46 @@ describe("ConnectDeviceDialog", () => {
     expect(steps().map((s) => s.dataset.state)).toEqual(["active", "waiting"]);
   });
 
+  it("reopens at step 1, whatever step it closed at", async () => {
+    const { rerender } = await renderDialog();
+    emitRequest({
+      kind: "ask",
+      code: "4719",
+      id: 30,
+      name: "Phone",
+      expiresInMs: 60_000,
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    expect(screen.getByRole("status")).toHaveTextContent("Finishing…");
+
+    let resolve: (value: PairingInvite) => void = () => {};
+    tauri.openPairingWindow.mockReturnValue(
+      new Promise<PairingInvite>((r) => (resolve = r)),
+    );
+    const dialog = (open: boolean) => (
+      <ConnectDeviceDialog
+        open={open}
+        onClose={vi.fn()}
+        onDevicesChanged={vi.fn()}
+      />
+    );
+    rerender(dialog(false));
+    rerender(dialog(true));
+    // The first frame, before the new code: step 1, as on a first open.
+    expect(steps().map((s) => s.dataset.state)).toEqual(["active", "waiting"]);
+    expect(document.querySelector(".host-qr--waiting")).toBeTruthy();
+    expect(
+      screen.queryByRole("img", { name: /^Code on your device/ }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText("Finishing…")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled();
+
+    await act(async () => resolve(invite(5)));
+    expect(
+      await screen.findByRole("img", { name: "Connection code" }),
+    ).toBeInTheDocument();
+  });
+
   it("closes a window that opens after the dialog closed", async () => {
     let resolve: (value: PairingInvite) => void = () => {};
     tauri.openPairingWindow.mockReturnValue(
