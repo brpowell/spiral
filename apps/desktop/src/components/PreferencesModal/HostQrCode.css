@@ -1,38 +1,32 @@
-/* A QR code the library host shows: Connect a device. */
+/* The pairing QR code: Settings › Devices › Connect a device. */
 .host-qr {
   display: block;
   align-self: center;
-  width: min(15rem, 100%);
+  /* The code and its quiet zone take 15rem; the glow adds to that. */
+  width: min(calc(15rem * var(--host-qr-scale, 1)), 100%);
   height: auto;
   aspect-ratio: 1;
-  border-radius: var(--radius-sm, 4px);
   /*
    * Scanners need dark modules on a light ground, so these stay dark in
    * every theme. The accent is deepened until it reads as dark on white.
    */
   --host-qr-accent: color-mix(in oklch, var(--color-accent) 65%, #000);
   --host-qr-ink: color-mix(in oklch, var(--color-accent) 22%, #05050a);
-  --host-qr-ground: #fff;
-}
-
-/* Feathering takes room past the quiet zone: widen so the code keeps its size. */
-.host-qr--halo {
-  width: min(17.5rem, 100%);
   --host-qr-ground: color-mix(in oklch, var(--color-accent) 9%, #fff);
 }
 
-/* On the dialog itself: the text colour on the surface, light or dark. */
-.host-qr--surface {
-  --host-qr-accent: var(--color-text-primary);
-  --host-qr-ink: var(--color-text-primary);
+/* TEMPORARY: glow strengths being compared. Dimmer grounds glare less on a
+ * dark dialog and stay far lighter than the ink. */
+.host-qr--softer {
+  --host-qr-ground: color-mix(in oklch, var(--color-accent) 8%, #f1f1f5);
+}
+
+.host-qr--subtle {
+  --host-qr-ground: color-mix(in oklch, var(--color-accent) 7%, #ebebf0);
 }
 
 .host-qr__ground {
   fill: var(--host-qr-ground);
-}
-
-.host-qr__modules {
-  fill: var(--host-qr-ink);
 }
 
 .host-qr__ink-from {
@@ -56,10 +50,6 @@
   color: var(--host-qr-accent);
 }
 
-.host-qr--surface .host-qr__logo {
-  color: var(--color-accent);
-}
-
 /* The spiral reveal: each dot grows in, in order out from the brandmark. */
 .host-qr__dot {
   transform-box: fill-box;
@@ -80,7 +70,7 @@
   }
 }
 
-/* TEMPORARY: development builds only, to compare styles. */
+/* TEMPORARY: development builds only, to compare glows. */
 .host-qr__dev-style {
   align-self: center;
   font-size: 0.72rem;

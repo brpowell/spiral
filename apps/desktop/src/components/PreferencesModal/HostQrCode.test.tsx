@@ -18,54 +18,49 @@ function renderCode() {
   return screen.getByRole("img", { name: "Connection code" });
 }
 
-const STYLE_KEY = "spiral.dev.hostQrStyle";
+const GLOW_KEY = "spiral.dev.hostQrGlow";
 
 describe("HostQrCode", () => {
   beforeEach(() => {
-    window.localStorage.setItem(STYLE_KEY, "brand");
+    // Two modules of feather past the quiet zone.
+    window.localStorage.setItem(GLOW_KEY, "subtle");
   });
 
   it("draws the data modules, leaving out the finders and the logo's square", () => {
     const qr = renderCode();
-    // Quiet zone of 4 on each side.
-    expect(qr.getAttribute("viewBox")).toBe("0 0 29 29");
-    // Only the far corner's module, as a dot.
-    expect(qr.querySelector(".host-qr__modules")?.getAttribute("d")).toBe(
-      "M24.05 24.5a0.45 0.45 0 1 0 0.9 0a0.45 0.45 0 1 0 -0.9 0z",
-    );
+    expect(qr.getAttribute("viewBox")).toBe("0 0 33 33");
+    // Only the far corner's module, offset by the quiet zone and feather.
+    const dots = qr.querySelectorAll(".host-qr__dot");
+    expect(dots).toHaveLength(1);
+    expect(dots[0]).toHaveAttribute("cx", "26.5");
     expect(qr.querySelectorAll(".host-qr__eye")).toHaveLength(3);
   });
 
   it("puts the brandmark in the logo's square, inset by a module", () => {
     const logo = renderCode().querySelector(".host-qr__logo");
-    expect(logo).toHaveAttribute("x", "13");
-    expect(logo).toHaveAttribute("y", "13");
+    expect(logo).toHaveAttribute("x", "15");
+    expect(logo).toHaveAttribute("y", "15");
     expect(logo).toHaveAttribute("width", "3");
   });
 
-  it("feathers a halo past the quiet zone without moving the code", () => {
-    window.localStorage.setItem(STYLE_KEY, "halo");
+  it("reveals the modules along a spiral, in order out from the middle", () => {
+    const dot = renderCode().querySelector<SVGElement>(".host-qr__dot");
+    // The far corner is last, or nearly.
+    expect(parseFloat(dot?.style.animationDelay ?? "")).toBeGreaterThan(700);
+  });
+
+  it("keeps the code the same size, whatever the glow adds", () => {
     const qr = renderCode();
-    expect(qr).toHaveClass("host-qr--halo");
-    // Six more modules a side for the feather.
-    expect(qr.getAttribute("viewBox")).toBe("0 0 41 41");
-    expect(qr.querySelector(".host-qr__logo")).toHaveAttribute("x", "19");
+    // 15rem for the code and its quiet zone: 29 of the 33 modules.
+    expect(qr.style.getPropertyValue("--host-qr-scale")).toBe(String(33 / 29));
   });
 
-  it("reveals the modules one by one, out from the middle", () => {
-    window.localStorage.setItem(STYLE_KEY, "spiral");
-    const dots = renderCode().querySelectorAll(".host-qr__dot");
-    expect(dots).toHaveLength(1);
-    expect(dots[0]).toHaveAttribute("cx", "30.5");
-    expect((dots[0] as SVGElement).style.animationDelay).toMatch(/ms$/);
-  });
-
-  it("cycles through its styles in development builds, and remembers", () => {
-    expect(renderCode()).toHaveClass("host-qr--card");
-    fireEvent.click(screen.getByRole("button", { name: /QR style/ }));
+  it("cycles through glows in development builds, and remembers", () => {
+    expect(renderCode()).toHaveClass("host-qr--subtle");
+    fireEvent.click(screen.getByRole("button", { name: /QR glow/ }));
     expect(screen.getByRole("img", { name: "Connection code" })).toHaveClass(
-      "host-qr--halo",
+      "host-qr--original",
     );
-    expect(window.localStorage.getItem(STYLE_KEY)).toBe("halo");
+    expect(window.localStorage.getItem(GLOW_KEY)).toBe("original");
   });
 });
