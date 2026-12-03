@@ -138,7 +138,6 @@
       "title": "Connect a device",
       "instructions": "Scan this code with Spiral on your phone or tablet, on the same network as this computer. A new device asks to pair. A paired device reconnects.",
       "qrLabel": "Connection code",
-      "newCodeIn": "New code in {{time}}",
       "opening": "Making a code…",
       "finishing": "Finishing…",
       "devLink": "Pairing link (development builds only)",

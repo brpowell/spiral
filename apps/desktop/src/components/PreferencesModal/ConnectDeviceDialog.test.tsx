@@ -121,26 +121,14 @@ describe("ConnectDeviceDialog", () => {
     vi.useRealTimers();
   });
 
-  it("opens the window and shows its QR code", async () => {
+  it("opens the window and shows its QR code, without a countdown", async () => {
     await renderDialog();
     expect(tauri.openPairingWindow).toHaveBeenCalledTimes(1);
     // How it's drawn is HostQrCode's business.
     expect(
       screen.getByRole("img", { name: "Connection code" }),
     ).toBeInTheDocument();
-    // A second may tick on a busy machine before this looks.
-    expect(screen.getByText(/^New code in (2:00|1:59)$/)).toBeInTheDocument();
-  });
-
-  it("counts down to the next code, without a warning", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    await renderDialog();
-    act(() => {
-      vi.advanceTimersByTime(107_000);
-    });
-    expect(screen.getByText(/^New code in 0:1[0-4]$/)).not.toHaveClass(
-      "connect-device__countdown--low",
-    );
+    expect(screen.queryByRole("timer")).not.toBeInTheDocument();
   });
 
   it("replaces an expired code with a new one, keeping the old one up meanwhile", async () => {
@@ -158,7 +146,6 @@ describe("ConnectDeviceDialog", () => {
     await act(async () => resolve({ ...invite(4), expiresInMs: 120_000 }));
     // Drawn again, so it plays its reveal.
     expect(screen.getByRole("img", { name: "Connection code" })).not.toBe(old);
-    expect(screen.getByText(/^New code in (2:00|1:59)$/)).toBeInTheDocument();
     expect(onClose).not.toHaveBeenCalled();
 
     // The new window is the one the dialog closes.

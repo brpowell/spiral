@@ -1,6 +1,6 @@
 /*
- * Settings › Devices › Connect a device: the QR code, the
- * countdowns, the prompt and the result.
+ * Settings › Devices › Connect a device: the QR code, the prompt, its
+ * countdown and the result.
  */
 .connect-device {
   display: flex;
@@ -14,7 +14,7 @@
  * (set inline); until then, about that height.
  */
 .connect-device__stage {
-  min-height: 19.75rem;
+  min-height: 17.75rem;
 }
 
 /* Steps without the code sit in the middle of that space. */
@@ -35,10 +35,6 @@
   font-variant-numeric: tabular-nums;
   color: var(--color-text-secondary);
   transition: color 0.2s ease;
-}
-
-.connect-device__countdown--code {
-  align-self: center;
 }
 
 .connect-device__countdown--low {

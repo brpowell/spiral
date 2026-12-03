@@ -57,7 +57,7 @@ import "./ConnectDeviceDialog.css";
 type Phase =
   | { kind: "opening" }
   | { kind: "failed"; message: string }
-  | { kind: "open"; invite: PairingInvite; expiresAt: number }
+  | { kind: "open"; invite: PairingInvite }
   /** Answered; waiting for the host to finish. */
   | { kind: "answered" }
   /**
@@ -90,7 +90,7 @@ export interface ConnectDeviceDialogProps {
 
 /**
  * Settings › Devices › Connect a device: opens the pairing window, shows its
- * invite as a QR code with a countdown, asks "Pair <name>?" when a device
+ * invite as a QR code, asks "Pair <name>?" when a device
  * presents it, and says why the window closed. A pairing closes the dialog
  * and says so in a toast. Closing the dialog closes the window. A code that
  * expires unused is replaced: the dialog opens a new window, and the old code
@@ -158,12 +158,7 @@ export function ConnectDeviceDialog({
         return;
       }
       generationRef.current = invite.generation;
-      setNow(Date.now());
-      setPhase({
-        kind: "open",
-        invite,
-        expiresAt: Date.now() + invite.expiresInMs,
-      });
+      setPhase({ kind: "open", invite });
     } catch (err) {
       if (attempt === attemptRef.current) {
         setPhase({ kind: "failed", message: describeDevicesCommandError(err) });
@@ -283,8 +278,8 @@ export function ConnectDeviceDialog({
       });
   }, [connected, waitingForScan, release]);
 
-  // The code's countdown, and the answer's while a device waits.
-  const counting = phase.kind === "open";
+  // The answer's countdown while a device waits.
+  const counting = request != null;
   useEffect(() => {
     if (!counting) return;
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
@@ -344,7 +339,7 @@ export function ConnectDeviceDialog({
           {request ? (
             <PairingPrompt request={request} now={now} />
           ) : (
-            <PhaseView phase={phase} now={now} />
+            <PhaseView phase={phase} />
           )}
         </div>
       </ModalBody>
@@ -374,7 +369,7 @@ export function ConnectDeviceDialog({
   );
 }
 
-function PhaseView({ phase, now }: { phase: Phase; now: number }) {
+function PhaseView({ phase }: { phase: Phase }) {
   const { t } = useTranslation("preferences");
   switch (phase.kind) {
     case "opening":
@@ -393,8 +388,7 @@ function PhaseView({ phase, now }: { phase: Phase; now: number }) {
       return (
         <PairingResult tone="error" message={phase.message} role="alert" />
       );
-    case "open": {
-      const left = phase.expiresAt - now;
+    case "open":
       return (
         <>
           <p className="connect-device__instructions">
@@ -406,11 +400,6 @@ function PhaseView({ phase, now }: { phase: Phase; now: number }) {
             matrix={phase.invite.qr}
             label={t("preferences:devices.connect.qrLabel")}
           />
-          <Countdown className="connect-device__countdown--code">
-            {t("preferences:devices.connect.newCodeIn", {
-              time: formatCountdown(left),
-            })}
-          </Countdown>
           {import.meta.env.DEV ? (
             <details className="connect-device__dev">
               <summary>{t("preferences:devices.connect.devLink")}</summary>
@@ -419,7 +408,6 @@ function PhaseView({ phase, now }: { phase: Phase; now: number }) {
           ) : null}
         </>
       );
-    }
     case "closed":
       return (
         <PairingResult
@@ -469,11 +457,11 @@ function PairingResult({
 
 function Countdown({
   className,
-  low = false,
+  low,
   children,
 }: {
   className: string;
-  low?: boolean;
+  low: boolean;
   children: string;
 }) {
   return (
