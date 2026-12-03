@@ -8,7 +8,8 @@ links, so a web page or message can't start a pairing. It pins the host's key (S
 SPKI, never system trust), pairs with `POST /v1/pair` while showing the check code the computer
 shows too, saves the host in the Keychain and checks
 `GET /v1/sync/state`. An invite with the saved pin reconnects without pairing again, following
-`libs/host-api/README.md` › Reconnecting. A refused pairing says why, from the 403's `reason`.
+`libs/host-api/README.md` › Reconnecting, then sends the code's secret to
+`POST /v1/devices/self/reconnect` so the computer closes its Connect a device dialog. A refused pairing says why, from the 403's `reason`.
 Forget host asks the host to remove this phone (`DELETE /v1/devices/self`) before forgetting it
 here. Every pairing sends this install's id (a UUID made once and kept in the Keychain, apart from
 the host, so forgetting a host keeps it), so a host this phone paired with before replaces that

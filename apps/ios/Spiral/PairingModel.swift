@@ -54,7 +54,7 @@ final class PairingModel: ObservableObject {
                     + "Forget this host first to pair with another one.")
                 return
             }
-            await reconnect(to: addresses, saved: saved)
+            await reconnect(to: addresses, saved: saved, secret: code.secret)
             return
         }
         await pair(with: code.addresses, secret: code.secret)
@@ -141,8 +141,9 @@ final class PairingModel: ObservableObject {
 
     /// The rule from `libs/host-api/README.md` › Reconnecting: same pin, so try
     /// the new addresses with the saved token, save them only once one works,
-    /// and never pair again.
-    private func reconnect(to addresses: HostAddresses, saved: SavedHost) async {
+    /// and never pair again. Then show the host the code's secret, so the
+    /// computer knows which device scanned its code and can close it.
+    private func reconnect(to addresses: HostAddresses, saved: SavedHost, secret: Data) async {
         note("The pin matches \(saved.hostName). Trying the code's addresses with the saved token; "
             + "this doesn't pair again.")
         let client = HostClient(pin: saved.addresses.pin)
@@ -168,6 +169,23 @@ final class PairingModel: ObservableObject {
             note("Reached the host but couldn't save the new addresses: \(error.localizedDescription)")
         }
         await checkState(client: client, base: base, token: saved.token, verb: "Reconnected to")
+        // After the hello, so the computer names this phone by its name now.
+        await sayReconnected(client: client, base: base, token: saved.token, secret: secret)
+    }
+
+    /// `POST /v1/devices/self/reconnect`: tells the computer this phone
+    /// scanned its code, so Connect a device closes. Any answer is fine (410
+    /// when the code closed already): the reconnect worked either way, so
+    /// it's only noted.
+    private func sayReconnected(client: HostClient, base: URL, token: String, secret: Data) async {
+        do {
+            let status = try await client.reconnect(base, token: token, secret: secret)
+            note(status == 204
+                ? "POST /v1/devices/self/reconnect: the computer closed its code."
+                : "POST /v1/devices/self/reconnect answered \(status).")
+        } catch {
+            note("Couldn't tell the computer this phone scanned its code: \(error.localizedDescription)")
+        }
     }
 
     func checkConnection() async {

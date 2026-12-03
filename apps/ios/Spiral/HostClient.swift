@@ -137,6 +137,16 @@ final class HostClient {
         ).0
     }
 
+    /// `POST /v1/devices/self/reconnect`: shows the host the secret of the
+    /// code this device scanned to find it again. 204 closes that code; 410
+    /// when it isn't open any more. Nothing is paired either way.
+    func reconnect(_ base: URL, token: String, secret: Data) async throws -> Int {
+        try await send(
+            "POST", "/v1/devices/self/reconnect", to: base, token: token,
+            json: ["secret": base64url(secret)], timeout: 10
+        ).0
+    }
+
     /// `DELETE /v1/devices/self`: the host removes this device, the one the
     /// token belongs to. 204 once removed; 401 if it was removed already.
     func unpairSelf(_ base: URL, token: String) async throws -> Int {
