@@ -103,11 +103,6 @@ export type PairingRequestEvent =
       name: string;
       /** 4 digits the device shows too: they match if it's the user's device. */
       code: string;
-      /**
-       * The paired device this one replaces (the same install paired before),
-       * which stops working if approved. Plain text, like `name`.
-       */
-      replaces: string | null;
       /** How long the host waits for the answer before it gives up. */
       expiresInMs: number;
     }

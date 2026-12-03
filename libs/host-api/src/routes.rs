@@ -286,27 +286,13 @@ async fn confirm_and_issue(
     install_id: Option<DeviceInstallId>,
 ) -> Result<Response, ApiError> {
     tracing::info!(device = %name, "pairing secret accepted, asking the host to confirm");
-    // Only a hint for the question: `issue` looks again as it stores, so a
-    // change in between can't replace a device the user wasn't told about
-    // without storing what `issue` decides.
-    let replaces = match &install_id {
-        Some(install_id) => state
-            .pairing
-            .devices
-            .name_for_install_id(install_id)
-            .unwrap_or_else(|e| {
-                tracing::warn!(error = %e, "couldn't look up the device this pairing replaces");
-                None
-            }),
-        None => None,
-    };
     let window = &state.pairing.window;
     let confirm_timeout = window.config().confirm_timeout;
     // The wait ends with the user's answer, at the timeout, or as soon as
     // the host closes or reopens the window: the device needn't wait out
     // the timeout for a window that is gone.
     let answer = tokio::select! {
-        answered = tokio::time::timeout(confirm_timeout, state.pairing.confirm.confirm(&name, &check_code, replaces.as_deref())) => {
+        answered = tokio::time::timeout(confirm_timeout, state.pairing.confirm.confirm(&name, &check_code)) => {
             match answered {
                 Ok(true) => Answer::Approved,
                 Ok(false) => Answer::Declined,

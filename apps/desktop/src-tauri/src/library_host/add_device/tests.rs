@@ -27,7 +27,7 @@ fn poll_once<F: Future>(future: std::pin::Pin<&mut F>) -> Poll<F::Output> {
 #[tokio::test]
 async fn an_approval_resolves_the_question_it_was_for() {
     let (bridge, events) = bridge();
-    let confirm = bridge.confirm("Bryan's iPhone", "1234", Some("iPhone"));
+    let confirm = bridge.confirm("Bryan's iPhone", "1234");
     let id = asked_id(&events);
     assert_eq!(
         events.lock().unwrap()[0],
@@ -35,7 +35,6 @@ async fn an_approval_resolves_the_question_it_was_for() {
             id,
             name: "Bryan's iPhone".into(),
             code: "1234".into(),
-            replaces: Some("iPhone".into()),
             expires_in_ms: 60_000,
         }
     );
@@ -50,7 +49,7 @@ async fn an_approval_resolves_the_question_it_was_for() {
 #[tokio::test]
 async fn a_decline_resolves_false() {
     let (bridge, events) = bridge();
-    let confirm = bridge.confirm("Phone", "1234", None);
+    let confirm = bridge.confirm("Phone", "1234");
     assert!(bridge.answer(asked_id(&events), false));
     assert!(!confirm.await);
 }
@@ -58,10 +57,10 @@ async fn a_decline_resolves_false() {
 #[test]
 fn a_stale_or_unknown_id_does_nothing() {
     let (bridge, events) = bridge();
-    let first = bridge.confirm("Phone", "1234", None);
+    let first = bridge.confirm("Phone", "1234");
     let first_id = asked_id(&events);
     drop(first);
-    let second = bridge.confirm("Tablet", "1234", None);
+    let second = bridge.confirm("Tablet", "1234");
     let second_id = asked_id(&events);
     assert_ne!(first_id, second_id);
 
@@ -78,7 +77,7 @@ fn a_stale_or_unknown_id_does_nothing() {
 #[test]
 fn a_dropped_future_dismisses_the_prompt() {
     let (bridge, events) = bridge();
-    let confirm = bridge.confirm("Phone", "1234", None);
+    let confirm = bridge.confirm("Phone", "1234");
     let id = asked_id(&events);
     // The host timed out, or the device went away.
     drop(confirm);
@@ -96,7 +95,7 @@ async fn a_timeout_dismisses_the_prompt() {
     // As the host waits: no answer within the timeout drops the future.
     let answered = tokio::time::timeout(
         std::time::Duration::from_millis(20),
-        bridge.confirm("Phone", "1234", None),
+        bridge.confirm("Phone", "1234"),
     )
     .await;
     assert!(answered.is_err());
@@ -117,7 +116,6 @@ fn request_events_serialize_with_their_kind() {
             id: 7,
             name: "Phone".into(),
             code: "0472".into(),
-            replaces: Some("iPhone".into()),
             expires_in_ms: 60_000,
         })
         .unwrap(),
@@ -126,7 +124,6 @@ fn request_events_serialize_with_their_kind() {
             "id": 7,
             "name": "Phone",
             "code": "0472",
-            "replaces": "iPhone",
             "expiresInMs": 60_000,
         })
     );

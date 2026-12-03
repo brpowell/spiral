@@ -94,8 +94,6 @@ interface PairingRequest {
   name: string;
   /** The check code: 4 digits the device shows too. */
   code: string;
-  /** The paired device's name this one replaces, if it paired before. */
-  replaces: string | null;
   /** When the host stops waiting for the answer. */
   expiresAt: number;
 }
@@ -317,7 +315,6 @@ export function ConnectDeviceDialog({
           id: payload.id,
           name: payload.name,
           code: payload.code,
-          replaces: payload.replaces ?? null,
           expiresAt: Date.now() + payload.expiresInMs,
         });
       },
@@ -584,22 +581,6 @@ function ApproveStep({
       <p className="connect-device__hint">
         {t("preferences:devices.connect.approveHint")}
       </p>
-      {request?.replaces != null ? (
-        // Approving ends that pairing: its token stops working.
-        <Alert
-          className="connect-device__replaces"
-          variant="warning"
-          icon={<IconWarning />}
-          // Read with the question, which is the alert.
-          role="status"
-        >
-          <Trans
-            t={t}
-            i18nKey="preferences:devices.connect.replaces"
-            components={{ name: <DeviceName name={request.replaces} /> }}
-          />
-        </Alert>
-      ) : null}
       {/*
         One line, always there: the countdown while a device waits, then
         "Finishing…", so neither moves the dialog when it comes.

@@ -287,23 +287,6 @@ impl DeviceStore {
         &self.path
     }
 
-    /// The name of the device paired with `install_id`, if any: the pairing
-    /// a new one from that install would replace. Only a hint for the
-    /// prompt; [`issue`](Self::issue) decides again when it stores.
-    pub fn name_for_install_id(
-        &self,
-        install_id: &DeviceInstallId,
-    ) -> Result<Option<String>, DeviceStoreError> {
-        Ok(self
-            .conn()
-            .query_row(
-                "SELECT name FROM devices WHERE install_id = ?1",
-                [install_id.as_str()],
-                |row| row.get(0),
-            )
-            .optional()?)
-    }
-
     /// Adds a device named `name` with a new id and a new 256-bit token,
     /// and returns both. The caller cleans the name first, with
     /// [`clean_device_name`](spiral_sync::clean_device_name). If a paired

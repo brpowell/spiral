@@ -74,18 +74,10 @@ function closeWindow(
   emitWindow({ generation, state: "closed", reason, deviceId });
 }
 
-type Ask = Extract<PairingRequestEvent, { kind: "ask" }>;
-
-/** A question replaces nothing unless the test says so. */
-function emitRequest(
-  event:
-    | Exclude<PairingRequestEvent, Ask>
-    | (Omit<Ask, "replaces"> & Partial<Pick<Ask, "replaces">>),
-) {
+function emitRequest(event: PairingRequestEvent) {
   const handler = events.handlers.get("library-host://pairing-request");
   if (!handler) throw new Error("not listening for requests");
-  const payload = event.kind === "ask" ? { replaces: null, ...event } : event;
-  act(() => handler({ payload }));
+  act(() => handler({ payload: event }));
 }
 
 const phone: PairedDevice = {
@@ -685,36 +677,6 @@ describe("ConnectDeviceDialog", () => {
         expect(screen.queryByText(notice)).not.toBeInTheDocument();
       },
     );
-
-    it("says which paired device a pairing replaces", async () => {
-      await renderDialog();
-      emitRequest({
-        kind: "ask",
-        code: "4719",
-        id: 40,
-        name: "Bryan's iPhone",
-        replaces: "iPhone",
-        expiresInMs: 60_000,
-      });
-      const note = screen.getByText(/^This replaces/);
-      expect(note).toHaveTextContent(
-        "This replaces iPhone, which can't connect until it pairs again.",
-      );
-      expect(note.querySelector("bdi")).toHaveTextContent("iPhone");
-      expect(note.closest(".alert")).toHaveClass("alert--warning");
-    });
-
-    it("says nothing about replacing for a new device", async () => {
-      await renderDialog();
-      emitRequest({
-        kind: "ask",
-        code: "4719",
-        id: 41,
-        name: "Phone",
-        expiresInMs: 60_000,
-      });
-      expect(screen.queryByText(/^This replaces/)).not.toBeInTheDocument();
-    });
 
     it("doesn't close on a double-click of Decline", async () => {
       const { onClose } = await renderDialog();

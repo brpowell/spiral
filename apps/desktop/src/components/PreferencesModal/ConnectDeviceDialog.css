@@ -140,10 +140,8 @@
   visibility: hidden;
 }
 
-/* Why step 1 came back: it fades in with the new code. Step 2's note on
-   the device a pairing replaces comes in the same way. */
-.alert.connect-device__retry,
-.alert.connect-device__replaces {
+/* Why step 1 came back: it fades in with the new code. */
+.alert.connect-device__retry {
   /* A little more room from the hint than the step's gap gives. */
   margin-top: 0.25rem;
   animation: connect-device-retry 0.3s ease both;
@@ -204,8 +202,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .connect-device__check-digit[data-filled],
-  .alert.connect-device__retry,
-  .alert.connect-device__replaces {
+  .alert.connect-device__retry {
     animation: none;
   }
 }
