@@ -20,8 +20,8 @@ use axum::routing::{delete, get, post};
 use axum::{middleware, Json, Router};
 use serde::{Deserialize, Serialize};
 use spiral_sync::{
-    clean_device_name, pairing_check_code, LibraryId, PairRefused, PairRefusedReason, PairRequest,
-    PairResponse, Rev, SyncCursor,
+    clean_device_name, pairing_check_code, DeviceInstallId, LibraryId, PairRefused,
+    PairRefusedReason, PairRequest, PairResponse, Rev, SyncCursor,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -255,7 +255,8 @@ async fn pair(
     let mut trust = TrustedForPairing::new(trust.map(|Extension(trust)| trust));
     // Only now, with the secret checked: the code is a hash of it.
     let check_code = pairing_check_code(&request.secret, &request.nonce);
-    let mut response = match confirm_and_issue(&state, claim, name, check_code).await {
+    let install_id = request.install_id;
+    let mut response = match confirm_and_issue(&state, claim, name, check_code, install_id).await {
         Ok(response) => {
             trust.keep();
             return Ok(response);
@@ -277,6 +278,7 @@ async fn confirm_and_issue(
     claim: Claim,
     name: String,
     check_code: String,
+    install_id: Option<DeviceInstallId>,
 ) -> Result<Response, ApiError> {
     tracing::info!(device = %name, "pairing secret accepted, asking the host to confirm");
     let window = &state.pairing.window;
@@ -310,7 +312,7 @@ async fn confirm_and_issue(
     // reopened meanwhile stores nothing. One SQLite insert, on this thread.
     let devices = &state.pairing.devices;
     let issued = approval
-        .store(|| devices.issue(&name))
+        .store(|| devices.issue(&name, install_id.as_ref()))
         .map_err(|e| match e {
             StoreError::WindowClosed => {
                 tracing::info!(device = %name, "the host closed the pairing window before the device was stored");
@@ -318,7 +320,12 @@ async fn confirm_and_issue(
             }
             StoreError::Failed(e) => ApiError::Library(HostLibraryError::storage(e)),
         })?;
-    tracing::info!(device = %issued.device.name, id = %issued.device.id, "device paired");
+    tracing::info!(
+        device = %issued.device.name,
+        id = %issued.device.id,
+        replaced = issued.replaced,
+        "device paired"
+    );
     Ok(Json(PairResponse {
         device_id: issued.device.id,
         token: issued.token,

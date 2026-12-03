@@ -492,6 +492,53 @@ async fn the_right_secret_pairs_and_the_token_works() {
     assert_eq!(close_reason(&host), Some(CloseReason::Paired));
 }
 
+#[tokio::test]
+async fn a_device_that_pairs_again_with_its_install_id_replaces_its_pairing() {
+    let host = start(Setup::default()).await;
+    let pair_as = |install_id: &'static str| {
+        let host = &host;
+        async move {
+            let body = json!({
+                "secret": host.open(),
+                "device_name": "iPhone",
+                "nonce": PairingNonce::from_bytes(NONCE),
+                "install_id": install_id,
+            })
+            .to_string();
+            let mut io = host.connect().await;
+            send(&mut io, "POST", "/v1/pair", None, Some(&body)).await;
+            let reply = read_reply(&mut io).await.expect("a pairing answer");
+            assert_eq!(reply.status, 200, "{}", reply.body);
+            serde_json::from_str::<PairResponse>(&reply.body).unwrap()
+        }
+    };
+    let first = pair_as("phone-install-1").await;
+    // It forgot the host and scans a new code: one row, under its name.
+    let again = pair_as("phone-install-1").await;
+    assert_eq!(again.device_id, first.device_id);
+    let names: Vec<_> = host
+        .devices
+        .list()
+        .unwrap()
+        .into_iter()
+        .map(|d| d.name)
+        .collect();
+    assert_eq!(names, ["iPhone"]);
+    assert_eq!(
+        sync_state(&mut host.connect().await, &first.token).await,
+        401
+    );
+    assert_eq!(
+        sync_state(&mut host.connect().await, &again.token).await,
+        200
+    );
+
+    // Another phone with the same name is a second device.
+    let other = pair_as("phone-install-2").await;
+    assert_ne!(other.device_id, first.device_id);
+    assert_eq!(host.devices.list().unwrap()[1].name, "iPhone (2)");
+}
+
 fn close_reason(host: &Host) -> Option<CloseReason> {
     host.window.subscribe().borrow().close_reason
 }
@@ -746,7 +793,7 @@ async fn a_device_unpairs_itself_and_only_itself() {
 async fn unpairing_a_token_with_no_device_is_404() {
     let dir = tempfile::tempdir().unwrap();
     let devices = Arc::new(DeviceStore::open(dir.path()).unwrap());
-    devices.issue("Phone").unwrap();
+    devices.issue("Phone", None).unwrap();
     let app = router(
         HostApi::new(
             StateOnly,
@@ -884,8 +931,8 @@ async fn a_revoked_device_loses_its_connection_and_slot() {
         ..Setup::default()
     })
     .await;
-    let phone = host.devices.issue("Phone").unwrap();
-    let tablet = host.devices.issue("Tablet").unwrap();
+    let phone = host.devices.issue("Phone", None).unwrap();
+    let tablet = host.devices.issue("Tablet", None).unwrap();
     let mut phone_io = host.connect().await;
     let mut tablet_io = host.connect().await;
     assert_eq!(sync_state(&mut phone_io, &phone.token).await, 200);
@@ -919,7 +966,7 @@ async fn a_revoked_device_loses_its_connection_and_slot() {
 #[tokio::test]
 async fn auth_failures_elsewhere_leave_a_trusted_connection_alone() {
     let host = start(Setup::default()).await;
-    let phone = host.devices.issue("Phone").unwrap();
+    let phone = host.devices.issue("Phone", None).unwrap();
     let mut phone_io = host.connect().await;
     assert_eq!(sync_state(&mut phone_io, &phone.token).await, 200);
 

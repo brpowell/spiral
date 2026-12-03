@@ -130,8 +130,10 @@ spiral://pair?v=1&host=192.168.1.20&host=fd00::20&port=7878&pin=<base64url>&mdns
 Unknown keys are ignored, so a client older than `mdns` reads an invite that has it.
 
 The client connects trusting only the pin, then sends
-`POST /v1/pair` with `{ "secret": "...", "device_name": "...", "nonce": "..." }`. `nonce` is 32
-random bytes, unpadded base64url, new for each attempt (see the check code below).
+`POST /v1/pair` with `{ "secret": "...", "device_name": "...", "nonce": "...", "install_id": "..." }`.
+`nonce` is 32 random bytes, unpadded base64url, new for each attempt (see the check code below).
+`install_id` is optional: an id the device makes once and keeps, 1 to 64 letters, digits, `-` or
+`_` (a UUID, say). The host only compares it, to recognize the device pairing again.
 
 The window is closed by default. `PairingWindow::open()` makes a new secret and opens it for
 2 minutes. It closes when it expires, after 5 wrong secrets, when the host closes it, or once a
@@ -182,6 +184,11 @@ spend the secret.
 - **Names don't repeat.** A device stored under a name another paired device already has (the
   same after NFKC folding, ignoring case) gets the first free number: `iPhone (2)`. Names are
   labels only: a device is known by its id and token.
+- **A device pairing again replaces itself.** A pairing with an `install_id` the host already has
+  (the device removed the host, perhaps while away from it, and scanned a new code) updates that
+  device in place: same id, the name it sends now, a new token, and the old token stops working.
+  Its own old name doesn't count as taken, so it isn't numbered against itself. The install id
+  proves nothing: the user still approves with the check code. It only keeps the list tidy.
 - **Only a 200 stores a device.** The device is stored and the window closed as paired in one
   step under the window's lock, after the last await, so a decline, a timeout, a close or a
   dropped request leaves no device row behind.

@@ -426,7 +426,7 @@ async fn revoke_goes_through_the_one_shared_store() {
         Err(DeviceStoreError::InUse { .. })
     ));
 
-    let issued = store.issue("Bryan's iPhone").unwrap();
+    let issued = store.issue("Bryan's iPhone", None).unwrap();
     assert_eq!(
         fx.host.list_devices().await.unwrap(),
         vec![PairedDeviceInfo {
@@ -463,7 +463,7 @@ async fn device_changes_reach_the_listener() {
     let fx = Fixture::new("devices-changed");
     let store = fx.host.devices().await.unwrap();
     let changed = || tokio::time::timeout(Duration::from_secs(2), fx.devices_changed.notified());
-    let issued = store.issue("iPhone").unwrap();
+    let issued = store.issue("iPhone", None).unwrap();
     changed().await.expect("told of the new device");
     assert!(store.revoke(&issued.device.id).unwrap());
     changed().await.expect("told of the removed device");
@@ -482,7 +482,7 @@ async fn presence_reaches_the_listener_and_clears_on_stop() {
     );
     assert_running(&fx.host.apply().await, fx.default_port);
     let store = fx.host.devices().await.unwrap();
-    let issued = store.issue("iPhone").unwrap();
+    let issued = store.issue("iPhone", None).unwrap();
     assert!(fx.host.connected_devices().await.connected.is_empty());
 
     let auth = DeviceAuth::new(Arc::clone(&store));

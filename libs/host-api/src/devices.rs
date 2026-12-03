@@ -2,8 +2,9 @@
 //!
 //! [`DeviceStore`] keeps the paired devices in `devices.db`, next to the host
 //! identity and never in the Spiral folder. For each device it stores an id,
-//! the name it paired with, the SHA-256 of its token and when it paired and
-//! was last seen. The token itself is handed to the device once, when it
+//! the name it paired with, the SHA-256 of its token, when it paired and
+//! was last seen, and the install id the device sent, if any. A device that
+//! pairs again with the same install id replaces its old pairing. The token itself is handed to the device once, when it
 //! pairs, and never stored: a copy of the file can't be used to sign in.
 //!
 //! [`DeviceAuth`] checks bearer tokens against the store. It looks hashes up
@@ -24,6 +25,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use ring::rand::{SecureRandom, SystemRandom};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
+use spiral_sync::DeviceInstallId;
 use std::collections::HashMap;
 use std::fmt;
 use std::fs::{File, TryLockError};
@@ -37,9 +39,13 @@ use tokio::sync::watch;
 pub const DEVICES_FILE: &str = "devices.db";
 
 /// The schema version this build writes, in `PRAGMA user_version`.
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
-const SCHEMA: &str = "
+/// Each version's changes, in order: `MIGRATIONS[n]` takes a database from
+/// version `n` to `n + 1`. Append only.
+const MIGRATIONS: [&str; SCHEMA_VERSION as usize] = [
+    // 1: the devices.
+    "
 CREATE TABLE devices (
     id TEXT PRIMARY KEY NOT NULL,
     name TEXT NOT NULL,
@@ -47,7 +53,14 @@ CREATE TABLE devices (
     created_at_ms INTEGER NOT NULL,
     last_seen_at_ms INTEGER
 );
-";
+",
+    // 2: the install id a device sends, so it can pair again in place.
+    "
+ALTER TABLE devices ADD COLUMN install_id TEXT;
+CREATE UNIQUE INDEX devices_install_id ON devices (install_id)
+    WHERE install_id IS NOT NULL;
+",
+];
 
 /// How stale a device's stored last-seen time may get. Requests within
 /// this of the last write don't write again.
@@ -73,12 +86,16 @@ pub struct PairedDevice {
 pub struct IssuedDevice {
     pub device: PairedDevice,
     pub token: String,
+    /// It replaced the pairing its install id already had, keeping that
+    /// pairing's id. The old token no longer works.
+    pub replaced: bool,
 }
 
 impl fmt::Debug for IssuedDevice {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("IssuedDevice")
             .field("device", &self.device)
+            .field("replaced", &self.replaced)
             .finish_non_exhaustive()
     }
 }
@@ -276,7 +293,16 @@ impl DeviceStore {
     /// device already goes by that name, the new one is numbered: `iPhone
     /// (2)` ([`unique_device_name`](spiral_sync::unique_device_name)). The
     /// token works as soon as this returns.
-    pub fn issue(&self, name: &str) -> Result<IssuedDevice, DeviceStoreError> {
+    ///
+    /// A device that already has a pairing with `install_id` (it paired
+    /// before, then forgot this host) replaces it instead: it keeps that
+    /// pairing's id, takes the new name and token, and its old token stops
+    /// working. Its own old name doesn't count as taken.
+    pub fn issue(
+        &self,
+        name: &str,
+        install_id: Option<&DeviceInstallId>,
+    ) -> Result<IssuedDevice, DeviceStoreError> {
         let mut bytes = [0u8; 32];
         self.random
             .fill(&mut bytes)
@@ -284,36 +310,80 @@ impl DeviceStore {
         let token = URL_SAFE_NO_PAD.encode(bytes);
         let hash = token_sha256(&token);
         let created_at_ms = now_ms();
-        // Held from reading the names to the insert, so two pairings can't
+        // Held from reading the names to the write, so two pairings can't
         // pick the same number.
         let conn = self.conn();
+        let replacing: Option<(String, Vec<u8>)> = match install_id {
+            Some(install_id) => conn
+                .query_row(
+                    "SELECT id, token_sha256 FROM devices WHERE install_id = ?1",
+                    [install_id.as_str()],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?,
+            None => None,
+        };
         let taken: Vec<String> = conn
-            .prepare("SELECT name FROM devices")?
-            .query_map([], |row| row.get(0))?
+            .prepare("SELECT name FROM devices WHERE id IS NOT ?1")?
+            .query_map([replacing.as_ref().map(|(id, _)| id)], |row| row.get(0))?
             .collect::<Result<_, _>>()?;
         let taken: Vec<&str> = taken.iter().map(String::as_str).collect();
         // Pairing is the device's first contact, so it was seen then.
         let device = PairedDevice {
-            id: uuid::Uuid::now_v7().to_string(),
+            id: match &replacing {
+                Some((id, _)) => id.clone(),
+                None => uuid::Uuid::now_v7().to_string(),
+            },
             name: spiral_sync::unique_device_name(name, &taken),
             created_at_ms,
             last_seen_at_ms: Some(created_at_ms),
         };
-        conn.execute(
-            "INSERT INTO devices (id, name, token_sha256, created_at_ms, last_seen_at_ms) \
-             VALUES (?1, ?2, ?3, ?4, ?4)",
-            params![device.id, device.name, &hash[..], device.created_at_ms],
-        )?;
-        self.index().insert(
+        let install_id = install_id.map(DeviceInstallId::as_str);
+        if replacing.is_some() {
+            conn.execute(
+                "UPDATE devices SET name = ?2, token_sha256 = ?3, created_at_ms = ?4, \
+                 last_seen_at_ms = ?4 WHERE id = ?1",
+                params![device.id, device.name, &hash[..], device.created_at_ms],
+            )?;
+        } else {
+            conn.execute(
+                "INSERT INTO devices \
+                 (id, name, token_sha256, created_at_ms, last_seen_at_ms, install_id) \
+                 VALUES (?1, ?2, ?3, ?4, ?4, ?5)",
+                params![
+                    device.id,
+                    device.name,
+                    &hash[..],
+                    device.created_at_ms,
+                    install_id
+                ],
+            )?;
+        }
+        let mut index = self.index();
+        if let Some((_, old_hash)) = &replacing {
+            match <[u8; 32]>::try_from(old_hash.as_slice()) {
+                Ok(old_hash) => {
+                    index.remove(&old_hash);
+                }
+                // The CHECK constraint rules this out; drop by id regardless.
+                Err(_) => index.retain(|_, entry| entry.device_id != device.id),
+            }
+        }
+        index.insert(
             hash,
             Indexed {
                 device_id: device.id.clone(),
                 last_seen_at_ms: Some(created_at_ms),
             },
         );
+        drop(index);
         drop(conn);
         self.changed();
-        Ok(IssuedDevice { device, token })
+        Ok(IssuedDevice {
+            device,
+            token,
+            replaced: replacing.is_some(),
+        })
     }
 
     /// Every paired device, oldest first. Last-seen times can lag by up
@@ -458,22 +528,25 @@ fn lock_store(path: &Path) -> Result<File, DeviceStoreError> {
 
 fn migrate(conn: &Connection, path: &Path) -> Result<(), DeviceStoreError> {
     let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-    match version {
-        0 => {
-            conn.execute_batch(&format!(
-                "BEGIN IMMEDIATE; {SCHEMA} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
-            ))
-            .inspect_err(|_| {
-                let _ = conn.execute_batch("ROLLBACK");
-            })?;
-            Ok(())
-        }
-        SCHEMA_VERSION => Ok(()),
-        version => Err(DeviceStoreError::NewerSchema {
+    if !(0..=SCHEMA_VERSION).contains(&version) {
+        return Err(DeviceStoreError::NewerSchema {
             path: path.to_path_buf(),
             version,
-        }),
+        });
     }
+    if version == SCHEMA_VERSION {
+        return Ok(());
+    }
+    // Every step from here in one transaction: a failure leaves the file as
+    // it was.
+    let steps = MIGRATIONS[version as usize..].concat();
+    conn.execute_batch(&format!(
+        "BEGIN IMMEDIATE; {steps} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+    ))
+    .inspect_err(|_| {
+        let _ = conn.execute_batch("ROLLBACK");
+    })?;
+    Ok(())
 }
 
 fn load_index(conn: &Connection) -> Result<HashMap<[u8; 32], Indexed>, DeviceStoreError> {
@@ -554,8 +627,8 @@ mod tests {
     fn issued_tokens_authenticate_until_revoked() {
         let dir = tempfile::tempdir().unwrap();
         let store = DeviceStore::open(dir.path()).unwrap();
-        let phone = store.issue("Phone").unwrap();
-        let tablet = store.issue("Tablet").unwrap();
+        let phone = store.issue("Phone", None).unwrap();
+        let tablet = store.issue("Tablet", None).unwrap();
         assert_ne!(phone.token, tablet.token);
         assert_ne!(phone.device.id, tablet.device.id);
         assert_eq!(phone.token.len(), 43);
@@ -590,7 +663,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = DeviceStore::open(dir.path()).unwrap();
         let mut changes = store.subscribe();
-        let issued = store.issue("Phone").unwrap();
+        let issued = store.issue("Phone", None).unwrap();
         assert!(changes.has_changed().unwrap());
         changes.mark_unchanged();
         store.store_last_seen(&issued.device.id, 1).unwrap();
@@ -606,7 +679,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let issued = DeviceStore::open(dir.path())
             .unwrap()
-            .issue("Phone")
+            .issue("Phone", None)
             .unwrap();
         let store = DeviceStore::open(dir.path()).unwrap();
         assert_eq!(
@@ -620,7 +693,7 @@ mod tests {
     fn the_file_never_holds_a_token() {
         let dir = tempfile::tempdir().unwrap();
         let store = DeviceStore::open(dir.path()).unwrap();
-        let issued = store.issue("Phone").unwrap();
+        let issued = store.issue("Phone", None).unwrap();
         let bytes = std::fs::read(store.path()).unwrap();
         let contains = |needle: &[u8]| bytes.windows(needle.len()).any(|w| w == needle);
         assert!(!contains(issued.token.as_bytes()));
@@ -633,7 +706,7 @@ mod tests {
     fn last_seen_is_written_at_most_once_a_minute() {
         let dir = tempfile::tempdir().unwrap();
         let store = DeviceStore::open(dir.path()).unwrap();
-        let issued = store.issue("Phone").unwrap();
+        let issued = store.issue("Phone", None).unwrap();
         // Pairing counts as being seen.
         let paired = issued.device.created_at_ms;
         assert_eq!(issued.device.last_seen_at_ms, Some(paired));
@@ -662,8 +735,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(DeviceStore::open(dir.path()).unwrap());
         let auth = DeviceAuth::new(Arc::clone(&store));
-        let phone = store.issue("Phone").unwrap();
-        let tablet = store.issue("Tablet").unwrap();
+        let phone = store.issue("Phone", None).unwrap();
+        let tablet = store.issue("Tablet", None).unwrap();
         // Pairing alone doesn't connect a device; its first request does.
         assert!(store.presence().connected().is_empty());
         auth.authenticate(&phone.token).await.unwrap();
@@ -689,7 +762,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(DeviceStore::open(dir.path()).unwrap());
         let auth = DeviceAuth::new(Arc::clone(&store));
-        let issued = store.issue("Phone").unwrap();
+        let issued = store.issue("Phone", None).unwrap();
         assert_eq!(
             auth.authenticate(&issued.token).await,
             Some(AuthedDevice {
@@ -710,7 +783,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("host");
         let store = DeviceStore::open(&dir).unwrap();
-        store.issue("Phone").unwrap();
+        store.issue("Phone", None).unwrap();
         assert_eq!(mode(&dir.join(DEVICES_FILE)), 0o600);
         assert_eq!(mode(&dir), 0o700);
         // SQLite's journal, while it exists, takes the database's mode.
@@ -763,7 +836,7 @@ mod tests {
         assert!(matches!(err, DeviceStoreError::InUse { .. }), "{err}");
         assert!(err.to_string().contains("shares it"), "{err}");
         // The refused open changed nothing; the first store still works.
-        let issued = store.issue("Phone").unwrap();
+        let issued = store.issue("Phone", None).unwrap();
         assert!(store.revoke(&issued.device.id).unwrap());
         // Once it is closed, the file opens again.
         drop(store);
@@ -790,15 +863,114 @@ mod tests {
     fn a_second_device_with_a_taken_name_is_numbered() {
         let dir = tempfile::tempdir().unwrap();
         let store = DeviceStore::open(dir.path()).unwrap();
-        assert_eq!(store.issue("iPhone").unwrap().device.name, "iPhone");
-        assert_eq!(store.issue("iPhone").unwrap().device.name, "iPhone (2)");
-        let third = store.issue("iphone").unwrap();
+        assert_eq!(store.issue("iPhone", None).unwrap().device.name, "iPhone");
+        assert_eq!(
+            store.issue("iPhone", None).unwrap().device.name,
+            "iPhone (2)"
+        );
+        let third = store.issue("iphone", None).unwrap();
         assert_eq!(third.device.name, "iphone (3)");
         let names: Vec<_> = store.list().unwrap().into_iter().map(|d| d.name).collect();
         assert_eq!(names, ["iPhone", "iPhone (2)", "iphone (3)"]);
         // Once a name is free again, it is used as is.
         let first = store.list().unwrap().remove(0);
         store.revoke(&first.id).unwrap();
-        assert_eq!(store.issue("iPhone").unwrap().device.name, "iPhone");
+        assert_eq!(store.issue("iPhone", None).unwrap().device.name, "iPhone");
+    }
+
+    fn install_id(text: &str) -> DeviceInstallId {
+        DeviceInstallId::new(text).unwrap()
+    }
+
+    #[test]
+    fn a_device_pairing_again_replaces_its_old_pairing() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = DeviceStore::open(dir.path()).unwrap();
+        let phone = install_id("phone-1");
+        let first = store.issue("iPhone", Some(&phone)).unwrap();
+        assert!(!first.replaced);
+        store.issue("iPad", Some(&install_id("tablet-1"))).unwrap();
+
+        // The phone forgot the host and pairs again: same row, not "iPhone (2)".
+        let again = store.issue("iPhone", Some(&phone)).unwrap();
+        assert!(again.replaced);
+        assert_eq!(again.device.id, first.device.id);
+        assert_eq!(again.device.name, "iPhone");
+        let names: Vec<_> = store.list().unwrap().into_iter().map(|d| d.name).collect();
+        assert_eq!(names, ["iPad", "iPhone"]);
+
+        // Only the new token works.
+        let old = token_sha256(&first.token);
+        let new = token_sha256(&again.token);
+        assert_eq!(store.device_for_token_hash(&old), None);
+        assert_eq!(
+            store.device_for_token_hash(&new),
+            Some(first.device.id.clone())
+        );
+        // And it stays that way across a reopen.
+        drop(store);
+        let store = DeviceStore::open(dir.path()).unwrap();
+        assert_eq!(store.device_for_token_hash(&old), None);
+        assert_eq!(store.device_for_token_hash(&new), Some(first.device.id));
+    }
+
+    #[test]
+    fn a_re_paired_device_takes_its_new_name_numbered_against_the_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = DeviceStore::open(dir.path()).unwrap();
+        let phone = install_id("phone-1");
+        store.issue("iPhone", Some(&phone)).unwrap();
+        store
+            .issue("Work phone", Some(&install_id("phone-2")))
+            .unwrap();
+        // Renamed on the device, to a name another device has.
+        let again = store.issue("Work phone", Some(&phone)).unwrap();
+        assert!(again.replaced);
+        assert_eq!(again.device.name, "Work phone (2)");
+        assert_eq!(store.list().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn devices_without_an_install_id_are_always_new() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = DeviceStore::open(dir.path()).unwrap();
+        store.issue("iPhone", None).unwrap();
+        let second = store.issue("iPhone", None).unwrap();
+        assert!(!second.replaced);
+        assert_eq!(second.device.name, "iPhone (2)");
+        // And another device's install id doesn't match them.
+        let third = store.issue("iPhone", Some(&install_id("phone-1"))).unwrap();
+        assert!(!third.replaced);
+        assert_eq!(store.list().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn a_version_1_store_gains_install_ids_and_keeps_its_devices() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(DEVICES_FILE);
+        // A store as version 1 wrote it, with one device.
+        {
+            let store = DeviceStore::open(dir.path()).unwrap();
+            store.issue("iPhone", None).unwrap();
+            store
+                .conn()
+                .execute_batch(
+                    "DROP INDEX devices_install_id; \
+                     ALTER TABLE devices DROP COLUMN install_id; \
+                     PRAGMA user_version = 1;",
+                )
+                .unwrap();
+        }
+        let store = DeviceStore::open(dir.path()).unwrap();
+        let version: i64 = store
+            .conn()
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        assert_eq!(store.list().unwrap().len(), 1);
+        let phone = install_id("phone-1");
+        store.issue("iPhone", Some(&phone)).unwrap();
+        assert!(store.issue("iPhone", Some(&phone)).unwrap().replaced);
+        assert!(path.exists());
     }
 }

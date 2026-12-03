@@ -128,6 +128,53 @@ impl<'de> Deserialize<'de> for PairingNonce {
     }
 }
 
+/// The longest [`DeviceInstallId`], in bytes.
+pub const MAX_INSTALL_ID_BYTES: usize = 64;
+
+/// An id the device makes for itself once and keeps, sent with
+/// [`PairRequest`] so a host can tell the same device pairing again, such as
+/// after the device removed the host while away from it. The host then
+/// replaces the old pairing instead of listing the device twice.
+///
+/// The device owns it; the host only compares it and never reads meaning
+/// into it. It proves nothing: the user still approves every pairing with
+/// the check code. 1 to [`MAX_INSTALL_ID_BYTES`] bytes of letters, digits,
+/// `-` and `_`, such as a UUID.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct DeviceInstallId(String);
+
+impl DeviceInstallId {
+    /// `None` unless `text` is 1 to [`MAX_INSTALL_ID_BYTES`] bytes of
+    /// letters, digits, `-` and `_`.
+    pub fn new(text: &str) -> Option<Self> {
+        let valid = !text.is_empty()
+            && text.len() <= MAX_INSTALL_ID_BYTES
+            && text
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+        valid.then(|| DeviceInstallId(text.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Serialize for DeviceInstallId {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for DeviceInstallId {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        DeviceInstallId::new(&text).ok_or_else(|| {
+            serde::de::Error::custom("a device install id is 1 to 64 letters, digits, '-' or '_'")
+        })
+    }
+}
+
 /// What both screens show while the host asks "Pair <name>?": 4 digits the
 /// user checks are the same on the device and the host.
 ///
@@ -484,7 +531,8 @@ fn is_decimal(text: &str) -> bool {
 }
 
 /// The body of `POST /v1/pair`: the invite's secret, the name the host
-/// shows for this device, and the device's nonce for the check code.
+/// shows for this device, the device's nonce for the check code and its
+/// install id.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairRequest {
     pub secret: PairingSecret,
@@ -493,6 +541,11 @@ pub struct PairRequest {
     pub device_name: String,
     /// New for each attempt. Both sides show [`pairing_check_code`] of it.
     pub nonce: PairingNonce,
+    /// The device's own id, the same every time it pairs. A host that
+    /// already has a pairing with it replaces that one. Optional: a device
+    /// without one is always added as new.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install_id: Option<DeviceInstallId>,
 }
 
 /// What a client keeps once paired. The token goes in the Keychain (or

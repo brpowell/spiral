@@ -624,7 +624,7 @@ mod tests {
     async fn either_token_works_with_pair() {
         let dir = tempfile::tempdir().unwrap();
         let devices = Arc::new(DeviceStore::open(dir.path()).unwrap());
-        let issued = devices.issue("Phone").unwrap();
+        let issued = devices.issue("Phone", None).unwrap();
         let dev_token = "d".repeat(22);
         let auth = DevHostAuth {
             devices: DeviceAuth::new(Arc::clone(&devices)),
