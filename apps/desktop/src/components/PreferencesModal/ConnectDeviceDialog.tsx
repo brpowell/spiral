@@ -53,7 +53,6 @@ import {
   IconWarning,
 } from "@/components/icons";
 import { MODAL_ENTER_MS } from "@/lib/ui/motion";
-import { useConnectedDevicesStore } from "@/store/useConnectedDevicesStore";
 import { DeviceName } from "./DeviceName";
 import { HostQrCode } from "./HostQrCode";
 import "./ConnectDeviceDialog.css";
@@ -74,11 +73,16 @@ type Phase =
     };
 
 /**
- * Closes the dialog leaves to itself: a pairing closes it, and the rest go
- * back to step 1 with a new code.
+ * Closes the dialog leaves to itself: a pairing or a reconnect closes it,
+ * and the rest go back to step 1 with a new code.
  */
 type RestartReason =
-  "paired" | "expired" | "notConfirmed" | "deviceLeft" | "declined";
+  | "paired"
+  | "reconnected"
+  | "expired"
+  | "notConfirmed"
+  | "deviceLeft"
+  | "declined";
 
 /** Why the dialog went back to step 1 with a new code. */
 type RetryReason = "notConfirmed" | "deviceLeft" | "declined";
@@ -222,7 +226,7 @@ export function ConnectDeviceDialog({
       PAIRING_WINDOW_EVENT,
       (event) => {
         if (!active) return;
-        const { generation, state, reason } = event.payload;
+        const { generation, state, reason, deviceId } = event.payload;
         if (generation !== generationRef.current || state !== "closed") return;
         generationRef.current = null;
         setRequest(null);
@@ -244,6 +248,16 @@ export function ConnectDeviceDialog({
             .then((newest) => newest?.name ?? asked)
             .catch(() => asked)
             .then(showDevicePairedToast);
+          onCloseRef.current();
+          return;
+        }
+        if (reason === "reconnected") {
+          // A paired device scanned the code to find this computer again,
+          // whether or not it was connected already. Nothing new is paired.
+          void listPairedDevices()
+            .then((devices) => devices.find((d) => d.id === deviceId)?.name)
+            .catch(() => undefined)
+            .then((name) => showDeviceReconnectedToast(name ?? null));
           onCloseRef.current();
           return;
         }
@@ -306,28 +320,6 @@ export function ConnectDeviceDialog({
       void unlisten.then((stop) => stop());
     };
   }, [open]);
-
-  // A paired device that scans the code reconnects without pairing again.
-  const connected = useConnectedDevicesStore((state) => state.connected);
-  const seenRef = useRef(connected);
-  const waitingForScan = open && phase.kind === "open" && request == null;
-  useEffect(() => {
-    const before = seenRef.current;
-    seenRef.current = connected;
-    if (!waitingForScan) return;
-    const arrived = [...connected].find((id) => !before.has(id));
-    if (arrived == null) return;
-    const attempt = attemptRef.current;
-    void listPairedDevices()
-      .then((devices) => devices.find((d) => d.id === arrived)?.name ?? null)
-      .catch(() => null)
-      .then((name) => {
-        if (attempt !== attemptRef.current) return;
-        showDeviceReconnectedToast(name);
-        release();
-        onCloseRef.current();
-      });
-  }, [connected, waitingForScan, release]);
 
   // The answer's countdown while a device waits.
   const counting = request != null;

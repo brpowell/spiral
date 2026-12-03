@@ -328,25 +328,31 @@ describe("DevicesSection", () => {
     });
     tauri.closePairingWindow.mockResolvedValue(true);
     await renderSection();
-    await waitFor(() =>
-      expect(events.handlers.has("library-host://presence")).toBe(true),
-    );
-
     fireEvent.click(screen.getByRole("button", { name: "Connect a device…" }));
     await screen.findByRole("img", { name: "Connection code" });
 
-    // The phone scans the code: it reconnects without pairing again.
-    const handler = events.handlers.get("library-host://presence");
-    act(() => handler?.({ payload: { connected: ["dev-1"] } }));
+    // The phone scans the code, connected already or not: the host closes
+    // the code as reconnected and names it. Nothing new is paired.
+    const handler = events.handlers.get("library-host://pairing");
+    act(() =>
+      handler?.({
+        payload: {
+          generation: 1,
+          state: "closed",
+          reason: "reconnected",
+          deviceId: "dev-1",
+        },
+      }),
+    );
     await waitFor(() =>
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
     );
-    expect(toasts.showDeviceReconnectedToast).toHaveBeenCalledWith(
-      "Bryan's iPhone",
+    await waitFor(() =>
+      expect(toasts.showDeviceReconnectedToast).toHaveBeenCalledWith(
+        "Bryan's iPhone",
+      ),
     );
     expect(toasts.showDevicePairedToast).not.toHaveBeenCalled();
-    // Closing the dialog closes the pairing window it opened.
-    expect(tauri.closePairingWindow).toHaveBeenCalledWith(1);
   });
 
   it("reloads the list when a device unpairs itself", async () => {

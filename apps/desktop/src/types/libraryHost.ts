@@ -79,6 +79,8 @@ export type PairingCloseReason =
   | "declined"
   | "notConfirmed"
   | "deviceLeft"
+  /** A device already paired scanned it to find this computer again. */
+  | "reconnected"
   | "failed"
   /** The host closed it: the dialog closed, or the host stopped. */
   | "closed";
@@ -88,6 +90,8 @@ export interface PairingWindowEvent {
   generation: number;
   state: "open" | "confirming" | "closed";
   reason: PairingCloseReason | null;
+  /** The device that scanned the code, for `reconnected`. */
+  deviceId: string | null;
 }
 
 /** A device asks to pair, or the question went away unanswered. */

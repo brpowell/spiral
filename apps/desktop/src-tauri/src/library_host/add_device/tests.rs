@@ -289,18 +289,37 @@ fn window_events_carry_state_and_reason_only() {
         generation: 4,
         status: WindowStatus::Closed,
         close_reason: Some(CloseReason::TooManyWrongSecrets),
+        device_id: None,
     });
     assert_eq!(
         serde_json::to_value(event).unwrap(),
-        serde_json::json!({ "generation": 4, "state": "closed", "reason": "tooManyWrongCodes" })
+        serde_json::json!({
+            "generation": 4, "state": "closed", "reason": "tooManyWrongCodes", "deviceId": null
+        })
     );
     let event = PairingWindowEvent::from(WindowState {
         generation: 5,
         status: WindowStatus::Confirming,
         close_reason: None,
+        device_id: None,
     });
     assert_eq!(
         serde_json::to_value(event).unwrap(),
-        serde_json::json!({ "generation": 5, "state": "confirming", "reason": null })
+        serde_json::json!({
+            "generation": 5, "state": "confirming", "reason": null, "deviceId": null
+        })
+    );
+    // A reconnect names the device, so the dialog can say which.
+    let event = PairingWindowEvent::from(WindowState {
+        generation: 6,
+        status: WindowStatus::Closed,
+        close_reason: Some(CloseReason::Reconnected),
+        device_id: Some("dev-1".into()),
+    });
+    assert_eq!(
+        serde_json::to_value(event).unwrap(),
+        serde_json::json!({
+            "generation": 6, "state": "closed", "reason": "reconnected", "deviceId": "dev-1"
+        })
     );
 }

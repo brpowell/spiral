@@ -750,7 +750,7 @@ async fn add_device_opens_the_window_only_while_running_and_closes_it() {
     // Stopping the host closes an open window.
     fx.host.open_pairing().await.unwrap();
     fx.host.stop().await;
-    let state = *fx.host.pairing_window().subscribe().borrow();
+    let state = fx.host.pairing_window().subscribe().borrow().clone();
     assert_eq!(state.status, WindowStatus::Closed);
     assert_eq!(state.close_reason, Some(CloseReason::Closed));
 }

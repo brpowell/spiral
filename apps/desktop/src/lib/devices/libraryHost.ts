@@ -69,13 +69,17 @@ export function formatDeviceTime(
   });
 }
 
+/** Why a pairing window closed without a device to show for it. */
+export type PairingEndReason = Exclude<
+  PairingCloseReason,
+  "paired" | "reconnected"
+>;
+
 /**
  * Why the pairing window closed, in plain words. `closed` means the host
  * closed it while the dialog was still open: the host stopped.
  */
-export function describePairingCloseReason(
-  reason: Exclude<PairingCloseReason, "paired">,
-): string {
+export function describePairingCloseReason(reason: PairingEndReason): string {
   switch (reason) {
     case "expired":
       return t("preferences:devices.connect.closed.expired");
@@ -102,9 +106,7 @@ export type PairingCloseTone = "neutral" | "warning" | "error";
  * neutral, running out of time is a warning, and anything that broke is an
  * error.
  */
-export function pairingCloseTone(
-  reason: Exclude<PairingCloseReason, "paired">,
-): PairingCloseTone {
+export function pairingCloseTone(reason: PairingEndReason): PairingCloseTone {
   switch (reason) {
     case "declined":
       return "neutral";

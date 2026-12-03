@@ -81,13 +81,16 @@ fn logo_region(size: usize) -> QrRegion {
 }
 
 /// The window's state, for the dialog. Never carries the secret.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PairingWindowEvent {
     pub generation: u64,
     pub state: PairingWindowState,
     /// Why it closed, once it has.
     pub reason: Option<PairingCloseReason>,
+    /// The paired device that scanned the code, for
+    /// [`PairingCloseReason::Reconnected`].
+    pub device_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -108,6 +111,8 @@ pub enum PairingCloseReason {
     Declined,
     NotConfirmed,
     DeviceLeft,
+    /// A device already paired scanned it to find the host again.
+    Reconnected,
     Failed,
     /// The host closed it: the dialog closed, or the host stopped.
     Closed,
@@ -122,6 +127,7 @@ impl From<CloseReason> for PairingCloseReason {
             CloseReason::Declined => Self::Declined,
             CloseReason::NotConfirmed => Self::NotConfirmed,
             CloseReason::DeviceLeft => Self::DeviceLeft,
+            CloseReason::Reconnected => Self::Reconnected,
             CloseReason::Failed => Self::Failed,
             CloseReason::Closed => Self::Closed,
         }
@@ -138,6 +144,7 @@ impl From<WindowState> for PairingWindowEvent {
                 WindowStatus::Confirming => PairingWindowState::Confirming,
             },
             reason: state.close_reason.map(PairingCloseReason::from),
+            device_id: state.device_id.map(|id| id.to_string()),
         }
     }
 }
@@ -276,7 +283,7 @@ pub fn forward_window_events(
     let mut changes = window.subscribe();
     tauri::async_runtime::spawn(async move {
         while changes.changed().await.is_ok() {
-            let state = *changes.borrow_and_update();
+            let state = changes.borrow_and_update().clone();
             emit(state.into());
         }
     });

@@ -13,10 +13,6 @@ import type {
   PairingRequestEvent,
   PairingWindowEvent,
 } from "@/types/libraryHost";
-import {
-  resetConnectedDevicesForTests,
-  useConnectedDevicesStore,
-} from "@/store/useConnectedDevicesStore";
 import { ConnectDeviceDialog } from "./ConnectDeviceDialog";
 
 const tauri = vi.hoisted(() => ({
@@ -70,12 +66,12 @@ function emitWindow(event: PairingWindowEvent) {
   act(() => handler({ payload: event }));
 }
 
-function closeWindow(reason: PairingCloseReason, generation = 3) {
-  emitWindow({ generation, state: "closed", reason });
-}
-
-function setConnected(ids: string[]) {
-  act(() => useConnectedDevicesStore.setState({ connected: new Set(ids) }));
+function closeWindow(
+  reason: PairingCloseReason,
+  generation = 3,
+  deviceId: string | null = null,
+) {
+  emitWindow({ generation, state: "closed", reason, deviceId });
 }
 
 function emitRequest(event: PairingRequestEvent) {
@@ -94,7 +90,12 @@ const phone: PairedDevice = {
 /** Closes that leave a result; the rest go back to step 1 or close. */
 type Stays = Exclude<
   PairingCloseReason,
-  "paired" | "expired" | "notConfirmed" | "deviceLeft" | "declined"
+  | "paired"
+  | "reconnected"
+  | "expired"
+  | "notConfirmed"
+  | "deviceLeft"
+  | "declined"
 >;
 
 /** The numbered steps, in order. */
@@ -125,7 +126,6 @@ describe("ConnectDeviceDialog", () => {
     tauri.closePairingWindow.mockResolvedValue(true);
     tauri.answerPairingRequest.mockResolvedValue(true);
     tauri.listPairedDevices.mockResolvedValue([phone]);
-    resetConnectedDevicesForTests();
   });
 
   afterEach(() => {
@@ -365,7 +365,12 @@ describe("ConnectDeviceDialog", () => {
   it("ignores another generation's events", async () => {
     await renderDialog();
     closeWindow("expired", 2);
-    emitWindow({ generation: 3, state: "confirming", reason: null });
+    emitWindow({
+      generation: 3,
+      state: "confirming",
+      reason: null,
+      deviceId: null,
+    });
     expect(
       screen.getByRole("img", { name: "Connection code" }),
     ).toBeInTheDocument();
@@ -384,46 +389,33 @@ describe("ConnectDeviceDialog", () => {
   });
 
   describe("a paired device that scans the code", () => {
-    it("reconnects: closes the window and says so in a toast", async () => {
-      const { onClose } = await renderDialog();
-      setConnected(["dev-1"]);
-      await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
-      expect(toast.showDeviceReconnectedToast).toHaveBeenCalledWith(
-        "Bryan's iPhone",
-      );
-      expect(tauri.closePairingWindow).toHaveBeenCalledWith(3);
-    });
-
-    it("doesn't count a device that was already connected", async () => {
-      setConnected(["dev-1"]);
-      const { onClose } = await renderDialog();
-      // Another update with the same device still in it.
-      setConnected(["dev-1"]);
-      expect(onClose).not.toHaveBeenCalled();
-      expect(toast.showDeviceReconnectedToast).not.toHaveBeenCalled();
-    });
-
-    it("doesn't count the device being paired", async () => {
-      tauri.listPairedDevices.mockResolvedValue([]);
-      const { onClose } = await renderDialog();
-      emitRequest({
-        kind: "ask",
-        code: "4719",
-        id: 11,
-        name: "Kitchen iPad",
-        expiresInMs: 60_000,
-      });
-      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
-      // The new device connects before the window says it paired.
-      setConnected(["dev-9"]);
-      expect(toast.showDeviceReconnectedToast).not.toHaveBeenCalled();
-      closeWindow("paired");
+    it("reconnects: closes and names the device in a toast", async () => {
+      const { onClose, onDevicesChanged } = await renderDialog();
+      closeWindow("reconnected", 3, "dev-1");
       expect(onClose).toHaveBeenCalledTimes(1);
+      expect(onDevicesChanged).toHaveBeenCalled();
       await waitFor(() =>
-        expect(toast.showDevicePairedToast).toHaveBeenCalledWith(
-          "Kitchen iPad",
+        expect(toast.showDeviceReconnectedToast).toHaveBeenCalledWith(
+          "Bryan's iPhone",
         ),
       );
+      expect(toast.showDevicePairedToast).not.toHaveBeenCalled();
+    });
+
+    it("still says so when the device can't be named", async () => {
+      tauri.listPairedDevices.mockRejectedValue(new Error("gone"));
+      const { onClose } = await renderDialog();
+      closeWindow("reconnected", 3, "dev-1");
+      expect(onClose).toHaveBeenCalledTimes(1);
+      await waitFor(() =>
+        expect(toast.showDeviceReconnectedToast).toHaveBeenCalledWith(null),
+      );
+    });
+
+    it("ignores another window's reconnect", async () => {
+      const { onClose } = await renderDialog();
+      closeWindow("reconnected", 2, "dev-1");
+      expect(onClose).not.toHaveBeenCalled();
       expect(toast.showDeviceReconnectedToast).not.toHaveBeenCalled();
     });
   });
