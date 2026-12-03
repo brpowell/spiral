@@ -129,6 +129,11 @@ describe("ConnectDeviceDialog", () => {
       screen.getByRole("img", { name: "Connection code" }),
     ).toBeInTheDocument();
     expect(screen.queryByRole("timer")).not.toBeInTheDocument();
+    // It waits half a second for the dialog to settle before it draws in.
+    expect(
+      document.querySelector<SVGGElement>(".host-qr__logo")?.style
+        .animationDelay,
+    ).toBe("500ms");
   });
 
   it("replaces an expired code with a new one, keeping the old one up meanwhile", async () => {
@@ -144,8 +149,12 @@ describe("ConnectDeviceDialog", () => {
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
 
     await act(async () => resolve({ ...invite(4), expiresInMs: 120_000 }));
-    // Drawn again, so it plays its reveal.
+    // Drawn again, so it plays its reveal, at once.
     expect(screen.getByRole("img", { name: "Connection code" })).not.toBe(old);
+    expect(
+      document.querySelector<SVGGElement>(".host-qr__logo")?.style
+        .animationDelay,
+    ).toBe("0ms");
     expect(onClose).not.toHaveBeenCalled();
 
     // The new window is the one the dialog closes.

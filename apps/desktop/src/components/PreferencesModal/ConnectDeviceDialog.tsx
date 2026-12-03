@@ -57,7 +57,8 @@ import "./ConnectDeviceDialog.css";
 type Phase =
   | { kind: "opening" }
   | { kind: "failed"; message: string }
-  | { kind: "open"; invite: PairingInvite }
+  /** `revealDelayMs`: the dialog's first code waits for the dialog to settle. */
+  | { kind: "open"; invite: PairingInvite; revealDelayMs: number }
   /** Answered; waiting for the host to finish. */
   | { kind: "answered" }
   /**
@@ -78,6 +79,8 @@ interface PairingRequest {
   expiresAt: number;
 }
 
+/** How long the dialog's first code waits before it draws in. */
+const FIRST_REVEAL_DELAY_MS = 500;
 /** The answer's countdown turns to a warning for its last seconds. */
 const ANSWER_LOW_MS = 10_000;
 
@@ -158,7 +161,12 @@ export function ConnectDeviceDialog({
         return;
       }
       generationRef.current = invite.generation;
-      setPhase({ kind: "open", invite });
+      setPhase({
+        kind: "open",
+        invite,
+        // A renewed code draws in at once: the dialog is already up.
+        revealDelayMs: rotating ? 0 : FIRST_REVEAL_DELAY_MS,
+      });
     } catch (err) {
       if (attempt === attemptRef.current) {
         setPhase({ kind: "failed", message: describeDevicesCommandError(err) });
@@ -398,6 +406,7 @@ function PhaseView({ phase }: { phase: Phase }) {
             // A new code draws itself in again.
             key={phase.invite.generation}
             matrix={phase.invite.qr}
+            delayMs={phase.revealDelayMs}
             label={t("preferences:devices.connect.qrLabel")}
           />
           {import.meta.env.DEV ? (

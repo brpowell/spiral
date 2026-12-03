@@ -15,11 +15,11 @@ const FINDER = 7;
  * The brandmark starts turning first; once it has picked up speed the dots
  * start to spiral out of it, so it looks like the turn sends the code out.
  */
-const LEAD_MS = 450;
+const LEAD_MS = 350;
 /** How long the spiral reveal then takes to reach the last module. */
-const REVEAL_MS = 1100;
+const REVEAL_MS = 800;
 /** How long a module takes to grow in (`host-qr-dot` in the CSS). */
-const DOT_MS = 420;
+const DOT_MS = 360;
 /**
  * The brandmark's one turn lands as the last module does. The CSS eases it
  * (`host-qr-turn`).
@@ -48,9 +48,12 @@ const MARGIN = 2.5;
 export function HostQrCode({
   matrix,
   label,
+  delayMs = 0,
 }: {
   matrix: QrMatrix;
   label: string;
+  /** How long the brandmark rests, with no dots yet, before the reveal. */
+  delayMs?: number;
 }) {
   const ids = useId().replace(/:/g, "");
   const { size, modules, logo } = matrix;
@@ -83,7 +86,8 @@ export function HostQrCode({
     const dy = y + 0.5 - centre;
     const turn = (Math.atan2(dy, dx) + Math.PI) / (2 * Math.PI);
     const along = Math.hypot(dx, dy) / maxRadius;
-    const delay = LEAD_MS + Math.min(1, along * 0.85 + turn * 0.15) * REVEAL_MS;
+    const delay =
+      delayMs + LEAD_MS + Math.min(1, along * 0.85 + turn * 0.15) * REVEAL_MS;
     dots.push({ x: x + offset, y: y + offset, delay });
   });
 
@@ -185,6 +189,7 @@ export function HostQrCode({
           {
             transformOrigin: `${markCentre.x}px ${markCentre.y}px`,
             animationDuration: `${TURN_MS}ms`,
+            animationDelay: `${delayMs}ms`,
           } as CSSProperties
         }
       >

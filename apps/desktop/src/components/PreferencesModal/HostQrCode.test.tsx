@@ -50,14 +50,26 @@ describe("HostQrCode", () => {
     const logo = renderCode().querySelector<SVGGElement>(".host-qr__logo");
     // The logo's square is 14 to 17 past the margin: its middle is 15.5.
     expect(logo?.style.transformOrigin).toBe("15.5px 15.5px");
-    // The dots start after 450 ms, the last by 1550 and it grows in for 420.
-    expect(logo?.style.animationDuration).toBe("1970ms");
+    // The dots start after 350 ms, the last by 1150 and it grows in for 360.
+    expect(logo?.style.animationDuration).toBe("1510ms");
+    expect(logo?.style.animationDelay).toBe("0ms");
+  });
+
+  it("holds the reveal for a delay, the brandmark and the dots alike", () => {
+    render(
+      <HostQrCode matrix={matrix} label="Connection code" delayMs={1000} />,
+    );
+    const qr = screen.getByRole("img", { name: "Connection code" });
+    const logo = qr.querySelector<SVGGElement>(".host-qr__logo");
+    expect(logo?.style.animationDelay).toBe("1000ms");
+    const dot = qr.querySelector<SVGElement>(".host-qr__dot");
+    expect(parseFloat(dot?.style.animationDelay ?? "")).toBeGreaterThan(2000);
   });
 
   it("reveals the modules along a spiral, in order out from the middle", () => {
     const dot = renderCode().querySelector<SVGElement>(".host-qr__dot");
     // The far corner is last, or nearly.
-    expect(parseFloat(dot?.style.animationDelay ?? "")).toBeGreaterThan(1300);
+    expect(parseFloat(dot?.style.animationDelay ?? "")).toBeGreaterThan(1000);
   });
 
   it("keeps the code the same size, whatever the card adds", () => {

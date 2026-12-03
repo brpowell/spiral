@@ -91,7 +91,7 @@
   --brandmark-leaf: #608123;
   transform-box: view-box;
   animation-name: host-qr-turn, host-qr-dip;
-  animation-duration: 1970ms;
+  animation-duration: 1510ms;
   animation-timing-function: cubic-bezier(0.5, 0, 0.2, 1), ease-in-out;
   animation-fill-mode: both;
 }
@@ -112,7 +112,7 @@
 .host-qr__dot {
   transform-box: fill-box;
   transform-origin: center;
-  animation: host-qr-dot 420ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  animation: host-qr-dot 360ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
 }
 
 @keyframes host-qr-dot {
