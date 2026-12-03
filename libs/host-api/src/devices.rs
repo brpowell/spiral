@@ -956,7 +956,9 @@ mod tests {
         assert!(again.replaced);
         assert_eq!(again.device.id, first.device.id);
         assert_eq!(again.device.name, "iPhone");
-        let names: Vec<_> = store.list().unwrap().into_iter().map(|d| d.name).collect();
+        // Sorted: both may be paired in the same millisecond.
+        let mut names: Vec<_> = store.list().unwrap().into_iter().map(|d| d.name).collect();
+        names.sort();
         assert_eq!(names, ["iPad", "iPhone"]);
 
         // Only the new token works.
