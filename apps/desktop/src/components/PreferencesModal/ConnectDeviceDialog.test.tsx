@@ -91,6 +91,12 @@ const phone: PairedDevice = {
   lastSeenAtMs: null,
 };
 
+/** Closes that leave a result; the rest go back to step 1 or close. */
+type Stays = Exclude<
+  PairingCloseReason,
+  "paired" | "expired" | "notConfirmed" | "deviceLeft" | "declined"
+>;
+
 /** The numbered steps, in order. */
 function steps() {
   return [...document.querySelectorAll<HTMLElement>(".connect-device__step")];
@@ -227,17 +233,11 @@ describe("ConnectDeviceDialog", () => {
     expect(tauri.closePairingWindow).toHaveBeenCalledWith(9);
   });
 
-  it.each<[Exclude<PairingCloseReason, "paired" | "expired">, string]>([
+  it.each<[Stays, string]>([
     [
       "tooManyWrongCodes",
       "The code stopped working because too many wrong codes were tried.",
     ],
-    ["declined", "You declined the device."],
-    [
-      "notConfirmed",
-      "The device wasn't paired because nobody answered in time.",
-    ],
-    ["deviceLeft", "The device stopped waiting before it was paired."],
     ["failed", "Spiral couldn't save the device. Try again."],
     [
       "closed",
@@ -259,10 +259,7 @@ describe("ConnectDeviceDialog", () => {
     ]);
   });
 
-  it.each<[Exclude<PairingCloseReason, "paired" | "expired">, string]>([
-    ["declined", "neutral"],
-    ["notConfirmed", "warning"],
-    ["deviceLeft", "warning"],
+  it.each<[Stays, string]>([
     ["tooManyWrongCodes", "error"],
     ["failed", "error"],
     ["closed", "error"],
@@ -289,7 +286,7 @@ describe("ConnectDeviceDialog", () => {
         expiresInMs: 60_000,
       });
       expect(stage()?.style.minHeight).toBe("320px");
-      closeWindow("notConfirmed");
+      closeWindow("failed");
       expect(stage()?.style.minHeight).toBe("320px");
       expect(stage()).toHaveClass("connect-device--centered");
     } finally {
@@ -512,9 +509,12 @@ describe("ConnectDeviceDialog", () => {
       fireEvent.click(screen.getByRole("button", { name: "Decline" }));
       expect(tauri.answerPairingRequest).toHaveBeenCalledWith(12, false);
       closeWindow("declined");
-      expect(screen.getByRole("status")).toHaveTextContent(
-        "You declined the device.",
-      );
+      // Back to step 1 for the next device.
+      expect(tauri.openPairingWindow).toHaveBeenCalledTimes(2);
+      expect(document.querySelector(".host-qr--waiting")).toBeTruthy();
+      expect(
+        screen.getByText(/^You declined the device\. Scan the new code/),
+      ).toBeInTheDocument();
     });
 
     it("isolates the name and lets it wrap, as plain text", async () => {
@@ -603,11 +603,57 @@ describe("ConnectDeviceDialog", () => {
       emitRequest({ kind: "dismiss", id: 16 });
       expect(screen.queryByRole("alert")).not.toBeInTheDocument();
       expect(tauri.answerPairingRequest).not.toHaveBeenCalled();
-      closeWindow("deviceLeft");
-      expect(screen.getByRole("status")).toHaveTextContent(
-        "The device stopped waiting before it was paired.",
-      );
     });
+
+    it.each<["notConfirmed" | "deviceLeft" | "declined", RegExp]>([
+      ["notConfirmed", /^Nobody approved the device in time/],
+      ["deviceLeft", /^The device stopped waiting/],
+      ["declined", /^You declined the device/],
+    ])(
+      "goes back to step 1 with a new code when %s",
+      async (reason, notice) => {
+        const { onClose } = await renderDialog();
+        emitRequest({
+          kind: "ask",
+          code: "4719",
+          id: 23,
+          name: "Phone",
+          expiresInMs: 60_000,
+        });
+        let resolve: (value: PairingInvite) => void = () => {};
+        tauri.openPairingWindow.mockReturnValue(
+          new Promise<PairingInvite>((r) => (resolve = r)),
+        );
+        emitRequest({ kind: "dismiss", id: 23 });
+        closeWindow(reason);
+
+        // The spent code goes: the empty card waits for the new one.
+        expect(tauri.openPairingWindow).toHaveBeenCalledTimes(2);
+        expect(document.querySelector(".host-qr--waiting")).toBeTruthy();
+        expect(steps().map((s) => s.dataset.state)).toEqual([
+          "active",
+          "waiting",
+        ]);
+        expect(screen.getByText(notice)).toBeInTheDocument();
+        expect(onClose).not.toHaveBeenCalled();
+
+        await act(async () => resolve(invite(4)));
+        expect(
+          screen.getByRole("img", { name: "Connection code" }),
+        ).toBeInTheDocument();
+        expect(screen.getByText(notice)).toBeInTheDocument();
+
+        // The next device to ask clears it.
+        emitRequest({
+          kind: "ask",
+          code: "1234",
+          id: 24,
+          name: "Phone",
+          expiresInMs: 60_000,
+        });
+        expect(screen.queryByText(notice)).not.toBeInTheDocument();
+      },
+    );
 
     it("declines a waiting device when the dialog goes away", async () => {
       const { unmount } = await renderDialog();

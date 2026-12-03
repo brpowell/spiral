@@ -70,8 +70,18 @@ type Phase =
    */
   | {
       kind: "closed";
-      reason: Exclude<PairingCloseReason, "paired" | "expired">;
+      reason: Exclude<PairingCloseReason, RestartReason>;
     };
+
+/**
+ * Closes the dialog leaves to itself: a pairing closes it, and the rest go
+ * back to step 1 with a new code.
+ */
+type RestartReason =
+  "paired" | "expired" | "notConfirmed" | "deviceLeft" | "declined";
+
+/** Why the dialog went back to step 1 with a new code. */
+type RetryReason = "notConfirmed" | "deviceLeft" | "declined";
 
 interface PairingRequest {
   id: number;
@@ -121,6 +131,7 @@ export function ConnectDeviceDialog({
   const [phase, setPhase] = useState<Phase>({ kind: "opening" });
   const [request, setRequest] = useState<PairingRequest | null>(null);
   const [now, setNow] = useState(() => Date.now());
+  const [retry, setRetry] = useState<RetryReason | null>(null);
 
   /** The generation this dialog opened, while its window may be open. */
   const generationRef = useRef<number | null>(null);
@@ -223,6 +234,17 @@ export function ConnectDeviceDialog({
           void startRef.current(true);
           return;
         }
+        if (
+          reason === "notConfirmed" ||
+          reason === "deviceLeft" ||
+          reason === "declined"
+        ) {
+          // The device used the code, so it's spent: back to step 1, where a
+          // new one draws in.
+          setRetry(reason);
+          void startRef.current();
+          return;
+        }
         setPhase({ kind: "closed", reason: reason ?? "closed" });
       },
     );
@@ -253,6 +275,7 @@ export function ConnectDeviceDialog({
           return;
         }
         setNow(Date.now());
+        setRetry(null);
         setRequest({
           id: payload.id,
           name: payload.name,
@@ -371,7 +394,7 @@ export function ConnectDeviceDialog({
         >
           {showingSteps ? (
             <ol className="connect-device__steps">
-              <ScanStep phase={phase} scanned={request != null} />
+              <ScanStep phase={phase} scanned={request != null} retry={retry} />
               <ApproveStep phase={phase} request={request} now={now} />
             </ol>
           ) : (
@@ -453,10 +476,13 @@ function Step({
 function ScanStep({
   phase,
   scanned,
+  retry,
 }: {
   phase: Phase;
   /** A device scanned the code and asks to pair. */
   scanned: boolean;
+  /** Why the step came back with a new code. */
+  retry: RetryReason | null;
 }) {
   const { t } = useTranslation("preferences");
   const answered = phase.kind === "answered";
@@ -483,6 +509,16 @@ function ScanStep({
       <p className="connect-device__hint">
         {t("preferences:devices.connect.instructions")}
       </p>
+      {retry ? (
+        <p className="connect-device__retry" data-reason={retry} role="status">
+          {retry === "declined" ? (
+            <IconInfo aria-hidden />
+          ) : (
+            <IconClock aria-hidden />
+          )}
+          {t(`preferences:devices.connect.retry.${retry}`)}
+        </p>
+      ) : null}
       {phase.kind === "opening" ? (
         <p className="connect-device__hidden" role="status">
           {t("preferences:devices.connect.opening")}
@@ -595,7 +631,6 @@ function PhaseResult({ phase }: { phase: Phase }) {
       return (
         <PairingResult
           tone={pairingCloseTone(phase.reason)}
-          reason={phase.reason}
           message={describePairingCloseReason(phase.reason)}
         />
       );
@@ -607,20 +642,16 @@ function PhaseResult({ phase }: { phase: Phase }) {
 /** Why the window closed, or why it couldn't open: an icon in its tone. */
 function PairingResult({
   tone,
-  reason,
   message,
   role = "status",
 }: {
   tone: PairingCloseTone;
-  reason?: Exclude<PairingCloseReason, "paired" | "expired">;
   message: string;
   role?: "status" | "alert";
 }) {
   const icon =
     tone === "neutral" ? (
       <IconInfo />
-    ) : reason === "notConfirmed" ? (
-      <IconClock />
     ) : tone === "warning" ? (
       <IconWarning />
     ) : (

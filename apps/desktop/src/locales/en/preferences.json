@@ -149,6 +149,11 @@
       "duplicate": "A paired device already has this name. Anyone with the QR code can choose any name, so check the code: if it doesn't match your device, decline.",
       "approve": "Approve",
       "decline": "Decline",
+      "retry": {
+        "notConfirmed": "Nobody approved the device in time. Scan the new code to try again.",
+        "deviceLeft": "The device stopped waiting. Scan the new code to try again.",
+        "declined": "You declined the device. Scan the new code to connect another."
+      },
       "closed": {
         "expired": "The code expired before a device used it.",
         "tooManyWrongCodes": "The code stopped working because too many wrong codes were tried.",
