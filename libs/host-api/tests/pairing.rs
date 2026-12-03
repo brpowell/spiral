@@ -743,6 +743,63 @@ async fn unpair_self(io: &mut TlsStream<TcpStream>, token: Option<&str>) -> Opti
 
 /// `DELETE /v1/devices/self` removes the caller's own device and nothing
 /// else, and its token stops working at once.
+/// `PUT /v1/devices/self` with `body` on `io`.
+async fn hello(io: &mut TlsStream<TcpStream>, token: Option<&str>, body: &str) -> Reply {
+    send(io, "PUT", "/v1/devices/self", token, Some(body)).await;
+    read_reply(io).await.expect("a hello answer")
+}
+
+#[tokio::test]
+async fn a_device_says_its_name_when_it_connects() {
+    let host = start(Setup::default()).await;
+    let phone: PairResponse =
+        serde_json::from_str(&pair(&host, &host.open(), "Phone").await.body).unwrap();
+    let tablet: PairResponse =
+        serde_json::from_str(&pair(&host, &host.open(), "Tablet").await.body).unwrap();
+    let names = || -> Vec<String> {
+        host.devices
+            .list()
+            .unwrap()
+            .into_iter()
+            .map(|d| d.name)
+            .collect()
+    };
+
+    // Without a token: 401, nothing renamed.
+    let reply = hello(&mut host.connect().await, None, r#"{"device_name":"x"}"#).await;
+    assert_eq!(reply.status, 401);
+
+    // Renamed on the phone: the host follows, and the connection stays usable.
+    let mut io = host.connect().await;
+    let reply = hello(
+        &mut io,
+        Some(&phone.token),
+        // Later fields are ignored.
+        r#"{"device_name":"  Bryan's iPhone ","app_version":"2.0"}"#,
+    )
+    .await;
+    assert_eq!(reply.status, 204, "{}", reply.body);
+    assert_eq!(sync_state(&mut io, &phone.token).await, 200);
+    assert_eq!(names(), ["Bryan's iPhone", "Tablet"]);
+
+    // A name another device has is numbered, as at pairing.
+    let reply = hello(
+        &mut host.connect().await,
+        Some(&tablet.token),
+        r#"{"device_name":"bryan's iphone"}"#,
+    )
+    .await;
+    assert_eq!(reply.status, 204, "{}", reply.body);
+    assert_eq!(names(), ["Bryan's iPhone", "bryan's iphone (2)"]);
+
+    // Nothing visible, or no name at all: 400, nothing renamed.
+    for body in [r#"{"device_name":" \u200b "}"#, "{}", "not json"] {
+        let reply = hello(&mut host.connect().await, Some(&phone.token), body).await;
+        assert_eq!(reply.status, 400, "{body}: {}", reply.body);
+    }
+    assert_eq!(names(), ["Bryan's iPhone", "bryan's iphone (2)"]);
+}
+
 #[tokio::test]
 async fn a_device_unpairs_itself_and_only_itself() {
     let host = start(Setup::default()).await;

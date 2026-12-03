@@ -30,8 +30,8 @@ mod records;
 pub use ids::{LibraryId, Rev};
 pub use pairing::{
     clean_device_name, local_host_name, pairing_check_code, same_device_name, unique_device_name,
-    DeviceInstallId, HostAddresses, InviteError, PairRefused, PairRefusedReason, PairRequest,
-    PairResponse, PairingInvite, PairingNonce, PairingSecret, INVITE_URI_PREFIX,
+    DeviceHello, DeviceInstallId, HostAddresses, InviteError, PairRefused, PairRefusedReason,
+    PairRequest, PairResponse, PairingInvite, PairingNonce, PairingSecret, INVITE_URI_PREFIX,
     MAX_DEVICE_NAME_BYTES, MAX_DEVICE_NAME_GRAPHEMES, MAX_INSTALL_ID_BYTES, MAX_INVITE_HOSTS,
     MAX_MARKS_PER_CHARACTER, PAIRING_CHECK_CONTEXT, PAIRING_VERSION,
 };

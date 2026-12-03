@@ -303,7 +303,18 @@ Sync routes (`/v1/sync/*`) let a client mirror the catalog. Content routes serve
 | `GET /v1/sync/changes?library_id=&since=` | Changes since `since`, or a resnapshot |
 | `GET /v1/tracks/{id}/audio` | The track's audio file. Supports range requests (`206`). |
 | `GET /v1/artwork/{hash}?max=N` | An image by content hash, original or resized |
+| `PUT /v1/devices/self` | 204: the calling device says its name now (see below) |
 | `DELETE /v1/devices/self` | 204: the calling device unpairs itself (see below) |
+
+### Saying hello
+
+Each time a device connects, it sends `PUT /v1/devices/self` with `{ "device_name": "..." }` and
+its bearer token. The device owns its name, so the host takes it: cleaned and numbered against the
+other devices as at pairing, except that a device keeps the number it has while no other device
+has that name. A name is state, not an event, so nothing is queued while a device is away: it
+sends its name now on every connection, changed or not, and the latest one wins. Unknown keys are
+ignored, so later fields don't break an older host. A name with nothing visible in it is 400. A
+change tells the host's UI to reload its device list.
 
 ### Unpairing
 

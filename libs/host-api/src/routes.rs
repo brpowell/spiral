@@ -16,11 +16,11 @@ use axum::http::header::{
 };
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Version};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{get, post, put};
 use axum::{middleware, Json, Router};
 use serde::{Deserialize, Serialize};
 use spiral_sync::{
-    clean_device_name, pairing_check_code, DeviceInstallId, LibraryId, PairRefused,
+    clean_device_name, pairing_check_code, DeviceHello, DeviceInstallId, LibraryId, PairRefused,
     PairRefusedReason, PairRequest, PairResponse, Rev, SyncCursor,
 };
 use std::path::{Path, PathBuf};
@@ -44,6 +44,7 @@ pub struct HostApi {
     pub limits: HostLimits,
     /// Device pairing. Without it there is no `POST /v1/pair`, and that
     /// path answers 401 like any unknown one. With it,
+    /// `PUT /v1/devices/self` takes the caller's name and
     /// `DELETE /v1/devices/self` removes the caller from its store.
     pub pairing: Option<Pairing>,
 }
@@ -120,7 +121,7 @@ pub fn router(api: HostApi) -> Router {
         .route("/tracks/{id}/audio", get(track_audio))
         .route("/artwork/{hash}", get(artwork))
         // A paired device forgetting the host.
-        .route("/devices/self", delete(unpair_self))
+        .route("/devices/self", put(device_hello).delete(unpair_self))
         .method_not_allowed_fallback(method_not_allowed);
     artwork::sweep_stale_temp_files(&api.cache_dir);
     let limits = api.limits;
@@ -377,6 +378,31 @@ impl Drop for TrustedForPairing {
     fn drop(&mut self) {
         self.close();
     }
+}
+
+/// `PUT /v1/devices/self`: the calling device says what it is now, each
+/// time it connects. The host takes the name it sends ([`DeviceHello`]).
+/// 204, or 400 for a name with nothing visible in it.
+async fn device_hello(
+    State(state): State<AppState>,
+    Extension(device): Extension<AuthedDevice>,
+    body: Result<Json<DeviceHello>, JsonRejection>,
+) -> Result<Response, ApiError> {
+    let devices = state.devices.ok_or(ApiError::NotFound)?;
+    let Json(hello) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    let name = clean_device_name(&hello.device_name)
+        .ok_or_else(|| ApiError::BadRequest("the device name is empty".into()))?;
+    let id = device.device_id;
+    let renamed = blocking(move || {
+        devices
+            .rename(&id, &name)
+            .map_err(HostLibraryError::storage)
+    })
+    .await?;
+    if renamed.is_none() {
+        return Err(ApiError::NotFound);
+    }
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 /// `DELETE /v1/devices/self`: the calling device unpairs itself, such as

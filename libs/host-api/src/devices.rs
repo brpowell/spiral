@@ -386,6 +386,51 @@ impl DeviceStore {
         })
     }
 
+    /// Takes `name` as the device's name now: what it said about itself on
+    /// connecting. The caller cleans it first. Numbered against the other
+    /// devices like a new one's, except that a name it already has stays put:
+    /// a device listed as `iPhone (3)` that says `iPhone` keeps its number
+    /// while no other device has it, instead of moving to a lower one.
+    ///
+    /// `None` if there is no such device; otherwise the name it now has.
+    /// Only an actual change counts as a change for [`subscribe`](Self::subscribe).
+    pub fn rename(&self, device_id: &str, name: &str) -> Result<Option<String>, DeviceStoreError> {
+        let conn = self.conn();
+        let current: Option<String> = conn
+            .query_row(
+                "SELECT name FROM devices WHERE id = ?1",
+                [device_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(current) = current else {
+            return Ok(None);
+        };
+        let others: Vec<String> = conn
+            .prepare("SELECT name FROM devices WHERE id IS NOT ?1")?
+            .query_map([device_id], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        let others: Vec<&str> = others.iter().map(String::as_str).collect();
+        let free = !others
+            .iter()
+            .any(|other| spiral_sync::same_device_name(other, &current));
+        let next = if free && is_name_or_numbered(&current, name) {
+            current.clone()
+        } else {
+            spiral_sync::unique_device_name(name, &others)
+        };
+        if next == current {
+            return Ok(Some(current));
+        }
+        conn.execute(
+            "UPDATE devices SET name = ?2 WHERE id = ?1",
+            params![device_id, next],
+        )?;
+        drop(conn);
+        self.changed();
+        Ok(Some(next))
+    }
+
     /// Every paired device, oldest first. Last-seen times can lag by up
     /// to a minute.
     pub fn list(&self) -> Result<Vec<PairedDevice>, DeviceStoreError> {
@@ -524,6 +569,21 @@ fn lock_store(path: &Path) -> Result<File, DeviceStoreError> {
             source,
         }),
     }
+}
+
+/// Whether `current` is `name` exactly, or `name (n)` as
+/// [`unique_device_name`](spiral_sync::unique_device_name) numbers it.
+fn is_name_or_numbered(current: &str, name: &str) -> bool {
+    if current == name {
+        return true;
+    }
+    let Some((base, number)) = current
+        .strip_suffix(')')
+        .and_then(|rest| rest.rsplit_once(" ("))
+    else {
+        return false;
+    };
+    base == name && !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())
 }
 
 fn migrate(conn: &Connection, path: &Path) -> Result<(), DeviceStoreError> {
@@ -972,5 +1032,70 @@ mod tests {
         store.issue("iPhone", Some(&phone)).unwrap();
         assert!(store.issue("iPhone", Some(&phone)).unwrap().replaced);
         assert!(path.exists());
+    }
+
+    #[test]
+    fn a_device_takes_the_name_it_says_it_has() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = DeviceStore::open(dir.path()).unwrap();
+        let phone = store.issue("iPhone", None).unwrap().device;
+        let mut changes = store.subscribe();
+        changes.borrow_and_update();
+
+        // The same name changes nothing, and isn't a change.
+        assert_eq!(
+            store.rename(&phone.id, "iPhone").unwrap().as_deref(),
+            Some("iPhone")
+        );
+        assert!(!changes.has_changed().unwrap());
+
+        // A new one is stored, and is.
+        assert_eq!(
+            store
+                .rename(&phone.id, "Bryan's iPhone")
+                .unwrap()
+                .as_deref(),
+            Some("Bryan's iPhone")
+        );
+        assert!(changes.has_changed().unwrap());
+        assert_eq!(store.list().unwrap()[0].name, "Bryan's iPhone");
+        assert_eq!(store.rename("no-such-device", "x").unwrap(), None);
+    }
+
+    #[test]
+    fn a_renamed_device_is_numbered_against_the_others_and_keeps_its_number() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = DeviceStore::open(dir.path()).unwrap();
+        store.issue("iPhone", None).unwrap();
+        let tablet = store.issue("iPad", None).unwrap().device;
+        // Renamed to a name another device has: numbered.
+        assert_eq!(
+            store.rename(&tablet.id, "iPhone").unwrap().as_deref(),
+            Some("iPhone (2)")
+        );
+        // Saying it again keeps the number.
+        assert_eq!(
+            store.rename(&tablet.id, "iPhone").unwrap().as_deref(),
+            Some("iPhone (2)")
+        );
+
+        // A third, then the second goes: the third keeps "(3)" rather than
+        // moving to the "(2)" now free.
+        let third = store.issue("iPhone", None).unwrap().device;
+        assert_eq!(third.name, "iPhone (3)");
+        store.revoke(&tablet.id).unwrap();
+        assert_eq!(
+            store.rename(&third.id, "iPhone").unwrap().as_deref(),
+            Some("iPhone (3)")
+        );
+    }
+
+    #[test]
+    fn numbered_names_are_recognized() {
+        assert!(is_name_or_numbered("iPhone", "iPhone"));
+        assert!(is_name_or_numbered("iPhone (12)", "iPhone"));
+        assert!(!is_name_or_numbered("iPhone ()", "iPhone"));
+        assert!(!is_name_or_numbered("iPhone (x)", "iPhone"));
+        assert!(!is_name_or_numbered("iPad (2)", "iPhone"));
     }
 }

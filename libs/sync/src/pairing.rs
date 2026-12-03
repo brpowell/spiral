@@ -548,6 +548,21 @@ pub struct PairRequest {
     pub install_id: Option<DeviceInstallId>,
 }
 
+/// The body of `PUT /v1/devices/self`: what a paired device says about
+/// itself each time it connects. The device owns its name, so the host takes
+/// the one it gets here, numbered like a new device's if another paired
+/// device has it. It is state, not an event: the latest one sent is what
+/// counts, so a device sends it whenever it connects, changed or not.
+///
+/// Unknown keys are ignored, so later fields (such as the app's version)
+/// don't break an older host.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceHello {
+    /// The device's name now. The host cleans it with
+    /// [`clean_device_name`].
+    pub device_name: String,
+}
+
 /// What a client keeps once paired. The token goes in the Keychain (or
 /// the platform's equivalent) and is sent as `Authorization: Bearer`.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
