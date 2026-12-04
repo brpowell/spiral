@@ -1,12 +1,16 @@
 //! Whether this build ships Settings › Devices, decided at compile time.
 //!
 //! Debug builds (`npm run dev`, `tauri dev`) always do. A release build
-//! does only when it was built with `SPIRAL_ENABLE_DEVICES=1` (or `true`),
-//! which release builds leave unset until there are clients to pair. See
-//! `docs/contributing/release.md`.
+//! does only when it was built with `SPIRAL_ENABLE_DEVICES=1` (or `true`)
+//! in the environment, as in `SPIRAL_ENABLE_DEVICES=1 npm run tauri build`.
+//! Release builds leave it unset until there are clients to pair. It is read
+//! at compile time, so it changes the binary, and Cargo rebuilds when it
+//! changes.
 //!
 //! When it's off the host never starts, whatever `settings.json` says, and
-//! every devices command answers [`HostError::Disabled`](super::HostError).
+//! every devices command but `get_devices_available` answers
+//! [`HostError::Disabled`](super::HostError). The frontend asks that command
+//! before it shows Settings › Devices; it has no flag of its own.
 
 /// Whether this build ships the library host and Settings › Devices.
 pub fn devices_available() -> bool {

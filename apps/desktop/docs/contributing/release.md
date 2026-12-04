@@ -109,25 +109,6 @@ Packaged / release builds are unaffected — the gate only applies in DEV. End-t
 
 **Simulate Update (DEV menu):** Developer → **Simulate Update…** seeds a fake pending release (`99.0.0`) in memory — update toast, What's New (with a simulation banner), download progress, then a window **reload** (not process `relaunch`, so `tauri dev` keeps running). It never contacts the live updater endpoint or unpacks a real build. Retrigger anytime after reload.
 
-## Devices and `SPIRAL_ENABLE_DEVICES`
-
-Settings › Devices (the library host that serves the library to paired phones on the LAN) is **off in release builds** until there are clients to pair. Debug builds (`npm run dev`, `dev:agent`, `tauri dev`) always have it.
-
-To ship it in a release build, set the flag **when building**:
-
-```bash
-SPIRAL_ENABLE_DEVICES=1 npm run tauri build
-```
-
-(`true` also works.) It's read at compile time by the Rust backend (`src-tauri/src/library_host/gate.rs`), so it changes the binary, not the running app; Cargo rebuilds when it changes. The release workflows leave it unset.
-
-Without it, the host code is still compiled in, but:
-
-- Settings › Devices has no nav entry and no section. The frontend asks the backend (`get_devices_available`) rather than reading its own flag.
-- The host never starts, even if `settings.json` has `libraryHost.enabled: true` from a dev build. That setting is left as it is.
-- No `host/` folder is created, no port is opened, and nothing is advertised over Bonjour.
-- Every other devices command refuses with `{ kind: "disabled" }`.
-
 ## What you don’t do by hand
 
 - Don’t bump versions in a feature PR — release-please owns that.
