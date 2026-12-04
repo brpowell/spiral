@@ -39,28 +39,22 @@ use tokio::sync::watch;
 pub const DEVICES_FILE: &str = "devices.db";
 
 /// The schema version this build writes, in `PRAGMA user_version`.
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 1;
 
-/// Each version's changes, in order: `MIGRATIONS[n]` takes a database from
-/// version `n` to `n + 1`. Append only.
-const MIGRATIONS: [&str; SCHEMA_VERSION as usize] = [
-    // 1: the devices.
-    "
+/// `install_id` is the id a device sends when it pairs, so it can pair
+/// again in place.
+const SCHEMA: &str = "
 CREATE TABLE devices (
     id TEXT PRIMARY KEY NOT NULL,
     name TEXT NOT NULL,
     token_sha256 BLOB NOT NULL UNIQUE CHECK (length(token_sha256) = 32),
     created_at_ms INTEGER NOT NULL,
-    last_seen_at_ms INTEGER
+    last_seen_at_ms INTEGER,
+    install_id TEXT
 );
-",
-    // 2: the install id a device sends, so it can pair again in place.
-    "
-ALTER TABLE devices ADD COLUMN install_id TEXT;
 CREATE UNIQUE INDEX devices_install_id ON devices (install_id)
     WHERE install_id IS NOT NULL;
-",
-];
+";
 
 /// How stale a device's stored last-seen time may get. Requests within
 /// this of the last write don't write again.
@@ -588,25 +582,22 @@ fn is_name_or_numbered(current: &str, name: &str) -> bool {
 
 fn migrate(conn: &Connection, path: &Path) -> Result<(), DeviceStoreError> {
     let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-    if !(0..=SCHEMA_VERSION).contains(&version) {
-        return Err(DeviceStoreError::NewerSchema {
+    match version {
+        0 => {
+            conn.execute_batch(&format!(
+                "BEGIN IMMEDIATE; {SCHEMA} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+            ))
+            .inspect_err(|_| {
+                let _ = conn.execute_batch("ROLLBACK");
+            })?;
+            Ok(())
+        }
+        SCHEMA_VERSION => Ok(()),
+        version => Err(DeviceStoreError::NewerSchema {
             path: path.to_path_buf(),
             version,
-        });
+        }),
     }
-    if version == SCHEMA_VERSION {
-        return Ok(());
-    }
-    // Every step from here in one transaction: a failure leaves the file as
-    // it was.
-    let steps = MIGRATIONS[version as usize..].concat();
-    conn.execute_batch(&format!(
-        "BEGIN IMMEDIATE; {steps} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
-    ))
-    .inspect_err(|_| {
-        let _ = conn.execute_batch("ROLLBACK");
-    })?;
-    Ok(())
 }
 
 fn load_index(conn: &Connection) -> Result<HashMap<[u8; 32], Indexed>, DeviceStoreError> {
@@ -1004,36 +995,6 @@ mod tests {
         let third = store.issue("iPhone", Some(&install_id("phone-1"))).unwrap();
         assert!(!third.replaced);
         assert_eq!(store.list().unwrap().len(), 3);
-    }
-
-    #[test]
-    fn a_version_1_store_gains_install_ids_and_keeps_its_devices() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(DEVICES_FILE);
-        // A store as version 1 wrote it, with one device.
-        {
-            let store = DeviceStore::open(dir.path()).unwrap();
-            store.issue("iPhone", None).unwrap();
-            store
-                .conn()
-                .execute_batch(
-                    "DROP INDEX devices_install_id; \
-                     ALTER TABLE devices DROP COLUMN install_id; \
-                     PRAGMA user_version = 1;",
-                )
-                .unwrap();
-        }
-        let store = DeviceStore::open(dir.path()).unwrap();
-        let version: i64 = store
-            .conn()
-            .query_row("PRAGMA user_version", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(version, SCHEMA_VERSION);
-        assert_eq!(store.list().unwrap().len(), 1);
-        let phone = install_id("phone-1");
-        store.issue("iPhone", Some(&phone)).unwrap();
-        assert!(store.issue("iPhone", Some(&phone)).unwrap().replaced);
-        assert!(path.exists());
     }
 
     #[test]
