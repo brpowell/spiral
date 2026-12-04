@@ -10,9 +10,10 @@
 //! the command line, where other processes could read it. There is no
 //! default, and it must be at least 22 characters (128 bits as base64).
 //!
-//! With `--pair`, devices pair over `POST /v1/pair` and are kept in
-//! `devices.db` in the identity folder. A pairing window opens at start-up
-//! and its invite URI is printed; each request is confirmed on stdin. Paired
+//! With `--pair`, devices pair over `POST /v1/pair` and `POST /v1/pair/wait`
+//! and are kept in `devices.db` in the identity folder. A pairing window
+//! opens at start-up and its invite URI is printed; each claim is confirmed
+//! on stdin, and a device has as long as the user to send its wait. Paired
 //! devices' tokens work, and so does the dev token if one is set (it is
 //! optional then): a request may present either.
 //! With `--advertise`, it advertises itself over Bonjour as `_spiral._tcp`
@@ -28,8 +29,8 @@
 
 use spiral_host_api::{
     router, serve_tls, AdvertiseConfig, Advertiser, AuthFuture, Authenticator, ConfirmFuture,
-    DevTokenAuth, DeviceAuth, DeviceStore, HostApi, HostIdentity, Pairing, PairingConfirm,
-    PairingWindow, ServeConfig, SqliteHostLibrary,
+    DevTokenAuth, DeviceAuth, DeviceStore, HostApi, HostIdentity, Pairing, PairingConfig,
+    PairingConfirm, PairingWindow, ServeConfig, SqliteHostLibrary,
 };
 use spiral_sync::PairingInvite;
 use std::ffi::OsString;
@@ -286,7 +287,12 @@ fn pairing_api(
     token: Option<String>,
 ) -> Result<HostApi, String> {
     let devices = Arc::new(DeviceStore::open(&args.identity_dir).map_err(|e| e.to_string())?);
-    let window = Arc::new(PairingWindow::default());
+    // A person with curl may take a while between the claim and the wait.
+    let config = PairingConfig::default();
+    let window = Arc::new(PairingWindow::new(PairingConfig {
+        wait_timeout: config.confirm_timeout,
+        ..config
+    }));
     let opened = window
         .open()
         .map_err(|e| format!("can't open a pairing window: {e}"))?;
@@ -308,13 +314,18 @@ fn pairing_api(
         window.config().window_ttl.as_secs()
     );
     println!("invite: {}", invite.to_uri());
+    let curl = format!(
+        "curl -sk --pinnedpubkey '{}' -H 'Content-Type: application/json'",
+        identity.curl_pin()
+    );
+    let addr = args.addr;
+    println!("pair with curl: claim, then wait for your answer here");
+    println!("  SECRET='{}'", opened.secret.to_base64url());
     println!(
-        "pair with curl: curl -k --pinnedpubkey '{}' -H 'Content-Type: application/json' \
-         -d '{{\"secret\":\"{}\",\"device_name\":\"curl\",\"nonce\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}}' \
-         https://{}/v1/pair",
-        identity.curl_pin(),
-        opened.secret.to_base64url(),
-        args.addr
+        r#"  ATTEMPT=$({curl} -d "{{\"secret\":\"$SECRET\",\"device_name\":\"curl\",\"nonce\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}}" https://{addr}/v1/pair | sed -E 's/.*"attempt":"([^"]+)".*/\1/')"#
+    );
+    println!(
+        r#"  {curl} -d "{{\"secret\":\"$SECRET\",\"attempt\":\"$ATTEMPT\"}}" https://{addr}/v1/pair/wait"#
     );
     let auth = DevHostAuth {
         devices: DeviceAuth::new(Arc::clone(&devices)),

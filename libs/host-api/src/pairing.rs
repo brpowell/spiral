@@ -3,43 +3,56 @@
 //!
 //! The window is closed by default. The host opens it while the user has
 //! "Add device" open; [`PairingWindow::open`] makes a fresh one-time secret
-//! for the QR code (a [`PairingInvite`](spiral_sync::PairingInvite)). A
-//! device that presents the secret to `POST /v1/pair` waits while the host
-//! asks the user through [`PairingConfirm`], and gets a token if they
-//! approve.
+//! for the QR code (a [`PairingInvite`](spiral_sync::PairingInvite)).
 //!
-//! The window closes when it expires, once a device presents the right
-//! secret and the user answers, after too many wrong secrets, or when the
-//! host closes it. Opening it again replaces the secret. A UI follows it
-//! with [`PairingWindow::subscribe`], which also says why it closed
+//! Pairing takes two requests. A device claims the window with the secret
+//! (`POST /v1/pair`): the host asks the user through [`PairingConfirm`] at
+//! once and answers with its own nonce for the check code and an attempt id.
+//! The device then shows the code and waits (`POST /v1/pair/wait`, with the
+//! secret and the attempt) for the user's answer, and gets a token if they
+//! approve. The question runs in a task of its own between the two, so the
+//! device's wait only collects its answer.
+//!
+//! The window closes when it expires, once a device claims it and the user
+//! answers, when a second request presents the secret while it confirms
+//! (the code leaked: [`CloseReason::Contested`]), or when the host closes it.
+//! Wrong secrets never close it: the secret has 256 bits, so a cap on them
+//! would add nothing and only let anyone on the LAN close it. Opening it
+//! again replaces the secret. A UI follows it with
+//! [`PairingWindow::subscribe`], which also says why it closed
 //! ([`CloseReason`]).
 
 use crate::devices::DeviceStore;
 use ring::rand::{SecureRandom, SystemRandom};
-use spiral_sync::{PairRefusedReason, PairingSecret};
+use spiral_sync::{
+    pairing_check_code, DeviceInstallId, PairClaimResponse, PairRefusedReason, PairRequest,
+    PairingAttempt, PairingNonce, PairingSecret,
+};
 use std::fmt;
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
 
 /// How long a pairing window stays open, how long the user has to confirm,
-/// and how many wrong secrets close it.
+/// and how long a device has to start waiting after its claim.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PairingConfig {
     /// From [`PairingWindow::open`] until the window closes unused.
     pub window_ttl: Duration,
-    /// How long a device that presented the right secret waits for the
-    /// user's answer. No answer in time is a decline. It runs from the
-    /// moment the secret is accepted, so it may end after `window_ttl`.
+    /// How long the host waits for the user's answer once a device claimed
+    /// the window. No answer in time is a decline. It runs from the claim,
+    /// so it may end after `window_ttl`.
     pub confirm_timeout: Duration,
-    /// Wrong secrets that close the window. The secret has 256 bits, so
-    /// guessing can't work; the cap stops a peer from hammering the window
-    /// while it's open.
-    pub max_wrong_secrets: u32,
+    /// How long after its claim a device has to start waiting for the
+    /// answer (`POST /v1/pair/wait`). A device that doesn't is treated as
+    /// gone: the question is dropped and the window closes as
+    /// [`CloseReason::DeviceLeft`]. A device that got the answer to its
+    /// claim waits straight away, so this only catches one that never will.
+    pub wait_timeout: Duration,
 }
 
 impl Default for PairingConfig {
@@ -47,7 +60,7 @@ impl Default for PairingConfig {
         PairingConfig {
             window_ttl: Duration::from_secs(120),
             confirm_timeout: Duration::from_secs(60),
-            max_wrong_secrets: 5,
+            wait_timeout: Duration::from_secs(10),
         }
     }
 }
@@ -70,7 +83,7 @@ pub enum WindowStatus {
     Open {
         expires_at: Instant,
     },
-    /// A device presented the secret and the host is asking the user.
+    /// A device claimed the window and the host is asking the user.
     Confirming,
 }
 
@@ -80,16 +93,15 @@ pub enum CloseReason {
     /// Its time ran out before a device presented the secret. Only noticed
     /// when something reads the window, such as [`PairingWindow::status`].
     Expired,
-    /// [`max_wrong_secrets`](PairingConfig::max_wrong_secrets) wrong secrets.
-    TooManyWrongSecrets,
-    /// A device presented the secret, the user approved, and it was stored.
+    /// A device claimed the window, the user approved, and it was stored.
     Paired,
-    /// A device presented the secret and the user declined.
+    /// A device claimed the window and the user declined.
     Declined,
-    /// A device presented the secret and the user didn't answer within
+    /// A device claimed the window and the user didn't answer within
     /// [`confirm_timeout`](PairingConfig::confirm_timeout).
     NotConfirmed,
-    /// A device presented the secret, then went away before it was paired.
+    /// A device claimed the window, then went away before it was paired, or
+    /// never waited for the answer.
     DeviceLeft,
     /// The user approved, but the device couldn't be stored.
     Failed,
@@ -100,6 +112,10 @@ pub enum CloseReason {
     /// the host again, and nothing was paired.
     /// [`WindowState::device_id`] says which.
     Reconnected,
+    /// While a claim was being confirmed, another request presented the
+    /// secret too: someone else has the code. The question was dropped and
+    /// both requests refused, so the user can't approve the wrong device.
+    Contested,
 }
 
 /// A window's status, with what a UI needs to follow it: sent by
@@ -119,30 +135,72 @@ pub struct WindowState {
     pub device_id: Option<Arc<str>>,
 }
 
-/// Why a device's attempt was refused.
+/// Why a device's claim was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ClaimError {
     /// No window is open, or it just expired.
     Closed,
-    /// Not the secret. It counts toward the cap.
+    /// Not the secret.
     WrongSecret,
-    /// The secret being confirmed right now: another request with it is
-    /// waiting for the user. Only a holder of the secret learns this.
-    Busy,
+    /// The secret of the claim being confirmed right now: someone else has
+    /// the code. The window closed as [`CloseReason::Contested`]. Only a
+    /// holder of the secret learns this.
+    Contested,
 }
+
+/// Why a wait for an answer was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WaitError {
+    /// Not the secret of the latest claim, or no claim at all, or the right
+    /// secret with an unknown attempt once the window has moved on. To a
+    /// request without the secret this looks like any other 401.
+    Unknown,
+    /// The right secret but another attempt, while the claim confirms: as
+    /// for a second claim, the window closed as [`CloseReason::Contested`].
+    Contested,
+    /// This attempt already has a request waiting for it.
+    AlreadyWaiting,
+}
+
+/// What the task asking the user hands the request waiting for it.
+pub(crate) type Outcome = Result<Approved, PairRefusedReason>;
+
+/// The user approved a claim: what the waiting request needs to store the
+/// device.
+pub(crate) struct Approved {
+    pub approval: Approval,
+    /// Cleaned already.
+    pub name: String,
+    pub install_id: Option<DeviceInstallId>,
+}
+
+/// Where the task asking the user sends its [`Outcome`].
+type Waiter = oneshot::Sender<Outcome>;
+
+/// A request waiting for an attempt's answer, handed to the attempt's task.
+pub(crate) type Attach = oneshot::Sender<Waiter>;
 
 enum Phase {
     Closed,
     Open {
         secret: [u8; 32],
         expires_at: Instant,
-        wrong: u32,
     },
-    /// The secret was presented; kept so a repeat of it can be told apart
-    /// from a wrong one.
+    /// A device claimed the window. The secret is kept so a repeat of it
+    /// can be told apart from a wrong one.
     Confirming {
         secret: [u8; 32],
     },
+}
+
+/// The latest claim, kept past the window's close so its device can still
+/// collect the answer.
+struct Attempt {
+    generation: u64,
+    secret: [u8; 32],
+    id: [u8; 32],
+    /// Taken by the first wait for it.
+    attach: Option<Attach>,
 }
 
 struct State {
@@ -153,6 +211,8 @@ struct State {
     close_reason: Option<CloseReason>,
     /// [`WindowState::device_id`].
     closed_by: Option<Arc<str>>,
+    /// The latest claim. Replaced by the next claim.
+    attempt: Option<Attempt>,
 }
 
 impl State {
@@ -179,6 +239,17 @@ impl State {
     /// reopened since.
     fn is_claimed_by(&self, generation: u64) -> bool {
         self.generation == generation && matches!(self.phase, Phase::Confirming { .. })
+    }
+
+    /// What to tell a device whose claim on `generation` lost the window
+    /// before it was paired: [`PairRefusedReason::Contested`] if someone
+    /// else presented the secret, else [`PairRefusedReason::WindowClosed`].
+    fn left_reason(&self, generation: u64) -> PairRefusedReason {
+        if self.generation == generation && self.close_reason == Some(CloseReason::Contested) {
+            PairRefusedReason::Contested
+        } else {
+            PairRefusedReason::WindowClosed
+        }
     }
 }
 
@@ -215,6 +286,7 @@ impl PairingWindow {
             generation: 0,
             close_reason: None,
             closed_by: None,
+            attempt: None,
         };
         PairingWindow {
             config,
@@ -241,18 +313,11 @@ impl PairingWindow {
     /// working, and a device waiting for confirmation under it will be
     /// refused whatever the user answers.
     pub fn open(&self) -> io::Result<OpenedWindow> {
-        let mut secret = [0u8; 32];
-        self.random
-            .fill(&mut secret)
-            .map_err(|_| io::Error::other("the system random number generator failed"))?;
+        let secret = self.random_32()?;
         let expires_at = Instant::now() + self.config.window_ttl;
         let mut state = self.state();
         state.generation += 1;
-        state.phase = Phase::Open {
-            secret,
-            expires_at,
-            wrong: 0,
-        };
+        state.phase = Phase::Open { secret, expires_at };
         state.close_reason = None;
         state.closed_by = None;
         self.publish(&state);
@@ -296,51 +361,95 @@ impl PairingWindow {
     }
 
     /// Checks `presented` against the secret, in constant time. The right
-    /// secret is consumed at once: the window moves to confirming, and
-    /// closes when the returned [`Claim`] is answered or dropped. While it
-    /// confirms, the same secret again is [`ClaimError::Busy`] and any other
-    /// is [`ClaimError::Closed`], without counting toward the cap.
+    /// secret is consumed at once: the window moves to confirming, with a
+    /// fresh attempt id and host nonce, and closes when the returned
+    /// [`Claim`] is answered or dropped. While it confirms, the same secret
+    /// again closes it as [`CloseReason::Contested`] and is
+    /// [`ClaimError::Contested`]; any other is [`ClaimError::Closed`]. A
+    /// wrong secret never closes an open window.
     pub(crate) fn claim(self: &Arc<Self>, presented: &PairingSecret) -> Result<Claim, ClaimError> {
+        // Drawn before the lock, and spent only by a right secret.
+        let id = self.random_32().map_err(|_| ClaimError::Closed)?;
+        let host_nonce = self.random_32().map_err(|_| ClaimError::Closed)?;
         let mut state = self.state();
         self.expire(&mut state);
-        let max_wrong = self.config.max_wrong_secrets;
-        match &mut state.phase {
+        match &state.phase {
             Phase::Closed => Err(ClaimError::Closed),
             Phase::Confirming { secret } => {
                 if constant_time_eq::constant_time_eq_32(secret, presented.as_bytes()) {
-                    Err(ClaimError::Busy)
+                    self.contest(&mut state);
+                    Err(ClaimError::Contested)
                 } else {
                     Err(ClaimError::Closed)
                 }
             }
-            Phase::Open { secret, wrong, .. } => {
-                if constant_time_eq::constant_time_eq_32(secret, presented.as_bytes()) {
-                    let secret = *secret;
-                    state.phase = Phase::Confirming { secret };
-                    self.publish(&state);
-                    Ok(Claim {
-                        window: Arc::clone(self),
-                        generation: state.generation,
-                        finished: false,
-                    })
-                } else {
-                    *wrong += 1;
-                    if *wrong >= max_wrong {
-                        tracing::warn!(attempts = *wrong, "too many wrong pairing secrets");
-                        state.close(CloseReason::TooManyWrongSecrets);
-                        self.publish(&state);
-                    }
-                    Err(ClaimError::WrongSecret)
+            Phase::Open { secret, .. } => {
+                if !constant_time_eq::constant_time_eq_32(secret, presented.as_bytes()) {
+                    return Err(ClaimError::WrongSecret);
                 }
+                let secret = *secret;
+                let (attach, attached) = oneshot::channel();
+                state.phase = Phase::Confirming { secret };
+                state.attempt = Some(Attempt {
+                    generation: state.generation,
+                    secret,
+                    id,
+                    attach: Some(attach),
+                });
+                self.publish(&state);
+                Ok(Claim {
+                    window: Arc::clone(self),
+                    generation: state.generation,
+                    attempt: id,
+                    host_nonce,
+                    attached: Some(attached),
+                    finished: false,
+                })
             }
         }
+    }
+
+    /// A device waits for the answer to its claim, presenting the secret and
+    /// the attempt id it got for it. Both are checked in constant time.
+    /// Returns where to hand the waiting request to the claim's task.
+    ///
+    /// The right secret with another attempt id, while the claim confirms,
+    /// is a second holder of the secret: the window closes as
+    /// [`CloseReason::Contested`]. The attempt outlives the window's close,
+    /// so a device can collect a refusal that came before it waited.
+    pub(crate) fn wait_for(
+        &self,
+        presented: &PairingSecret,
+        attempt: &PairingAttempt,
+    ) -> Result<Attach, WaitError> {
+        let mut state = self.state();
+        self.expire(&mut state);
+        let Some(current) = state.attempt.as_mut() else {
+            return Err(WaitError::Unknown);
+        };
+        let secret_ok =
+            constant_time_eq::constant_time_eq_32(&current.secret, presented.as_bytes());
+        let id_ok = constant_time_eq::constant_time_eq_32(&current.id, attempt.as_bytes());
+        if !secret_ok {
+            return Err(WaitError::Unknown);
+        }
+        if !id_ok {
+            let generation = current.generation;
+            if state.is_claimed_by(generation) {
+                self.contest(&mut state);
+                return Err(WaitError::Contested);
+            }
+            return Err(WaitError::Unknown);
+        }
+        current.attach.take().ok_or(WaitError::AlreadyWaiting)
     }
 
     /// A paired device, `device_id`, scanned the code to find the host again
     /// and presents the secret with its own token. The right secret closes
     /// the window as [`CloseReason::Reconnected`], naming the device, so the
-    /// host's UI can say it reconnected. A wrong one counts toward the cap,
-    /// as a pairing's would. A window confirming a pairing is left alone.
+    /// host's UI can say it reconnected. While a claim confirms, the right
+    /// secret means someone else has the code too: the window closes as
+    /// [`CloseReason::Contested`].
     pub(crate) fn reconnect(
         &self,
         presented: &PairingSecret,
@@ -348,26 +457,43 @@ impl PairingWindow {
     ) -> Result<(), ClaimError> {
         let mut state = self.state();
         self.expire(&mut state);
-        let max_wrong = self.config.max_wrong_secrets;
-        match &mut state.phase {
-            Phase::Closed | Phase::Confirming { .. } => Err(ClaimError::Closed),
-            Phase::Open { secret, wrong, .. } => {
+        match &state.phase {
+            Phase::Closed => Err(ClaimError::Closed),
+            Phase::Confirming { secret } => {
+                if constant_time_eq::constant_time_eq_32(secret, presented.as_bytes()) {
+                    self.contest(&mut state);
+                    Err(ClaimError::Contested)
+                } else {
+                    Err(ClaimError::Closed)
+                }
+            }
+            Phase::Open { secret, .. } => {
                 if constant_time_eq::constant_time_eq_32(secret, presented.as_bytes()) {
                     state.close(CloseReason::Reconnected);
                     state.closed_by = Some(device_id.into());
                     self.publish(&state);
                     Ok(())
                 } else {
-                    *wrong += 1;
-                    if *wrong >= max_wrong {
-                        tracing::warn!(attempts = *wrong, "too many wrong pairing secrets");
-                        state.close(CloseReason::TooManyWrongSecrets);
-                        self.publish(&state);
-                    }
                     Err(ClaimError::WrongSecret)
                 }
             }
         }
+    }
+
+    /// Closes a confirming window as [`CloseReason::Contested`]. The claim's
+    /// task sees it leave, drops the question and refuses its device.
+    fn contest(&self, state: &mut State) {
+        tracing::warn!("a second request presented the pairing secret; closing the window");
+        state.close(CloseReason::Contested);
+        self.publish(state);
+    }
+
+    fn random_32(&self) -> io::Result<[u8; 32]> {
+        let mut bytes = [0u8; 32];
+        self.random
+            .fill(&mut bytes)
+            .map_err(|_| io::Error::other("the system random number generator failed"))?;
+        Ok(bytes)
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -397,6 +523,11 @@ impl PairingWindow {
         self.state().is_claimed_by(generation)
     }
 
+    /// See [`State::left_reason`].
+    fn left_reason(&self, generation: u64) -> PairRefusedReason {
+        self.state().left_reason(generation)
+    }
+
     /// Closes the window `generation` opened, if it still confirms.
     fn close_claimed(&self, generation: u64, reason: CloseReason) -> bool {
         let mut state = self.state();
@@ -409,10 +540,15 @@ impl PairingWindow {
     }
 }
 
-/// A device's accepted secret, while the user decides.
+/// A device's accepted claim, while the user decides.
 pub(crate) struct Claim {
     window: Arc<PairingWindow>,
     generation: u64,
+    attempt: [u8; 32],
+    host_nonce: [u8; 32],
+    /// Where the request waiting for this claim arrives. Taken by the task
+    /// that asks the user.
+    attached: Option<oneshot::Receiver<Waiter>>,
     finished: bool,
 }
 
@@ -423,14 +559,15 @@ pub(crate) enum Answer {
     Declined,
     /// No answer within [`confirm_timeout`](PairingConfig::confirm_timeout).
     TimedOut,
-    /// The host closed or reopened the window first (see
-    /// [`Claim::window_left`]).
+    /// The host closed or reopened the window first, or another request
+    /// contested it (see [`Claim::window_left`]).
     WindowLeft,
 }
 
 impl Claim {
     /// Resolves once the window is no longer this claim's: the host closed
-    /// or reopened it. A pairing waiting for the user stops waiting then.
+    /// or reopened it, or a second request contested it. A pairing waiting
+    /// for the user stops waiting then.
     pub async fn window_left(&self) {
         let mut changes = self.window.subscribe();
         let _ = changes
@@ -443,9 +580,10 @@ impl Claim {
     /// Settles the answer. A decline, or no answer, closes the window with
     /// that reason. An approval keeps it busy, and returns the [`Approval`]
     /// that stores the device and closes it. `Err` says why the pairing must
-    /// not go on. An approval for a window the host closed or reopened since
-    /// the secret was accepted is [`PairRefusedReason::WindowClosed`], and
-    /// so is no answer: the host moved on before time ran out. A decline is
+    /// not go on. An approval for a window that was closed, reopened or
+    /// contested since the claim is [`PairRefusedReason::Contested`] if
+    /// contested and [`PairRefusedReason::WindowClosed`] otherwise, and so
+    /// is no answer: the window moved on before time ran out. A decline is
     /// [`PairRefusedReason::Declined`] either way: the user said no.
     pub fn answer(mut self, answer: Answer) -> Result<Approval, PairRefusedReason> {
         self.finished = true;
@@ -458,23 +596,23 @@ impl Claim {
                         settled: false,
                     });
                 }
-                return Err(PairRefusedReason::WindowClosed);
+                return Err(self.window.left_reason(self.generation));
             }
             Answer::Declined => (CloseReason::Declined, PairRefusedReason::Declined),
             Answer::TimedOut => (CloseReason::NotConfirmed, PairRefusedReason::TimedOut),
-            Answer::WindowLeft => return Err(PairRefusedReason::WindowClosed),
+            Answer::WindowLeft => return Err(self.window.left_reason(self.generation)),
         };
         let current = self.window.close_claimed(self.generation, reason);
         if !current && answer == Answer::TimedOut {
-            return Err(PairRefusedReason::WindowClosed);
+            return Err(self.window.left_reason(self.generation));
         }
         Err(refused)
     }
 }
 
 impl Drop for Claim {
-    /// The request went away (the client disconnected, or the request timed
-    /// out) before it finished: close the window so it doesn't stay busy.
+    /// The device went away (its wait disconnected, or never came) before
+    /// the claim was answered: close the window so it doesn't stay busy.
     fn drop(&mut self) {
         if !self.finished {
             self.window
@@ -494,8 +632,9 @@ pub(crate) struct Approval {
 /// Why [`Approval::store`] stored nothing.
 #[derive(Debug)]
 pub(crate) enum StoreError<E> {
-    /// The host closed or reopened the window since the secret was accepted.
-    WindowClosed,
+    /// The window was closed, reopened or contested since the claim. Says
+    /// what to tell the device.
+    Refused(PairRefusedReason),
     /// Storing failed. The window closed as [`CloseReason::Failed`].
     Failed(E),
 }
@@ -512,7 +651,7 @@ impl Approval {
         self.settled = true;
         let mut state = self.window.state();
         if !state.is_claimed_by(self.generation) {
-            return Err(StoreError::WindowClosed);
+            return Err(StoreError::Refused(state.left_reason(self.generation)));
         }
         let stored = store();
         state.close(if stored.is_ok() {
@@ -522,6 +661,14 @@ impl Approval {
         });
         self.window.publish(&state);
         stored.map_err(StoreError::Failed)
+    }
+
+    /// The user approved, but no device came to wait for the answer: close
+    /// the window as [`CloseReason::DeviceLeft`].
+    fn abandon(mut self) {
+        self.settled = true;
+        self.window
+            .close_claimed(self.generation, CloseReason::DeviceLeft);
     }
 }
 
@@ -540,15 +687,18 @@ pub type ConfirmFuture<'a> = Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
 /// Asks the user whether a device may pair, such as by showing
 /// "Pair <name>?" on the host with the check code. The host implements it.
 ///
-/// Resolve `true` to approve. The future is dropped unanswered when
-/// [`confirm_timeout`](PairingConfig::confirm_timeout) passes or the device
-/// disconnects: dismiss the prompt then. The name is already cleaned
+/// It is called as soon as a device claims the window. Resolve `true` to
+/// approve. The future is dropped unanswered when
+/// [`confirm_timeout`](PairingConfig::confirm_timeout) passes, the device
+/// disconnects or never waits for the answer, or the window closes (another
+/// request contested it, or the host closed it): dismiss the prompt then.
+/// The name is already cleaned
 /// ([`clean_device_name`](spiral_sync::clean_device_name)), but it comes from
 /// the device: show it as plain text.
 ///
-/// `check_code` is the [`pairing_check_code`](spiral_sync::pairing_check_code)
-/// of this request: 4 digits the device shows too. Show it with the question,
-/// so the user can see the request is from the device in their hand.
+/// `check_code` is the [`pairing_check_code`] of this claim: 4 digits the
+/// device shows too. Show it with the question, so the user can see the
+/// request is from the device in their hand.
 pub trait PairingConfirm: Send + Sync + 'static {
     fn confirm<'a>(&'a self, device_name: &'a str, check_code: &'a str) -> ConfirmFuture<'a>;
 }
@@ -594,6 +744,129 @@ impl Pairing {
             host_name: host_name.into(),
         }
     }
+
+    /// Claims the window for a device whose name is cleaned already, and
+    /// asks the user at once, in a task of its own. The answer to send the
+    /// device: the attempt to wait for and the host's nonce. Needs a Tokio
+    /// runtime.
+    pub(crate) fn claim(
+        &self,
+        request: &PairRequest,
+        name: String,
+    ) -> Result<PairClaimResponse, ClaimError> {
+        let mut claim = self.window.claim(&request.secret)?;
+        let host_nonce = PairingNonce::from_bytes(claim.host_nonce);
+        // Only now, with the secret checked: the code is a hash of it.
+        let check_code = pairing_check_code(&request.secret, &request.nonce, &host_nonce);
+        let attached = claim.attached.take().expect("a new claim has its receiver");
+        let response = PairClaimResponse {
+            attempt: PairingAttempt::from_bytes(claim.attempt),
+            host_nonce,
+        };
+        tracing::info!(device = %name, "pairing secret accepted, asking the host to confirm");
+        tokio::spawn(ask(
+            claim,
+            attached,
+            Arc::clone(&self.confirm),
+            name,
+            request.install_id.clone(),
+            check_code,
+        ));
+        Ok(response)
+    }
+}
+
+/// The task between a claim and its answer. It asks the user, and hands the
+/// outcome to the device's wait once both have come. It gives up, dropping
+/// the question, when:
+///
+/// - the user doesn't answer within the confirm timeout (a decline);
+/// - the window closes, is reopened or is contested (refused at once);
+/// - the device's wait disconnects, or doesn't come within the wait timeout
+///   (the window closes as [`CloseReason::DeviceLeft`]).
+async fn ask(
+    claim: Claim,
+    mut attached: oneshot::Receiver<Waiter>,
+    confirm: Arc<dyn PairingConfirm>,
+    name: String,
+    install_id: Option<DeviceInstallId>,
+    check_code: String,
+) {
+    let config = claim.window.config().clone();
+    let wait_deadline = Instant::now() + config.wait_timeout;
+    let mut waiter: Option<Waiter> = None;
+    let mut prompt = Box::pin(tokio::time::timeout(
+        config.confirm_timeout,
+        confirm.confirm(&name, &check_code),
+    ));
+    let answer = loop {
+        tokio::select! {
+            answered = &mut prompt => break match answered {
+                Ok(true) => Answer::Approved,
+                Ok(false) => Answer::Declined,
+                Err(_) => Answer::TimedOut,
+            },
+            () = claim.window_left() => break Answer::WindowLeft,
+            arrived = &mut attached, if waiter.is_none() => match arrived {
+                Ok(arrived) => waiter = Some(arrived),
+                // A newer claim replaced this one: nothing can wait for it.
+                Err(_) => return,
+            },
+            () = tokio::time::sleep_until(wait_deadline), if waiter.is_none() => {
+                tracing::info!(device = %name, "the device never waited for its answer");
+                return;
+            }
+            () = gone(&mut waiter) => {
+                tracing::info!(device = %name, "the device stopped waiting");
+                return;
+            }
+        }
+    };
+    // Dismisses the prompt, if it is still up.
+    drop(prompt);
+    let outcome = match claim.answer(answer) {
+        Ok(approval) => Ok(Approved {
+            approval,
+            name,
+            install_id,
+        }),
+        Err(reason) => {
+            tracing::info!(device = %name, ?reason, "pairing refused");
+            Err(reason)
+        }
+    };
+    let waiter = match waiter {
+        Some(waiter) => waiter,
+        // Answered before the device waited: hold the outcome for it.
+        None => {
+            let arrived = tokio::select! {
+                arrived = attached => arrived.ok(),
+                () = tokio::time::sleep_until(wait_deadline) => None,
+            };
+            match arrived {
+                Some(waiter) => waiter,
+                None => return abandon(outcome),
+            }
+        }
+    };
+    if let Err(outcome) = waiter.send(outcome) {
+        abandon(outcome);
+    }
+}
+
+/// Completes once the waiting request, if there is one, went away.
+async fn gone(waiter: &mut Option<Waiter>) {
+    match waiter {
+        Some(waiter) => waiter.closed().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// No device took the outcome: an approval closes the window as left.
+fn abandon(outcome: Outcome) {
+    if let Ok(approved) = outcome {
+        approved.approval.abandon();
+    }
 }
 
 impl fmt::Debug for Pairing {
@@ -626,6 +899,10 @@ mod tests {
         approval.store(|| Ok(()))
     }
 
+    fn attempt_of(claim: &Claim) -> PairingAttempt {
+        PairingAttempt::from_bytes(claim.attempt)
+    }
+
     #[test]
     fn a_new_window_is_closed() {
         let window = window(PairingConfig::default());
@@ -639,10 +916,6 @@ mod tests {
         let opened = window.open().unwrap();
         let claim = window.claim(&opened.secret).unwrap();
         assert_eq!(window.status(), WindowStatus::Confirming);
-        assert!(matches!(
-            window.claim(&opened.secret),
-            Err(ClaimError::Busy)
-        ));
         // Without the secret, confirming looks the same as closed.
         assert!(matches!(window.claim(&wrong()), Err(ClaimError::Closed)));
         assert!(store(claim.answer(Answer::Approved).unwrap()).is_ok());
@@ -651,6 +924,128 @@ mod tests {
             window.claim(&opened.secret),
             Err(ClaimError::Closed)
         ));
+    }
+
+    #[test]
+    fn each_claim_gets_a_fresh_attempt_and_host_nonce() {
+        let window = window(PairingConfig::default());
+        let first = window.open().unwrap();
+        let a = window.claim(&first.secret).unwrap();
+        let second = window.open().unwrap();
+        let b = window.claim(&second.secret).unwrap();
+        assert_ne!(a.attempt, b.attempt);
+        assert_ne!(a.host_nonce, b.host_nonce);
+        assert_ne!(a.attempt, a.host_nonce);
+    }
+
+    /// M1(a): someone who saw the code claims first. The real device's claim
+    /// then contests the window: it closes, and both are refused, so the
+    /// user is never left approving the first one.
+    #[test]
+    fn a_second_claim_with_the_secret_contests_the_window() {
+        let window = window(PairingConfig::default());
+        let opened = window.open().unwrap();
+        let first = window.claim(&opened.secret).unwrap();
+        assert!(matches!(
+            window.claim(&opened.secret),
+            Err(ClaimError::Contested)
+        ));
+        assert_eq!(window.status(), WindowStatus::Closed);
+        assert_eq!(reason(&window), Some(CloseReason::Contested));
+        // The first claim is refused whatever the user answers, as
+        // contested.
+        assert_eq!(
+            first.answer(Answer::Approved).err(),
+            Some(PairRefusedReason::Contested)
+        );
+        assert_eq!(reason(&window), Some(CloseReason::Contested));
+    }
+
+    #[test]
+    fn a_contest_after_approval_stores_nothing() {
+        let window = window(PairingConfig::default());
+        let opened = window.open().unwrap();
+        let approval = window
+            .claim(&opened.secret)
+            .unwrap()
+            .answer(Answer::Approved)
+            .unwrap();
+        assert!(matches!(
+            window.claim(&opened.secret),
+            Err(ClaimError::Contested)
+        ));
+        let mut called = false;
+        let stored = approval.store(|| {
+            called = true;
+            Ok::<_, ()>(())
+        });
+        assert!(matches!(
+            stored,
+            Err(StoreError::Refused(PairRefusedReason::Contested))
+        ));
+        assert!(!called);
+    }
+
+    #[test]
+    fn a_wait_needs_the_secret_and_its_attempt() {
+        let window = window(PairingConfig::default());
+        assert!(matches!(
+            window.wait_for(&wrong(), &PairingAttempt::from_bytes([1; 32])),
+            Err(WaitError::Unknown)
+        ));
+        let opened = window.open().unwrap();
+        let claim = window.claim(&opened.secret).unwrap();
+        let attempt = attempt_of(&claim);
+        // A wrong secret is unknown, whatever the attempt; nothing closes.
+        assert!(matches!(
+            window.wait_for(&wrong(), &attempt),
+            Err(WaitError::Unknown)
+        ));
+        assert_eq!(window.status(), WindowStatus::Confirming);
+        assert!(window.wait_for(&opened.secret, &attempt).is_ok());
+        assert!(matches!(
+            window.wait_for(&opened.secret, &attempt),
+            Err(WaitError::AlreadyWaiting)
+        ));
+        assert_eq!(window.status(), WindowStatus::Confirming);
+        drop(claim);
+    }
+
+    #[test]
+    fn the_secret_with_another_attempt_contests_the_window() {
+        let window = window(PairingConfig::default());
+        let opened = window.open().unwrap();
+        let claim = window.claim(&opened.secret).unwrap();
+        assert!(matches!(
+            window.wait_for(&opened.secret, &PairingAttempt::from_bytes([1; 32])),
+            Err(WaitError::Contested)
+        ));
+        assert_eq!(reason(&window), Some(CloseReason::Contested));
+        // Once the window has moved on, it is only unknown.
+        assert!(matches!(
+            window.wait_for(&opened.secret, &PairingAttempt::from_bytes([2; 32])),
+            Err(WaitError::Unknown)
+        ));
+        // The claim's own device can still collect its refusal.
+        assert!(window.wait_for(&opened.secret, &attempt_of(&claim)).is_ok());
+    }
+
+    #[test]
+    fn an_attempt_from_an_older_window_never_contests_a_newer_one() {
+        let window = window(PairingConfig::default());
+        let first = window.open().unwrap();
+        let claim = window.claim(&first.secret).unwrap();
+        let _ = claim.answer(Answer::Declined);
+        let second = window.open().unwrap();
+        assert!(matches!(
+            window.wait_for(&first.secret, &PairingAttempt::from_bytes([1; 32])),
+            Err(WaitError::Unknown)
+        ));
+        assert!(matches!(window.status(), WindowStatus::Open { .. }));
+        let _ = window
+            .claim(&second.secret)
+            .unwrap()
+            .answer(Answer::Declined);
     }
 
     #[test]
@@ -698,29 +1093,27 @@ mod tests {
         assert_eq!(reason(&window), Some(CloseReason::Closed));
     }
 
+    /// M2: wrong secrets never close the window, however many.
     #[test]
-    fn too_many_wrong_secrets_close_the_window() {
-        let window = window(PairingConfig {
-            max_wrong_secrets: 3,
-            ..PairingConfig::default()
-        });
+    fn wrong_secrets_never_close_the_window() {
+        let window = window(PairingConfig::default());
         let opened = window.open().unwrap();
-        for _ in 0..2 {
+        for _ in 0..1000 {
             assert!(matches!(
                 window.claim(&wrong()),
                 Err(ClaimError::WrongSecret)
             ));
+            assert!(matches!(
+                window.reconnect(&wrong(), "dev-1"),
+                Err(ClaimError::WrongSecret)
+            ));
         }
         assert!(matches!(window.status(), WindowStatus::Open { .. }));
-        assert!(matches!(
-            window.claim(&wrong()),
-            Err(ClaimError::WrongSecret)
-        ));
-        assert_eq!(window.status(), WindowStatus::Closed);
-        assert!(matches!(
-            window.claim(&opened.secret),
-            Err(ClaimError::Closed)
-        ));
+        assert_eq!(reason(&window), None);
+        let _ = window
+            .claim(&opened.secret)
+            .unwrap()
+            .answer(Answer::Declined);
     }
 
     #[tokio::test(start_paused = true)]
@@ -842,7 +1235,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn window_left_resolves_on_close_or_reopen_only() {
+    async fn window_left_resolves_on_close_reopen_or_contest() {
         let window = window(PairingConfig::default());
         let opened = window.open().unwrap();
         let claim = window.claim(&opened.secret).unwrap();
@@ -855,6 +1248,17 @@ mod tests {
         drop(claim);
         // The new window is left alone.
         assert!(matches!(window.status(), WindowStatus::Open { .. }));
+
+        let opened = window.open().unwrap();
+        let claim = window.claim(&opened.secret).unwrap();
+        let _ = window.claim(&opened.secret);
+        tokio::time::timeout(Duration::from_secs(1), claim.window_left())
+            .await
+            .unwrap();
+        assert_eq!(
+            claim.answer(Answer::WindowLeft).err(),
+            Some(PairRefusedReason::Contested)
+        );
     }
 
     #[test]
@@ -867,14 +1271,23 @@ mod tests {
             .answer(Answer::Approved)
             .unwrap();
         assert_eq!(window.status(), WindowStatus::Confirming);
-        assert!(matches!(
-            window.claim(&opened.secret),
-            Err(ClaimError::Busy)
-        ));
         // Storing failed.
         drop(approval);
         assert_eq!(window.status(), WindowStatus::Closed);
         assert_eq!(reason(&window), Some(CloseReason::Failed));
+    }
+
+    #[test]
+    fn an_abandoned_approval_closes_the_window_as_left() {
+        let window = window(PairingConfig::default());
+        let opened = window.open().unwrap();
+        window
+            .claim(&opened.secret)
+            .unwrap()
+            .answer(Answer::Approved)
+            .unwrap()
+            .abandon();
+        assert_eq!(reason(&window), Some(CloseReason::DeviceLeft));
     }
 
     #[test]
@@ -883,17 +1296,6 @@ mod tests {
         let opened = window.open().unwrap();
         drop(window.claim(&opened.secret).unwrap());
         assert_eq!(reason(&window), Some(CloseReason::DeviceLeft));
-    }
-
-    #[test]
-    fn too_many_wrong_secrets_say_so() {
-        let window = window(PairingConfig {
-            max_wrong_secrets: 1,
-            ..PairingConfig::default()
-        });
-        window.open().unwrap();
-        let _ = window.claim(&wrong());
-        assert_eq!(reason(&window), Some(CloseReason::TooManyWrongSecrets));
     }
 
     #[tokio::test(start_paused = true)]
@@ -948,7 +1350,10 @@ mod tests {
             called = true;
             Ok::<_, ()>(())
         });
-        assert!(matches!(stored, Err(StoreError::WindowClosed)));
+        assert!(matches!(
+            stored,
+            Err(StoreError::Refused(PairRefusedReason::WindowClosed))
+        ));
         assert!(!called, "nothing is stored for a closed window");
         assert_eq!(reason(&window), Some(CloseReason::Closed));
     }
@@ -963,7 +1368,10 @@ mod tests {
             .answer(Answer::Approved)
             .unwrap();
         let second = window.open().unwrap();
-        assert!(matches!(store(approval), Err(StoreError::WindowClosed)));
+        assert!(matches!(
+            store(approval),
+            Err(StoreError::Refused(PairRefusedReason::WindowClosed))
+        ));
         assert!(matches!(window.status(), WindowStatus::Open { .. }));
         assert_eq!(reason(&window), None);
         let _ = window
@@ -1009,33 +1417,26 @@ mod tests {
     }
 
     #[test]
-    fn a_wrong_secret_to_reconnect_counts_toward_the_cap() {
-        let window = window(PairingConfig {
-            max_wrong_secrets: 2,
-            ..PairingConfig::default()
-        });
-        window.open().unwrap();
-        assert!(matches!(
-            window.reconnect(&wrong(), "dev-1"),
-            Err(ClaimError::WrongSecret)
-        ));
-        assert!(matches!(window.status(), WindowStatus::Open { .. }));
-        let _ = window.claim(&wrong());
-        assert_eq!(reason(&window), Some(CloseReason::TooManyWrongSecrets));
-        assert_eq!(window.subscribe().borrow().device_id, None);
-    }
-
-    #[test]
-    fn reconnecting_leaves_a_confirming_window_alone() {
+    fn reconnecting_with_the_secret_contests_a_confirming_window() {
         let window = window(PairingConfig::default());
         let opened = window.open().unwrap();
         let claim = window.claim(&opened.secret).unwrap();
+        // Another secret leaves it alone.
         assert!(matches!(
-            window.reconnect(&opened.secret, "dev-1"),
+            window.reconnect(&wrong(), "dev-1"),
             Err(ClaimError::Closed)
         ));
         assert_eq!(window.status(), WindowStatus::Confirming);
-        let _ = claim.answer(Answer::Declined);
+        assert!(matches!(
+            window.reconnect(&opened.secret, "dev-1"),
+            Err(ClaimError::Contested)
+        ));
+        assert_eq!(reason(&window), Some(CloseReason::Contested));
+        assert_eq!(window.subscribe().borrow().device_id, None);
+        assert_eq!(
+            claim.answer(Answer::Approved).err(),
+            Some(PairRefusedReason::Contested)
+        );
     }
 
     #[test]

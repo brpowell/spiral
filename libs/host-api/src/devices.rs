@@ -178,6 +178,17 @@ struct Indexed {
     last_seen_at_ms: Option<i64>,
 }
 
+/// What [`DeviceStore::rename_if`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Renamed {
+    /// The device already had that name (or that name, numbered).
+    Unchanged(String),
+    /// It has this name now.
+    Changed(String),
+    /// The name would have changed, but the caller didn't allow it.
+    Held,
+}
+
 /// The paired devices in `devices.db`. Every method is synchronous and
 /// may touch the disk, except [`device_for_token_hash`]
 /// (Self::device_for_token_hash), which reads only memory. From async code,
@@ -389,6 +400,24 @@ impl DeviceStore {
     /// `None` if there is no such device; otherwise the name it now has.
     /// Only an actual change counts as a change for [`subscribe`](Self::subscribe).
     pub fn rename(&self, device_id: &str, name: &str) -> Result<Option<String>, DeviceStoreError> {
+        Ok(self
+            .rename_if(device_id, name, || true)?
+            .map(|renamed| match renamed {
+                Renamed::Unchanged(name) | Renamed::Changed(name) => name,
+                Renamed::Held => unreachable!("every change is allowed"),
+            }))
+    }
+
+    /// [`rename`](Self::rename), but an actual change is made only if
+    /// `allow` says so. It is asked under the store's lock, only when the
+    /// name would change, so a caller can rate-limit changes without
+    /// charging a device for sending the name it already has.
+    pub fn rename_if(
+        &self,
+        device_id: &str,
+        name: &str,
+        allow: impl FnOnce() -> bool,
+    ) -> Result<Option<Renamed>, DeviceStoreError> {
         let conn = self.conn();
         let current: Option<String> = conn
             .query_row(
@@ -414,7 +443,10 @@ impl DeviceStore {
             spiral_sync::unique_device_name(name, &others)
         };
         if next == current {
-            return Ok(Some(current));
+            return Ok(Some(Renamed::Unchanged(current)));
+        }
+        if !allow() {
+            return Ok(Some(Renamed::Held));
         }
         conn.execute(
             "UPDATE devices SET name = ?2 WHERE id = ?1",
@@ -422,7 +454,7 @@ impl DeviceStore {
         )?;
         drop(conn);
         self.changed();
-        Ok(Some(next))
+        Ok(Some(Renamed::Changed(next)))
     }
 
     /// Every paired device, oldest first. Last-seen times can lag by up
@@ -1060,5 +1092,37 @@ mod tests {
         assert!(!is_name_or_numbered("iPhone ()", "iPhone"));
         assert!(!is_name_or_numbered("iPhone (x)", "iPhone"));
         assert!(!is_name_or_numbered("iPad (2)", "iPhone"));
+    }
+
+    #[test]
+    fn rename_if_asks_only_for_a_real_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = DeviceStore::open(dir.path()).unwrap();
+        let phone = store.issue("Phone", None).unwrap().device;
+        let mut changes = store.subscribe();
+        changes.mark_unchanged();
+        let mut asked = false;
+        assert_eq!(
+            store
+                .rename_if(&phone.id, "Phone", || {
+                    asked = true;
+                    false
+                })
+                .unwrap(),
+            Some(Renamed::Unchanged("Phone".into()))
+        );
+        assert!(!asked, "the same name is free");
+        assert_eq!(
+            store.rename_if(&phone.id, "iPhone", || false).unwrap(),
+            Some(Renamed::Held)
+        );
+        assert_eq!(store.list().unwrap()[0].name, "Phone");
+        assert!(!changes.has_changed().unwrap());
+        assert_eq!(
+            store.rename_if(&phone.id, "iPhone", || true).unwrap(),
+            Some(Renamed::Changed("iPhone".into()))
+        );
+        assert!(changes.has_changed().unwrap());
+        assert_eq!(store.rename_if("nobody", "x", || true).unwrap(), None);
     }
 }

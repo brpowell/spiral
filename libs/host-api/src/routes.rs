@@ -3,16 +3,16 @@
 use crate::admission::ConnectionTrust;
 use crate::artwork::{self, ResizedBody};
 use crate::auth::{require_auth, unauthorized, AuthedDevice, Authenticator};
-use crate::devices::DeviceStore;
+use crate::devices::{DeviceStore, Renamed};
 use crate::library::{is_artwork_hash, ArtworkOriginal, HostLibrary, HostLibraryError};
 use crate::limits::{self, HostLimits};
-use crate::pairing::{Answer, Claim, ClaimError, Pairing, PairingWindow, StoreError};
+use crate::pairing::{Approved, ClaimError, Pairing, PairingWindow, StoreError, WaitError};
 use crate::presence;
 use axum::body::Body;
 use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
 use axum::extract::{DefaultBodyLimit, Extension, Path as UrlPath, Query, Request, State};
 use axum::http::header::{
-    CACHE_CONTROL, CONNECTION, CONTENT_RANGE, CONTENT_TYPE, ETAG, IF_NONE_MATCH,
+    CACHE_CONTROL, CONNECTION, CONTENT_RANGE, CONTENT_TYPE, ETAG, IF_NONE_MATCH, RETRY_AFTER,
 };
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Version};
 use axum::response::{IntoResponse, Response};
@@ -20,12 +20,15 @@ use axum::routing::{get, post, put};
 use axum::{middleware, Json, Router};
 use serde::{Deserialize, Serialize};
 use spiral_sync::{
-    clean_device_name, pairing_check_code, DeviceHello, DeviceInstallId, LibraryId, PairRefused,
-    PairRefusedReason, PairRequest, PairResponse, ReconnectRequest, Rev, SyncCursor,
+    clean_device_name, DeviceHello, LibraryId, PairRefused, PairRefusedReason, PairRequest,
+    PairResponse, PairWaitRequest, ReconnectRequest, Rev, SyncCursor,
 };
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use tokio::sync::Semaphore;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::{oneshot, Semaphore};
+use tokio::time::Instant;
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
 
@@ -42,8 +45,8 @@ pub struct HostApi {
     /// Timeout, concurrency and body size limits. [`HostApi::new`] uses
     /// [`HostLimits::default`].
     pub limits: HostLimits,
-    /// Device pairing. Without it there is no `POST /v1/pair`, and that
-    /// path answers 401 like any unknown one. With it,
+    /// Device pairing. Without it there is no `POST /v1/pair` or
+    /// `POST /v1/pair/wait`, and those paths answer 401 like any unknown one. With it,
     /// `PUT /v1/devices/self` takes the caller's name and
     /// `DELETE /v1/devices/self` removes the caller from its store.
     pub pairing: Option<Pairing>,
@@ -97,6 +100,54 @@ struct AppState {
     devices: Option<Arc<DeviceStore>>,
     /// The pairing window, when the host pairs.
     window: Option<Arc<PairingWindow>>,
+    /// When each device's name last changed (see
+    /// [`HostLimits::rename_interval`]).
+    renames: Arc<RenameLimiter>,
+}
+
+/// Holds back a device's name changes that come sooner than
+/// [`HostLimits::rename_interval`] after its last one.
+struct RenameLimiter {
+    interval: Duration,
+    /// Device id to its last change. Entries older than the interval are
+    /// dropped as new ones come, so it holds only recent renamers.
+    last: Mutex<HashMap<String, Instant>>,
+}
+
+impl RenameLimiter {
+    fn new(interval: Duration) -> Self {
+        RenameLimiter {
+            interval,
+            last: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn last(&self) -> std::sync::MutexGuard<'_, HashMap<String, Instant>> {
+        self.last.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Whether `device` may change its name at `now`, and if so, records
+    /// that it did.
+    fn take(&self, device: &str, now: Instant) -> bool {
+        let mut last = self.last();
+        if last
+            .get(device)
+            .is_some_and(|&at| now.saturating_duration_since(at) < self.interval)
+        {
+            return false;
+        }
+        last.retain(|_, &mut at| now.saturating_duration_since(at) < self.interval);
+        last.insert(device.to_owned(), now);
+        true
+    }
+
+    /// How long until `device` may change its name again after `now`.
+    fn retry_after(&self, device: &str, now: Instant) -> Duration {
+        self.last().get(device).map_or(Duration::ZERO, |&at| {
+            self.interval
+                .saturating_sub(now.saturating_duration_since(at))
+        })
+    }
 }
 
 /// How many images may be decoded and resized at once.
@@ -104,15 +155,15 @@ const RESIZE_PERMITS: usize = 2;
 
 /// The host API. Authentication wraps every route and the fallback, so an
 /// unknown path answers 401 to a request without a valid token, not 404.
-/// `POST /v1/pair`, when [`HostApi::pairing`] is set, is the one route
-/// outside it.
+/// `POST /v1/pair` and `POST /v1/pair/wait`, when [`HostApi::pairing`] is
+/// set, are the only routes outside it.
 ///
 /// Layers, outermost first: the body size check (413), the response timeout
 /// (503), authentication (401), the device's presence hold (with pairing:
 /// see [`DeviceStore::presence`]), then the in-flight limit (503), so a
 /// request without a valid token never takes a permit. The snapshot and audio limits
-/// are taken in their handlers. The pairing route has the body size check
-/// and a timeout of its own, long enough for the user to confirm.
+/// are taken in their handlers. The pairing routes have the body size check
+/// and a timeout of their own, long enough for the user to confirm.
 pub fn router(api: HostApi) -> Router {
     let v1 = Router::new()
         // Replication: a client mirrors the catalog from these.
@@ -136,6 +187,7 @@ pub fn router(api: HostApi) -> Router {
         audio_permits: Arc::new(Semaphore::new(limits.max_audio_streams)),
         devices: api.pairing.as_ref().map(|p| Arc::clone(&p.devices)),
         window: api.pairing.as_ref().map(|p| Arc::clone(&p.window)),
+        renames: Arc::new(RenameLimiter::new(limits.rename_interval)),
     };
     let in_flight = Arc::new(Semaphore::new(limits.max_in_flight));
     let mut app = Router::new()
@@ -159,13 +211,17 @@ pub fn router(api: HostApi) -> Router {
             limits::limit_time,
         ));
     if let Some(pairing) = api.pairing {
-        // The handler gives up on the user after `confirm_timeout`; the
+        // The question gives up on the user after `confirm_timeout`; the
         // rest covers the library and store calls around it.
         let timeout = pairing.window.config().confirm_timeout + limits.response_timeout;
         let pair_route = Router::new()
             // Other methods answer 401 like an unknown path, so they don't
             // reveal that pairing is set up.
             .route("/v1/pair", post(pair).fallback(|| async { unauthorized() }))
+            .route(
+                "/v1/pair/wait",
+                post(pair_wait).fallback(|| async { unauthorized() }),
+            )
             .with_state(PairState {
                 pairing,
                 library: api.library,
@@ -186,71 +242,115 @@ struct PairState {
     library: Arc<dyn HostLibrary>,
 }
 
-/// `POST /v1/pair`: trades the pairing window's secret, and the user's
-/// approval on the host, for a device id and token.
+/// `POST /v1/pair`: claims the pairing window with its secret. The host asks
+/// the user "Pair <name>?" at once, and the device waits for the answer with
+/// `POST /v1/pair/wait` ([`pair_wait`]).
 ///
+/// - 202 with a [`PairClaimResponse`](spiral_sync::PairClaimResponse): the
+///   attempt to wait for, and the host's nonce for the check code. The
+///   device shows the code only once it has this.
 /// - 401 for anything but a well-formed request with the right secret, in
 ///   every window state: closed, expired, a wrong secret, a malformed body,
 ///   a wrong content type or a name that is empty once cleaned. Without the
-///   secret, nothing tells the window's states apart. Only well-formed
-///   wrong secrets count toward the window's cap.
-/// - 409 for the secret that is being confirmed right now: another request
-///   with it is waiting for the user. The secret is spent, so trying again
-///   won't help: the host has to open a new window.
-/// - 403 with a [`PairRefused`] body when the user declines (`declined`),
-///   doesn't answer within
-///   [`confirm_timeout`](crate::PairingConfig::confirm_timeout)
-///   (`timed_out`), or the host closes or reopens the window first
-///   (`window_closed`, at once rather than at the timeout). Only a request
-///   with the right secret gets this far, so the reason tells nothing to
-///   one without it.
-/// - 200 with a [`PairResponse`] once approved and stored. A device is
-///   stored only by a pairing that answers 200 (or whose handler was
-///   dropped after building that answer): a refused one leaves no row.
+///   secret, nothing tells the window's states apart, and nothing closes it.
+/// - 403 `contested` for the right secret while another claim with it is
+///   being confirmed: someone else has the code. The window closes, the
+///   question is dropped, and the first claim is refused as `contested` too.
 /// - 413 from the body size limit, as on every route.
 ///
 /// The right secret spends the window whatever happens next: it closes
 /// once the user answers and, after an approval, once the device is stored
-/// (see [`CloseReason`](crate::CloseReason)). It also marks the
-/// connection trusted before asking the user, so the untrusted-connection
-/// timeout doesn't cut it off while they decide. If the pairing then fails
-/// for any reason, the connection loses the trust this gave it and is
-/// closed once the answer has gone out (with `Connection: close` on
-/// HTTP/1): it holds no token, so it must not keep a slot that only trusted
-/// connections get. A connection a valid token already trusted keeps its
-/// trust and stays open.
+/// (see [`CloseReason`](crate::CloseReason)).
 async fn pair(
     State(state): State<PairState>,
-    trust: Option<Extension<ConnectionTrust>>,
-    version: Version,
     body: Result<Json<PairRequest>, JsonRejection>,
 ) -> Result<Response, ApiError> {
     // Anything but a well-formed request with the right secret is 401,
     // whatever state the window is in, so a request without the secret
     // can't tell closed from open from confirming. Only the body size limit
     // (413) answers differently, and it doesn't depend on the window.
-    let Json(request) = match body {
-        Ok(body) => body,
-        Err(rejection) if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE => {
-            return Ok(error_response(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "request body too large",
-            ));
-        }
-        // Malformed bodies and empty names don't count toward the cap.
-        Err(_) => return Ok(unauthorized()),
+    let request = match pair_body(body) {
+        Ok(request) => request,
+        Err(response) => return Ok(*response),
     };
     let Some(name) = clean_device_name(&request.device_name) else {
         return Ok(unauthorized());
     };
-    let claim = match state.pairing.window.claim(&request.secret) {
-        Ok(claim) => claim,
-        Err(ClaimError::Closed | ClaimError::WrongSecret) => return Ok(unauthorized()),
-        // Only a holder of the secret being confirmed gets here.
-        Err(ClaimError::Busy) => {
+    match state.pairing.claim(&request, name) {
+        Ok(claimed) => Ok((StatusCode::ACCEPTED, Json(claimed)).into_response()),
+        Err(ClaimError::Closed | ClaimError::WrongSecret) => Ok(unauthorized()),
+        // Only a holder of the secret gets here.
+        Err(ClaimError::Contested) => Err(ApiError::PairRefused(PairRefusedReason::Contested)),
+    }
+}
+
+/// A pairing request's JSON body, or the answer to give: 413 for a body over
+/// the limit and 401 for anything else malformed.
+fn pair_body<T>(body: Result<Json<T>, JsonRejection>) -> Result<T, Box<Response>> {
+    match body {
+        Ok(Json(body)) => Ok(body),
+        Err(rejection) if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE => Err(Box::new(
+            error_response(StatusCode::PAYLOAD_TOO_LARGE, "request body too large"),
+        )),
+        Err(_) => Err(Box::new(unauthorized())),
+    }
+}
+
+/// `POST /v1/pair/wait`: waits for the user's answer to a claim, with the
+/// secret again and the attempt id from the claim's answer
+/// ([`PairWaitRequest`]).
+///
+/// - 200 with a [`PairResponse`] once approved and stored. A device is
+///   stored only by a pairing that answers 200 (or whose handler was
+///   dropped after building that answer): a refused one leaves no row.
+/// - 401 for a malformed body, a wrong secret, or a secret with no claim or
+///   an unknown attempt once the window has moved on: the same 401 as for
+///   anything else without a token.
+/// - 403 with a [`PairRefused`] body when the user declines (`declined`),
+///   doesn't answer within
+///   [`confirm_timeout`](crate::PairingConfig::confirm_timeout)
+///   (`timed_out`), the host closes or reopens the window first
+///   (`window_closed`, at once rather than at the timeout), or another
+///   request presented the secret (`contested`). The right secret with
+///   another attempt id, while the claim confirms, is such a request.
+///   `timed_out` also answers a wait that came after
+///   [`wait_timeout`](crate::PairingConfig::wait_timeout).
+/// - 409 for an attempt that already has a request waiting.
+/// - 413 from the body size limit, as on every route.
+///
+/// The secret marks the connection trusted while it waits, so the
+/// untrusted-connection timeout doesn't cut it off while the user decides.
+/// If the pairing then fails for any reason, the connection loses the trust
+/// this gave it and is closed once the answer has gone out (with
+/// `Connection: close` on HTTP/1): it holds no token, so it must not keep a
+/// slot that only trusted connections get. A connection a valid token
+/// already trusted keeps its trust and stays open. A wait that disconnects
+/// drops the question, and the window closes as
+/// [`CloseReason::DeviceLeft`](crate::CloseReason::DeviceLeft).
+async fn pair_wait(
+    State(state): State<PairState>,
+    trust: Option<Extension<ConnectionTrust>>,
+    version: Version,
+    body: Result<Json<PairWaitRequest>, JsonRejection>,
+) -> Result<Response, ApiError> {
+    let request = match pair_body(body) {
+        Ok(request) => request,
+        Err(response) => return Ok(*response),
+    };
+    let attach = match state
+        .pairing
+        .window
+        .wait_for(&request.secret, &request.attempt)
+    {
+        Ok(attach) => attach,
+        Err(WaitError::Unknown) => return Ok(unauthorized()),
+        Err(WaitError::Contested) => {
+            return Err(ApiError::PairRefused(PairRefusedReason::Contested))
+        }
+        Err(WaitError::AlreadyWaiting) => {
             return Ok(error_response(
                 StatusCode::CONFLICT,
-                "another device is already pairing",
+                "this pairing already has a request waiting",
             ))
         }
     };
@@ -258,10 +358,7 @@ async fn pair(
     // takes the trust back unless the pairing succeeds, including when this
     // handler is dropped (the response timeout, or the client went away).
     let mut trust = TrustedForPairing::new(trust.map(|Extension(trust)| trust));
-    // Only now, with the secret checked: the code is a hash of it.
-    let check_code = pairing_check_code(&request.secret, &request.nonce);
-    let install_id = request.install_id;
-    let mut response = match confirm_and_issue(&state, claim, name, check_code, install_id).await {
+    let mut response = match wait_and_issue(&state, attach).await {
         Ok(response) => {
             trust.keep();
             return Ok(response);
@@ -276,52 +373,43 @@ async fn pair(
     Ok(response)
 }
 
-/// Asks the user about a device whose secret was accepted, and stores it if
-/// they approve.
-async fn confirm_and_issue(
+/// Waits for the answer to a claim, and stores the device if the user
+/// approved.
+async fn wait_and_issue(
     state: &PairState,
-    claim: Claim,
-    name: String,
-    check_code: String,
-    install_id: Option<DeviceInstallId>,
+    attach: crate::pairing::Attach,
 ) -> Result<Response, ApiError> {
-    tracing::info!(device = %name, "pairing secret accepted, asking the host to confirm");
-    let window = &state.pairing.window;
-    let confirm_timeout = window.config().confirm_timeout;
-    // The wait ends with the user's answer, at the timeout, or as soon as
-    // the host closes or reopens the window: the device needn't wait out
-    // the timeout for a window that is gone.
-    let answer = tokio::select! {
-        answered = tokio::time::timeout(confirm_timeout, state.pairing.confirm.confirm(&name, &check_code)) => {
-            match answered {
-                Ok(true) => Answer::Approved,
-                Ok(false) => Answer::Declined,
-                Err(_) => Answer::TimedOut,
-            }
-        }
-        () = claim.window_left() => Answer::WindowLeft,
-    };
-    // A refusal closes the window. An approval goes on only while the window
-    // is still the one this secret opened, and keeps it busy until the
-    // device is stored.
-    let approval = claim.answer(answer).map_err(|reason| {
-        tracing::info!(device = %name, ?reason, "pairing refused");
-        ApiError::PairRefused(reason)
-    })?;
+    let (waiter, outcome) = oneshot::channel();
+    // Fails only once the claim's task has given up on a wait: it came
+    // after the wait timeout.
+    if attach.send(waiter).is_err() {
+        return Err(ApiError::PairRefused(PairRefusedReason::TimedOut));
+    }
+    // Dropping `outcome` (this handler dropped) tells the claim's task the
+    // device left.
+    let Approved {
+        approval,
+        name,
+        install_id,
+    } = outcome
+        .await
+        .map_err(|_| ApiError::PairRefused(PairRefusedReason::WindowClosed))?
+        .map_err(ApiError::PairRefused)?;
     let library_id = state.library.host_state().await?.library_id;
     // No await from here to the response, so a handler dropped by the
     // request timeout or a disconnect is dropped before the device is
     // stored (the approval closes the window as failed) or after its
     // response exists, never in between. `store` adds the device and closes
-    // the window as paired under the window's lock, so a window closed or
-    // reopened meanwhile stores nothing. One SQLite insert, on this thread.
+    // the window as paired under the window's lock, so a window closed,
+    // reopened or contested meanwhile stores nothing. One SQLite insert, on
+    // this thread.
     let devices = &state.pairing.devices;
     let issued = approval
         .store(|| devices.issue(&name, install_id.as_ref()))
         .map_err(|e| match e {
-            StoreError::WindowClosed => {
-                tracing::info!(device = %name, "the host closed the pairing window before the device was stored");
-                ApiError::PairRefused(PairRefusedReason::WindowClosed)
+            StoreError::Refused(reason) => {
+                tracing::info!(device = %name, ?reason, "the pairing window closed before the device was stored");
+                ApiError::PairRefused(reason)
             }
             StoreError::Failed(e) => ApiError::Library(HostLibraryError::storage(e)),
         })?;
@@ -386,7 +474,9 @@ impl Drop for TrustedForPairing {
 
 /// `PUT /v1/devices/self`: the calling device says what it is now, each
 /// time it connects. The host takes the name it sends ([`DeviceHello`]).
-/// 204, or 400 for a name with nothing visible in it.
+/// 204, 400 for a name with nothing visible in it, or 429 with
+/// `Retry-After` for a change within [`HostLimits::rename_interval`] of the
+/// device's last one. The name it has already is always 204.
 async fn device_hello(
     State(state): State<AppState>,
     Extension(device): Extension<AuthedDevice>,
@@ -397,24 +487,45 @@ async fn device_hello(
     let name = clean_device_name(&hello.device_name)
         .ok_or_else(|| ApiError::BadRequest("the device name is empty".into()))?;
     let id = device.device_id;
-    let renamed = blocking(move || {
-        devices
-            .rename(&id, &name)
-            .map_err(HostLibraryError::storage)
+    let now = Instant::now();
+    let renames = Arc::clone(&state.renames);
+    let renamed = blocking({
+        let id = id.clone();
+        move || {
+            devices
+                .rename_if(&id, &name, || renames.take(&id, now))
+                .map_err(HostLibraryError::storage)
+        }
     })
     .await?;
-    if renamed.is_none() {
-        return Err(ApiError::NotFound);
+    match renamed {
+        None => Err(ApiError::NotFound),
+        Some(Renamed::Held) => {
+            let wait = state.renames.retry_after(&id, now);
+            let mut response = error_response(
+                StatusCode::TOO_MANY_REQUESTS,
+                "the device's name changed too recently",
+            );
+            let secs = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
+            response
+                .headers_mut()
+                .insert(RETRY_AFTER, HeaderValue::from(secs.max(1)));
+            Ok(response)
+        }
+        Some(Renamed::Unchanged(_) | Renamed::Changed(_)) => {
+            Ok(StatusCode::NO_CONTENT.into_response())
+        }
     }
-    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 /// `POST /v1/devices/self/reconnect`: the calling device, already paired,
 /// scanned the host's open code to find it again ([`ReconnectRequest`]).
 /// 204 closes the code as reconnected, naming the device, so the host's UI
 /// can say so. 410 when that code isn't open any more (it expired, another
-/// code replaced it, or it is confirming a pairing), or for a wrong secret,
-/// which counts toward the window's cap. Nothing is paired either way.
+/// code replaced it, or it is confirming a pairing), or for a wrong secret.
+/// The right secret while a pairing confirms means someone else has the
+/// code too: the window closes as contested, and the answer is still 410.
+/// Nothing is paired either way.
 async fn reconnect_self(
     State(state): State<AppState>,
     Extension(device): Extension<AuthedDevice>,

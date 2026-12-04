@@ -24,7 +24,7 @@ use spiral_host_api::advertise::{self as lan, InterfaceAddress};
 use spiral_host_api::{
     router, serve_tls, DeviceAuth, DeviceStore, DeviceStoreError, HostApi, HostIdentity,
     IdentityError, PairedDevice, Pairing, PairingConfig, PairingConfirm, PairingWindow,
-    ServeConfig, SqliteHostLibrary,
+    ServeConfig, SqliteHostLibrary, DEVICES_FILE,
 };
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -72,6 +72,10 @@ pub const DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Past the drain timeout, how long a stop may take to wind down the rest.
 const STOP_MARGIN: Duration = Duration::from_millis(500);
+
+/// How long the devices event waits for more changes before it fires, so a
+/// burst (renames, a pairing storm) reloads Settings once.
+const DEVICES_EVENT_DEBOUNCE: Duration = Duration::from_millis(250);
 
 /// The most addresses the status lists, as many as an invite carries.
 const MAX_ADDRESSES: usize = 8;
@@ -390,6 +394,9 @@ impl LibraryHost {
             // Ends with the store, which lives as long as the host.
             tokio::spawn(async move {
                 while changes.changed().await.is_ok() {
+                    // Changes during the wait fold into this one event.
+                    tokio::time::sleep(DEVICES_EVENT_DEBOUNCE).await;
+                    changes.borrow_and_update();
                     on_devices();
                 }
             });
@@ -422,9 +429,22 @@ impl LibraryHost {
         Ok(Arc::clone(slot.insert(Arc::new(identity))))
     }
 
-    /// Paired devices, oldest first.
+    /// The device store if it is open or exists on disk. `None` means no
+    /// device was ever paired, and nothing is created to say so.
+    async fn existing_devices(&self) -> Result<Option<Arc<DeviceStore>>, HostError> {
+        if self.devices.lock().await.is_none() && !self.config.host_dir.join(DEVICES_FILE).exists()
+        {
+            return Ok(None);
+        }
+        self.devices().await.map(Some)
+    }
+
+    /// Paired devices, oldest first. Opening Settings with the host off
+    /// creates nothing.
     pub async fn list_devices(&self) -> Result<Vec<PairedDeviceInfo>, HostError> {
-        let store = self.devices().await?;
+        let Some(store) = self.existing_devices().await? else {
+            return Ok(Vec::new());
+        };
         let devices = tokio::task::spawn_blocking(move || store.list())
             .await
             .map_err(|e| HostError::other(e.to_string()))??;
@@ -443,7 +463,9 @@ impl LibraryHost {
     /// Revokes a device through the shared store, so its token stops working
     /// from its next request. `false` if there was no such device.
     pub async fn revoke_device(&self, device_id: String) -> Result<bool, HostError> {
-        let store = self.devices().await?;
+        let Some(store) = self.existing_devices().await? else {
+            return Ok(false);
+        };
         Ok(
             tokio::task::spawn_blocking(move || store.revoke(&device_id))
                 .await

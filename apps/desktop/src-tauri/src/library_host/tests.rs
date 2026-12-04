@@ -64,6 +64,8 @@ struct Fixture {
     default_port: u16,
     /// Notified on every device added or removed.
     devices_changed: Arc<tokio::sync::Notify>,
+    /// How many devices events fired.
+    devices_events: Arc<std::sync::atomic::AtomicUsize>,
     /// Every presence change the listener was told of.
     presence: AsyncMutex<tokio::sync::mpsc::UnboundedReceiver<ConnectedDevices>>,
 }
@@ -102,6 +104,7 @@ impl Fixture {
         let sink = Arc::clone(&published);
         let advertised = RecordingAdvertiser::default();
         let devices_changed = Arc::new(tokio::sync::Notify::new());
+        let devices_events = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let (presence_sink, presence) = tokio::sync::mpsc::unbounded_channel();
         let host = Arc::new(
             LibraryHost::new(
@@ -113,7 +116,11 @@ impl Fixture {
             .with_advertiser(advertised.clone())
             .with_devices_listener({
                 let changed = Arc::clone(&devices_changed);
-                move || changed.notify_one()
+                let events = Arc::clone(&devices_events);
+                move || {
+                    events.fetch_add(1, Ordering::SeqCst);
+                    changed.notify_one()
+                }
             })
             .with_presence_listener(move |connected: &ConnectedDevices| {
                 let _ = presence_sink.send(connected.clone());
@@ -121,6 +128,7 @@ impl Fixture {
         );
         Fixture {
             devices_changed,
+            devices_events,
             presence: AsyncMutex::new(presence),
             tmp,
             settings,
@@ -467,6 +475,48 @@ async fn device_changes_reach_the_listener() {
     changed().await.expect("told of the new device");
     assert!(store.revoke(&issued.device.id).unwrap());
     changed().await.expect("told of the removed device");
+}
+
+/// A burst of changes, such as a device renaming itself over and over,
+/// reloads Settings once.
+#[tokio::test]
+async fn a_burst_of_device_changes_is_one_event() {
+    let fx = Fixture::new("devices-burst");
+    let store = fx.host.devices().await.unwrap();
+    for i in 0..5 {
+        store.issue(&format!("iPhone {i}"), None).unwrap();
+        // Lets the listener see each change on its own.
+        tokio::time::sleep(DEVICES_EVENT_DEBOUNCE / 10).await;
+    }
+    tokio::time::timeout(Duration::from_secs(2), fx.devices_changed.notified())
+        .await
+        .expect("told of the new devices");
+    tokio::time::sleep(DEVICES_EVENT_DEBOUNCE * 3).await;
+    assert_eq!(fx.devices_events.load(Ordering::SeqCst), 1);
+}
+
+/// Opening Settings › Devices with the host off lists nothing and creates
+/// no folder or database.
+#[tokio::test]
+async fn listing_with_no_store_creates_nothing() {
+    let fx = Fixture::with("list-off", |w| w.enabled = false);
+    assert!(fx.host.list_devices().await.unwrap().is_empty());
+    assert!(!fx.host.revoke_device("nope".into()).await.unwrap());
+    assert!(!fx.host_dir().exists());
+    assert!(fx.host.connected_devices().await.connected.is_empty());
+}
+
+/// Once the store exists, listing opens it even with the host off.
+#[tokio::test]
+async fn listing_opens_a_store_left_on_disk() {
+    let fx = Fixture::with("list-existing", |w| w.enabled = false);
+    let issued = {
+        let store = DeviceStore::open(&fx.host_dir()).unwrap();
+        store.issue("iPhone", None).unwrap()
+    };
+    let listed = fx.host.list_devices().await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, issued.device.id);
 }
 
 /// The presence event follows the store's tracker, and a stop clears it

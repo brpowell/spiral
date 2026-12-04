@@ -82,10 +82,11 @@ type RestartReason =
   | "expired"
   | "notConfirmed"
   | "deviceLeft"
-  | "declined";
+  | "declined"
+  | "contested";
 
 /** Why the dialog went back to step 1 with a new code. */
-type RetryReason = "notConfirmed" | "deviceLeft" | "declined";
+type RetryReason = "notConfirmed" | "deviceLeft" | "declined" | "contested";
 
 interface PairingRequest {
   id: number;
@@ -270,7 +271,10 @@ export function ConnectDeviceDialog({
         if (
           reason === "notConfirmed" ||
           reason === "deviceLeft" ||
-          reason === "declined"
+          reason === "declined" ||
+          // A second device used the code while one was asking: neither
+          // pairs, and the prompt is gone.
+          reason === "contested"
         ) {
           // The device used the code, so it's spent: back to step 1, where a
           // new one draws in.
@@ -514,7 +518,15 @@ function ScanStep({
           className="connect-device__retry"
           // Declining was the user's own answer: nothing to warn about.
           variant={retry === "declined" ? "info" : "warning"}
-          icon={retry === "declined" ? <IconInfo /> : <IconClock />}
+          icon={
+            retry === "declined" ? (
+              <IconInfo />
+            ) : retry === "contested" ? (
+              <IconWarning />
+            ) : (
+              <IconClock />
+            )
+          }
           role="status"
         >
           {t(`preferences:devices.connect.retry.${retry}`)}

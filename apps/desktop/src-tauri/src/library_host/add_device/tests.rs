@@ -288,13 +288,13 @@ fn window_events_carry_state_and_reason_only() {
     let event = PairingWindowEvent::from(WindowState {
         generation: 4,
         status: WindowStatus::Closed,
-        close_reason: Some(CloseReason::TooManyWrongSecrets),
+        close_reason: Some(CloseReason::Contested),
         device_id: None,
     });
     assert_eq!(
         serde_json::to_value(event).unwrap(),
         serde_json::json!({
-            "generation": 4, "state": "closed", "reason": "tooManyWrongCodes", "deviceId": null
+            "generation": 4, "state": "closed", "reason": "contested", "deviceId": null
         })
     );
     let event = PairingWindowEvent::from(WindowState {

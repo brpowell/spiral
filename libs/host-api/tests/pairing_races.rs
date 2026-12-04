@@ -1,11 +1,12 @@
 //! Pairing races: the host closes or reopens the window after the user
 //! approved a device but before it was stored, or the request times out
-//! meanwhile. The handler awaits `host_state()` in that gap. A device is
+//! meanwhile. The wait's handler awaits `host_state()` in that gap. A device is
 //! stored only by a pairing that answers 200: a refused (403) or timed-out
 //! one leaves no row, so the host never lists a device that can't connect.
 
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
+use axum::response::Response;
 use axum::Router;
 use serde_json::json;
 use spiral_host_api::{
@@ -15,6 +16,7 @@ use spiral_host_api::{
 use spiral_sync::{
     ChangesResponse, HostState, LibraryId, PairResponse, PairingSecret, Rev, Snapshot, SyncCursor,
 };
+use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
 use tempfile::TempDir;
@@ -90,13 +92,31 @@ fn fx() -> Fx {
     }
 }
 
-fn pair(secret: &PairingSecret) -> Request<Body> {
-    Request::post("/v1/pair")
+fn post(path: &str, body: serde_json::Value) -> Request<Body> {
+    Request::post(path)
         .header("content-type", "application/json")
-        .body(Body::from(
-            json!({ "secret": secret, "device_name": "Phone", "nonce": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" }).to_string(),
-        ))
+        .body(Body::from(body.to_string()))
         .unwrap()
+}
+
+/// Claims with `secret` and, once claimed, waits for the answer: the claim's
+/// response if it was refused, else the wait's.
+async fn pair(app: Router, secret: PairingSecret) -> Result<Response, Infallible> {
+    let claim = post(
+        "/v1/pair",
+        json!({ "secret": secret, "device_name": "Phone", "nonce": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" }),
+    );
+    let claimed = app.clone().oneshot(claim).await?;
+    if claimed.status() != StatusCode::ACCEPTED {
+        return Ok(claimed);
+    }
+    let claimed: serde_json::Value =
+        serde_json::from_slice(&to_bytes(claimed.into_body(), 1 << 16).await.unwrap()).unwrap();
+    app.oneshot(post(
+        "/v1/pair/wait",
+        json!({ "secret": secret, "attempt": claimed["attempt"] }),
+    ))
+    .await
 }
 
 fn reason(window: &PairingWindow) -> Option<CloseReason> {
@@ -110,7 +130,7 @@ fn reason(window: &PairingWindow) -> Option<CloseReason> {
 async fn a_close_after_approval_refuses_the_device() {
     let fx = fx();
     let opened = fx.window.open().unwrap();
-    let request = tokio::spawn(fx.app.clone().oneshot(pair(&opened.secret)));
+    let request = tokio::spawn(pair(fx.app.clone(), opened.secret.clone()));
     tokio::time::timeout(Duration::from_secs(5), fx.reached.notified())
         .await
         .expect("the handler reached host_state after the approval");
@@ -136,7 +156,7 @@ async fn a_close_after_approval_refuses_the_device() {
 async fn a_reopen_after_approval_refuses_the_device() {
     let fx = fx();
     let first = fx.window.open().unwrap();
-    let request = tokio::spawn(fx.app.clone().oneshot(pair(&first.secret)));
+    let request = tokio::spawn(pair(fx.app.clone(), first.secret.clone()));
     tokio::time::timeout(Duration::from_secs(5), fx.reached.notified())
         .await
         .unwrap();
@@ -156,7 +176,7 @@ async fn a_reopen_after_approval_refuses_the_device() {
 async fn an_undisturbed_approval_pairs() {
     let fx = fx();
     let opened = fx.window.open().unwrap();
-    let request = tokio::spawn(fx.app.clone().oneshot(pair(&opened.secret)));
+    let request = tokio::spawn(pair(fx.app.clone(), opened.secret.clone()));
     tokio::time::timeout(Duration::from_secs(5), fx.reached.notified())
         .await
         .unwrap();
@@ -177,7 +197,7 @@ async fn an_undisturbed_approval_pairs() {
 async fn a_handler_dropped_after_approval_closes_the_window_as_failed() {
     let fx = fx();
     let opened = fx.window.open().unwrap();
-    let request = tokio::spawn(fx.app.clone().oneshot(pair(&opened.secret)));
+    let request = tokio::spawn(pair(fx.app.clone(), opened.secret.clone()));
     tokio::time::timeout(Duration::from_secs(5), fx.reached.notified())
         .await
         .unwrap();
@@ -188,7 +208,7 @@ async fn a_handler_dropped_after_approval_closes_the_window_as_failed() {
     assert!(fx.devices.list().unwrap().is_empty());
 }
 
-/// Control: a close before the user answers refuses the claim (403).
+/// Control: a close before the user answers refuses the device (403).
 #[tokio::test]
 async fn a_close_before_the_answer_refuses() {
     use spiral_host_api::{ConfirmFuture, PairingConfirm};
@@ -227,7 +247,7 @@ async fn a_close_before_the_answer_refuses() {
         )),
     );
     let opened = window.open().unwrap();
-    let request = tokio::spawn(app.oneshot(pair(&opened.secret)));
+    let request = tokio::spawn(pair(app, opened.secret.clone()));
     tokio::time::timeout(Duration::from_secs(5), asked.notified())
         .await
         .unwrap();
@@ -274,7 +294,7 @@ async fn a_pairing_that_times_out_while_stored_stores_nothing() {
         )),
     );
     let opened = window.open().unwrap();
-    let response = app.oneshot(pair(&opened.secret)).await.unwrap();
+    let response = pair(app, opened.secret.clone()).await.unwrap();
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     tokio::time::timeout(Duration::from_secs(1), reached.notified())
         .await
@@ -307,7 +327,7 @@ async fn a_close_at_any_moment_never_leaves_a_device_behind() {
     let mut paired = 0;
     for round in 0..200u64 {
         let opened = window.open().unwrap();
-        let request = tokio::spawn(app.clone().oneshot(pair(&opened.secret)));
+        let request = tokio::spawn(pair(app.clone(), opened.secret.clone()));
         let closer = {
             let window = Arc::clone(&window);
             tokio::spawn(async move {
@@ -360,7 +380,7 @@ async fn a_request_dropped_as_the_device_is_stored_still_answers() {
     for round in 1..=20 {
         let opened = window.open().unwrap();
         let mut changes = window.subscribe();
-        let request = tokio::spawn(app.clone().oneshot(pair(&opened.secret)));
+        let request = tokio::spawn(pair(app.clone(), opened.secret.clone()));
         let abort = request.abort_handle();
         let dropper = tokio::spawn(async move {
             let _ = changes

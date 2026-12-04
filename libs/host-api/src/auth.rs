@@ -5,7 +5,9 @@
 //! treated like any other, so a process on the same machine or a device on
 //! the same Wi-Fi gets nothing without a token.
 //!
-//! A valid token makes its connection trusted. A request that fails on a
+//! A valid token makes its connection trusted, up to
+//! [`max_trusted_per_device`](crate::ServeConfig::max_trusted_per_device)
+//! connections per device: one more is refused with 503 and closed. A request that fails on a
 //! trusted connection, such as one from a device revoked since, takes that
 //! trust back and closes the connection after its 401.
 
@@ -19,6 +21,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use crate::admission::ConnectionTrust;
+use crate::limits;
 use crate::routes::error_response;
 
 /// A boxed future from an [`Authenticator`].
@@ -101,9 +104,19 @@ pub(crate) async fn require_auth(
     match device {
         Some(device) => {
             // A valid token makes the whole connection trusted (see
-            // `ConnectionTrust`). Absent on transports without one.
+            // `ConnectionTrust`), up to the device's share of connections.
+            // Absent on transports without one.
             if let Some(trust) = request.extensions().get::<ConnectionTrust>() {
-                trust.mark_trusted();
+                if !trust.mark_trusted_as(&device.device_id) {
+                    let mut response = limits::busy();
+                    trust.close_after_response();
+                    if request.version() <= Version::HTTP_11 {
+                        response
+                            .headers_mut()
+                            .insert(CONNECTION, HeaderValue::from_static("close"));
+                    }
+                    return response;
+                }
             }
             request.extensions_mut().insert(device);
             next.run(request).await

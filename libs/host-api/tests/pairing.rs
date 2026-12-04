@@ -1,5 +1,6 @@
-//! Pairing end to end: `POST /v1/pair` served by `serve_tls`, called by a
-//! client that trusts the host only by its pinned key, as the iOS app will.
+//! Pairing end to end: `POST /v1/pair` and `POST /v1/pair/wait` served by
+//! `serve_tls`, called by a client that trusts the host only by its pinned
+//! key, as the iOS app does.
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -8,12 +9,13 @@ use rustls::pki_types::ServerName;
 use serde_json::{json, Value};
 use spiral_host_api::{
     router, serve_tls, ApproveEveryDevice, CloseReason, ConfirmFuture, DeviceAuth, DeviceStore,
-    HostApi, HostFuture, HostIdentity, HostLibrary, HostLibraryError, Pairing, PairingConfig,
-    PairingConfirm, PairingWindow, ServeConfig, WindowStatus, DEVICES_FILE,
+    HostApi, HostFuture, HostIdentity, HostLibrary, HostLibraryError, HostLimits, Pairing,
+    PairingConfig, PairingConfirm, PairingWindow, ServeConfig, WindowStatus, DEVICES_FILE,
 };
 use spiral_sync::{
-    pairing_check_code, ChangesResponse, HostState, LibraryId, PairRefused, PairRefusedReason,
-    PairResponse, PairingInvite, PairingNonce, PairingSecret, Rev, Snapshot, SyncCursor,
+    pairing_check_code, ChangesResponse, HostState, LibraryId, PairClaimResponse, PairRefused,
+    PairRefusedReason, PairResponse, PairingInvite, PairingNonce, PairingSecret, Rev, Snapshot,
+    SyncCursor,
 };
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -275,10 +277,37 @@ fn pair_body(secret: &PairingSecret, name: &str) -> String {
     .to_string()
 }
 
-/// `POST /v1/pair` on `io`.
+fn wait_body(secret: &PairingSecret, attempt: &Value) -> String {
+    json!({ "secret": secret, "attempt": attempt }).to_string()
+}
+
+/// `POST /v1/pair` with `body` on `io`: the claim's answer.
+async fn claim_with(io: &mut TlsStream<TcpStream>, body: &str) -> Reply {
+    send(io, "POST", "/v1/pair", None, Some(body)).await;
+    read_reply(io).await.expect("a claim answer")
+}
+
+/// `POST /v1/pair/wait` on `io` for the claim that answered `claimed`.
+async fn wait_on(io: &mut TlsStream<TcpStream>, secret: &PairingSecret, claimed: &Reply) -> Reply {
+    let body = wait_body(secret, &claimed.json()["attempt"]);
+    send(io, "POST", "/v1/pair/wait", None, Some(&body)).await;
+    read_reply(io).await.expect("a wait answer")
+}
+
+/// Claims with `body` on `io` and, once claimed (202), waits for the answer
+/// on the same connection, as the iOS app does. The claim's answer if it was
+/// refused, else the wait's.
+async fn pair_with(io: &mut TlsStream<TcpStream>, secret: &PairingSecret, body: &str) -> Reply {
+    let claimed = claim_with(io, body).await;
+    if claimed.status != 202 {
+        return claimed;
+    }
+    wait_on(io, secret, &claimed).await
+}
+
+/// Pairs on `io`: claim, then wait (see [`pair_with`]).
 async fn pair_on(io: &mut TlsStream<TcpStream>, secret: &PairingSecret, name: &str) -> Reply {
-    send(io, "POST", "/v1/pair", None, Some(&pair_body(secret, name))).await;
-    read_reply(io).await.expect("a pairing answer")
+    pair_with(io, secret, &pair_body(secret, name)).await
 }
 
 /// `POST /v1/pair` on a new connection.
@@ -333,6 +362,9 @@ async fn refused_pairing_closes_its_connection(
         (reply, io)
     });
     let (_, answer) = host.next_ask().await;
+    // The prompt goes up at the claim; the wait follows on the same
+    // connection and makes it trusted.
+    tokio::time::sleep(Duration::from_millis(200)).await;
 
     // The pairing connection is trusted now and holds the only slot.
     let refused = host.connect_with(&[b"http/1.1"]).await;
@@ -404,14 +436,24 @@ async fn a_declined_http2_pairing_gets_its_answer_then_closes() {
     .await
     .unwrap();
     let connection = tokio::spawn(connection);
-    let request = axum::http::Request::post("https://spiral-host/v1/pair")
+    let claim = axum::http::Request::post("https://spiral-host/v1/pair")
         .header("content-type", "application/json")
         .body(http_body_util::Full::new(axum::body::Bytes::from(
             pair_body(&invite.secret, "Phone"),
         )))
         .unwrap();
-    // Held open, so only the host can end the connection.
     let mut request_sender = sender.clone();
+    let claimed = request_sender.send_request(claim).await.unwrap();
+    assert_eq!(claimed.status(), 202);
+    let claimed: Value =
+        serde_json::from_slice(&claimed.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let request = axum::http::Request::post("https://spiral-host/v1/pair/wait")
+        .header("content-type", "application/json")
+        .body(http_body_util::Full::new(axum::body::Bytes::from(
+            wait_body(&invite.secret, &claimed["attempt"]),
+        )))
+        .unwrap();
+    // Held open, so only the host can end the connection.
     let response = tokio::spawn(async move {
         let response = request_sender.send_request(request).await.unwrap();
         let status = response.status();
@@ -450,7 +492,7 @@ async fn a_closed_window_answers_401() {
     send(&mut io, "POST", "/v1/pair", None, Some("{")).await;
     assert_eq!(read_reply(&mut io).await.unwrap().status, 401);
 
-    // A closed window doesn't count wrong secrets: opening it starts fresh.
+    // Wrong secrets never close anything: opening the window still works.
     for _ in 0..10 {
         pair(&host, &random_secret(), "Phone").await;
     }
@@ -498,16 +540,16 @@ async fn a_device_that_pairs_again_with_its_install_id_replaces_its_pairing() {
     let pair_as = |install_id: &'static str| {
         let host = &host;
         async move {
+            let secret = host.open();
             let body = json!({
-                "secret": host.open(),
+                "secret": secret,
                 "device_name": "iPhone",
                 "nonce": PairingNonce::from_bytes(NONCE),
                 "install_id": install_id,
             })
             .to_string();
             let mut io = host.connect().await;
-            send(&mut io, "POST", "/v1/pair", None, Some(&body)).await;
-            let reply = read_reply(&mut io).await.expect("a pairing answer");
+            let reply = pair_with(&mut io, &secret, &body).await;
             assert_eq!(reply.status, 200, "{}", reply.body);
             serde_json::from_str::<PairResponse>(&reply.body).unwrap()
         }
@@ -570,23 +612,36 @@ async fn an_expired_window_answers_401() {
     assert_eq!(close_reason(&host), Some(CloseReason::Expired));
 }
 
+/// M2: wrong secrets never close the window, however many and from
+/// wherever: at the claim, the wait or the reconnect route. Anyone on the
+/// LAN could otherwise switch pairing off.
 #[tokio::test]
-async fn too_many_wrong_secrets_close_the_window() {
+async fn a_flood_of_wrong_secrets_never_closes_the_window() {
     let host = start(Setup::default()).await;
+    let phone: PairResponse =
+        serde_json::from_str(&pair(&host, &host.open(), "Phone").await.body).unwrap();
     let invite = host.invite();
-    // Each on its own connection: the cap is per window, not per peer.
-    for attempt in 1..=PairingConfig::default().max_wrong_secrets {
-        let reply = pair(&host, &random_secret(), "Phone").await;
-        assert_eq!(reply.status, 401, "attempt {attempt}: {}", reply.body);
+    let mut io = host.connect().await;
+    let mut paired_io = host.connect().await;
+    let attempt = json!(PairingNonce::from_bytes([1; 32]));
+    for _ in 0..50 {
+        let reply = claim_with(&mut io, &pair_body(&random_secret(), "Phone")).await;
+        assert_eq!(reply.status, 401, "{}", reply.body);
+        send(
+            &mut io,
+            "POST",
+            "/v1/pair/wait",
+            None,
+            Some(&wait_body(&random_secret(), &attempt)),
+        )
+        .await;
+        assert_eq!(read_reply(&mut io).await.unwrap().status, 401);
+        let reply = reconnect(&mut paired_io, Some(&phone.token), &random_secret()).await;
+        assert_eq!(reply.status, 410, "{}", reply.body);
     }
-    assert_eq!(host.window.status(), WindowStatus::Closed);
-    assert_eq!(close_reason(&host), Some(CloseReason::TooManyWrongSecrets));
-    assert_eq!(pair(&host, &invite.secret, "Phone").await.status, 401);
-
-    // Opening the window again replaces the secret and resets the count.
-    let reopened = host.invite();
-    assert_eq!(pair(&host, &invite.secret, "Phone").await.status, 401);
-    assert_eq!(pair(&host, &reopened.secret, "Phone").await.status, 200);
+    assert!(matches!(host.window.status(), WindowStatus::Open { .. }));
+    assert_eq!(close_reason(&host), None);
+    assert_eq!(pair(&host, &invite.secret, "Tablet").await.status, 200);
 }
 
 #[tokio::test]
@@ -665,8 +720,12 @@ async fn no_answer_in_time_is_a_decline() {
     assert_eq!(close_reason(&host), Some(CloseReason::NotConfirmed));
 }
 
+/// M1(a): someone who saw the QR code claims first, under the user's own
+/// phone's name. When the real phone claims too, the window closes as
+/// contested: the prompt is dropped, the first claim's wait hears
+/// `contested`, and so does the phone. Nothing is paired.
 #[tokio::test]
-async fn a_second_attempt_while_one_waits_is_refused() {
+async fn a_second_claim_contests_the_window_and_both_are_refused() {
     let host = start(Setup {
         approve_all: false,
         ..Setup::default()
@@ -674,29 +733,140 @@ async fn a_second_attempt_while_one_waits_is_refused() {
     .await;
     let invite = host.invite();
     let secret = invite.secret.clone();
-    let mut io = host.connect().await;
-    let first = tokio::spawn(async move { pair_on(&mut io, &secret, "Phone").await });
-    let (_, answer) = host.next_ask().await;
+    let mut attacker = host.connect().await;
+    let first = tokio::spawn(async move { pair_on(&mut attacker, &secret, "Phone").await });
+    let (name, mut answer) = host.next_ask().await;
+    assert_eq!(name, "Phone");
 
-    // Only the secret being confirmed learns that someone is pairing.
-    let second = pair(&host, &invite.secret, "Intruder").await;
-    assert_eq!(second.status, 409, "{}", second.body);
+    // The real phone. Only a holder of the secret hears why.
+    let phone = pair(&host, &invite.secret, "Phone").await;
+    assert_eq!(phone.status, 403, "{}", phone.body);
     assert_eq!(
-        second.json(),
-        json!({ "error": "another device is already pairing" })
+        phone.json(),
+        json!({ "error": "pairing was not approved", "reason": "contested" })
     );
-    assert_eq!(pair(&host, &random_secret(), "Intruder").await.status, 401);
+    let refused: PairRefused = serde_json::from_str(&phone.body).unwrap();
+    assert_eq!(refused.reason, PairRefusedReason::Contested);
 
-    answer.send(true).unwrap();
-    assert_eq!(first.await.unwrap().status, 200);
-    let names: Vec<_> = host
-        .devices
-        .list()
-        .unwrap()
-        .into_iter()
-        .map(|d| d.name)
-        .collect();
-    assert_eq!(names, ["Phone"]);
+    // The prompt went away unanswered, and the first claim is refused.
+    tokio::time::timeout(Duration::from_secs(3), answer.closed())
+        .await
+        .expect("the prompt should be dropped");
+    let first = first.await.unwrap();
+    assert_eq!(first.status, 403, "{}", first.body);
+    assert_eq!(first.json()["reason"], "contested");
+    assert!(first.closes(), "{}", first.head);
+    assert_eq!(close_reason(&host), Some(CloseReason::Contested));
+    assert!(host.devices.list().unwrap().is_empty());
+    // A third try with the spent secret learns nothing.
+    assert_eq!(pair(&host, &invite.secret, "Phone").await.status, 401);
+    assert_eq!(pair(&host, &random_secret(), "Phone").await.status, 401);
+}
+
+/// The same when the first claim hasn't started waiting yet: its wait
+/// still hears `contested`.
+#[tokio::test]
+async fn a_contest_before_the_first_wait_still_refuses_it() {
+    let host = start(Setup {
+        approve_all: false,
+        ..Setup::default()
+    })
+    .await;
+    let secret = host.open();
+    let mut first = host.connect().await;
+    let claimed = claim_with(&mut first, &pair_body(&secret, "Phone")).await;
+    assert_eq!(claimed.status, 202, "{}", claimed.body);
+    let (_, mut answer) = host.next_ask().await;
+    assert_eq!(pair(&host, &secret, "Other").await.status, 403);
+    tokio::time::timeout(Duration::from_secs(3), answer.closed())
+        .await
+        .expect("the prompt should be dropped");
+    let reply = wait_on(&mut first, &secret, &claimed).await;
+    assert_eq!(reply.status, 403, "{}", reply.body);
+    assert_eq!(reply.json()["reason"], "contested");
+}
+
+/// A wait with the secret but another attempt id, while a claim confirms,
+/// is a second holder of the secret: it contests the window too. A second
+/// wait for the same attempt is 409.
+#[tokio::test]
+async fn a_wait_with_another_attempt_contests_the_window() {
+    let host = start(Setup {
+        approve_all: false,
+        ..Setup::default()
+    })
+    .await;
+    let secret = host.open();
+    let mut io = host.connect().await;
+    let claimed = claim_with(&mut io, &pair_body(&secret, "Phone")).await;
+    assert_eq!(claimed.status, 202);
+    let _ask = host.next_ask().await;
+    let waiting = {
+        let secret = secret.clone();
+        let attempt = claimed.json()["attempt"].clone();
+        tokio::spawn(async move {
+            send(
+                &mut io,
+                "POST",
+                "/v1/pair/wait",
+                None,
+                Some(&wait_body(&secret, &attempt)),
+            )
+            .await;
+            read_reply(&mut io).await.unwrap()
+        })
+    };
+    // Give the wait time to attach.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let mut again = host.connect().await;
+    let reply = wait_on(&mut again, &secret, &claimed).await;
+    assert_eq!(reply.status, 409, "{}", reply.body);
+    assert_eq!(host.window.status(), WindowStatus::Confirming);
+
+    let mut other = host.connect().await;
+    send(
+        &mut other,
+        "POST",
+        "/v1/pair/wait",
+        None,
+        Some(&wait_body(
+            &secret,
+            &json!(PairingNonce::from_bytes([1; 32])),
+        )),
+    )
+    .await;
+    let reply = read_reply(&mut other).await.unwrap();
+    assert_eq!(reply.status, 403, "{}", reply.body);
+    assert_eq!(reply.json()["reason"], "contested");
+    let reply = waiting.await.unwrap();
+    assert_eq!(reply.json()["reason"], "contested");
+    assert_eq!(close_reason(&host), Some(CloseReason::Contested));
+}
+
+/// A paired device that scans a code someone else is claiming contests it:
+/// two holders of the secret, so the prompt can't be trusted.
+#[tokio::test]
+async fn a_reconnect_with_the_secret_contests_a_confirming_window() {
+    let host = start(Setup {
+        approve_all: false,
+        ..Setup::default()
+    })
+    .await;
+    let phone = host.devices.issue("Phone", None).unwrap();
+    let secret = host.open();
+    let pairing = {
+        let secret = secret.clone();
+        let mut io = host.connect().await;
+        tokio::spawn(async move { pair_on(&mut io, &secret, "Phone").await })
+    };
+    let (_, mut answer) = host.next_ask().await;
+    let reply = reconnect(&mut host.connect().await, Some(&phone.token), &secret).await;
+    assert_eq!(reply.status, 410, "{}", reply.body);
+    tokio::time::timeout(Duration::from_secs(3), answer.closed())
+        .await
+        .expect("the prompt should be dropped");
+    assert_eq!(pairing.await.unwrap().json()["reason"], "contested");
+    assert_eq!(close_reason(&host), Some(CloseReason::Contested));
 }
 
 /// The user takes longer to decide than an untrusted connection may live.
@@ -798,6 +968,91 @@ async fn a_device_says_its_name_when_it_connects() {
     assert_eq!(names(), ["Bryan's iPhone", "bryan's iphone (2)"]);
 }
 
+/// L2: a device may change its name only once per rename interval; a change
+/// sooner is 429 with `Retry-After` and changes nothing. Sending the name it
+/// has is always fine, and other devices aren't held back.
+#[tokio::test]
+async fn renames_are_rate_limited_per_device() {
+    let host = start(Setup::default()).await;
+    let phone = host.devices.issue("Phone", None).unwrap();
+    let tablet = host.devices.issue("Tablet", None).unwrap();
+    let mut changes = host.devices.subscribe();
+    changes.mark_unchanged();
+    let mut io = host.connect().await;
+    let reply = hello(&mut io, Some(&phone.token), r#"{"device_name":"Phone 2"}"#).await;
+    assert_eq!(reply.status, 204, "{}", reply.body);
+    assert!(changes.has_changed().unwrap());
+    changes.mark_unchanged();
+    for name in ["Phone 3", "Phone 4", "Phone 5"] {
+        let reply = hello(
+            &mut io,
+            Some(&phone.token),
+            &json!({ "device_name": name }).to_string(),
+        )
+        .await;
+        assert_eq!(reply.status, 429, "{}", reply.body);
+        let retry: u64 = reply
+            .head
+            .lines()
+            .find_map(|line| {
+                line.to_ascii_lowercase()
+                    .strip_prefix("retry-after:")
+                    .map(|v| v.trim().parse().unwrap())
+            })
+            .expect("a Retry-After header");
+        assert!((1..=10).contains(&retry), "{retry}");
+    }
+    // Its name as it is: fine, and no change to tell anyone about.
+    let reply = hello(&mut io, Some(&phone.token), r#"{"device_name":"Phone 2"}"#).await;
+    assert_eq!(reply.status, 204, "{}", reply.body);
+    assert!(!changes.has_changed().unwrap());
+    // Another device renames freely.
+    let reply = hello(&mut io, Some(&tablet.token), r#"{"device_name":"iPad"}"#).await;
+    assert_eq!(reply.status, 204, "{}", reply.body);
+    let names: Vec<_> = host
+        .devices
+        .list()
+        .unwrap()
+        .into_iter()
+        .map(|d| d.name)
+        .collect();
+    assert_eq!(names, ["Phone 2", "iPad"]);
+}
+
+/// The hold lifts once the rename interval has passed.
+#[tokio::test(start_paused = true)]
+async fn a_rename_is_allowed_again_after_the_interval() {
+    let dir = tempfile::tempdir().unwrap();
+    let devices = Arc::new(DeviceStore::open(dir.path()).unwrap());
+    let phone = devices.issue("Phone", None).unwrap();
+    let app = router(
+        HostApi::new(
+            StateOnly,
+            DeviceAuth::new(Arc::clone(&devices)),
+            std::env::temp_dir().join("spiral-host-api-unused-cache"),
+        )
+        .with_pairing(Pairing::new(
+            Arc::new(PairingWindow::default()),
+            Arc::clone(&devices),
+            ApproveEveryDevice,
+            HOST_NAME,
+        )),
+    );
+    let rename = |name: &str| {
+        Request::put("/v1/devices/self")
+            .header("authorization", format!("Bearer {}", phone.token))
+            .header("content-type", "application/json")
+            .body(Body::from(json!({ "device_name": name }).to_string()))
+            .unwrap()
+    };
+    assert_eq!(call(&app, rename("A")).await, StatusCode::NO_CONTENT);
+    tokio::time::advance(HostLimits::default().rename_interval - Duration::from_secs(1)).await;
+    assert_eq!(call(&app, rename("B")).await, StatusCode::TOO_MANY_REQUESTS);
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert_eq!(call(&app, rename("B")).await, StatusCode::NO_CONTENT);
+    assert_eq!(devices.list().unwrap()[0].name, "B");
+}
+
 /// `POST /v1/devices/self/reconnect` with the code's `secret` on `io`.
 async fn reconnect(
     io: &mut TlsStream<TcpStream>,
@@ -821,7 +1076,7 @@ async fn a_paired_device_scanning_the_code_closes_it_as_reconnected() {
     assert_eq!(reply.status, 401);
     assert!(matches!(host.window.status(), WindowStatus::Open { .. }));
 
-    // A code that isn't the open one: 410, and it counts as a wrong secret.
+    // A code that isn't the open one: 410, and the code stays open.
     let reply = reconnect(
         &mut host.connect().await,
         Some(&phone.token),
@@ -1022,6 +1277,38 @@ fn post_pair(content_type: &str, body: String) -> Request<Body> {
         .unwrap()
 }
 
+fn post_wait(body: String) -> Request<Body> {
+    Request::post("/v1/pair/wait")
+        .header("content-type", "application/json")
+        .body(Body::from(body))
+        .unwrap()
+}
+
+/// A status and its JSON body (`null` for none).
+async fn call_json(app: &Router, request: Request<Body>) -> (StatusCode, Value) {
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let body = axum::body::to_bytes(response.into_body(), 1 << 16)
+        .await
+        .unwrap();
+    (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+}
+
+/// Claims on the bare router: the claim's status and its answer.
+async fn claim_bare(app: &Router, secret: &PairingSecret, name: &str) -> (StatusCode, Value) {
+    call_json(app, post_pair("application/json", pair_body(secret, name))).await
+}
+
+/// Claims and waits on the bare router: the claim's status if it was
+/// refused, else the wait's.
+async fn pair_bare(app: &Router, secret: &PairingSecret, name: &str) -> StatusCode {
+    let (status, claimed) = claim_bare(app, secret, name).await;
+    if status != StatusCode::ACCEPTED {
+        return status;
+    }
+    call(app, post_wait(wait_body(secret, &claimed["attempt"]))).await
+}
+
 /// A revoked device's connection loses its trust on its next request and
 /// closes after the 401, so it can't hold a slot with cheap 401s. Another
 /// device's trusted connection is unaffected.
@@ -1064,6 +1351,54 @@ async fn a_revoked_device_loses_its_connection_and_slot() {
     let mut newcomer = host.connect().await;
     assert_eq!(sync_state(&mut newcomer, &phone.token).await, 200);
     assert_eq!(sync_state(&mut phone_io, &phone.token).await, 200);
+}
+
+/// L1: one device's token holds at most its share of trusted connections.
+/// Its next connection is refused (503) and closed, and another device
+/// still gets a slot.
+#[tokio::test]
+async fn one_device_cant_take_every_connection_slot() {
+    let host = start(Setup {
+        serve: ServeConfig {
+            max_connections: 4,
+            max_untrusted_connections: 4,
+            max_trusted_per_device: 2,
+            ..ServeConfig::default()
+        },
+        ..Setup::default()
+    })
+    .await;
+    let phone = host.devices.issue("Phone", None).unwrap();
+    let tablet = host.devices.issue("Tablet", None).unwrap();
+    let mut held = Vec::new();
+    for _ in 0..2 {
+        let mut io = host.connect().await;
+        assert_eq!(sync_state(&mut io, &phone.token).await, 200);
+        held.push(io);
+    }
+    let mut third = host.connect().await;
+    send(
+        &mut third,
+        "GET",
+        "/v1/sync/state",
+        Some(&phone.token),
+        None,
+    )
+    .await;
+    let reply = read_reply(&mut third).await.unwrap();
+    assert_eq!(reply.status, 503, "{}", reply.body);
+    assert!(reply.closes(), "{}", reply.head);
+    assert!(closes_within(&mut third, Duration::from_secs(5)).await);
+
+    // The phone's own connections carry on, and the tablet gets in.
+    assert_eq!(sync_state(&mut held[0], &phone.token).await, 200);
+    let mut tablet_io = host.connect().await;
+    assert_eq!(sync_state(&mut tablet_io, &tablet.token).await, 200);
+    // Once the phone lets one go, it may open another.
+    drop(held.pop());
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let mut again = host.connect().await;
+    assert_eq!(sync_state(&mut again, &phone.token).await, 200);
 }
 
 /// Failures on other connections, trusted or not, leave a trusted
@@ -1150,14 +1485,15 @@ async fn other_methods_on_the_pair_route_answer_401() {
     }
 }
 
-/// Without the secret, every window state answers the same 401: closed,
-/// open (bad body, wrong content type, empty name) and confirming (another
-/// secret). Only the secret being confirmed gets 409.
+/// Without the secret, every window state answers the same 401, at the claim
+/// and at the wait: closed, open (bad body, wrong content type, empty name)
+/// and confirming (another secret). Only the secret itself hears more.
 #[tokio::test]
 async fn the_window_state_is_hidden_without_the_secret() {
     let window = Arc::new(PairingWindow::default());
     let (asked, mut asks) = mpsc::unbounded_channel();
     let (app, _dir) = bare_app(Arc::clone(&window), AskTheTest(asked));
+    let attempt = json!(PairingNonce::from_bytes([1; 32]));
     let probes = || {
         [
             post_pair("application/json", "{".into()),
@@ -1169,6 +1505,9 @@ async fn the_window_state_is_hidden_without_the_secret() {
                 json!({ "secret": random_secret(), "device_name": "x" }).to_string(),
             ),
             post_pair("application/json", pair_body(&random_secret(), "x")),
+            post_wait("{".into()),
+            post_wait(json!({ "secret": random_secret() }).to_string()),
+            post_wait(wait_body(&random_secret(), &attempt)),
         ]
     };
     let probe_all = async |app: &Router| {
@@ -1185,44 +1524,37 @@ async fn the_window_state_is_hidden_without_the_secret() {
 
     probe_all(&app).await;
     let secret = window.open().unwrap().secret;
-    // Five of the six don't count toward the cap, the wrong secret does.
     probe_all(&app).await;
     assert!(matches!(window.status(), WindowStatus::Open { .. }));
 
+    let (status, claimed) = claim_bare(&app, &secret, "Phone").await;
+    assert_eq!(status, StatusCode::ACCEPTED);
     let pending = tokio::spawn({
         let app = app.clone();
-        let secret = secret.clone();
-        async move {
-            call(
-                &app,
-                post_pair("application/json", pair_body(&secret, "Phone")),
-            )
-            .await
-        }
+        let body = wait_body(&secret, &claimed["attempt"]);
+        async move { call(&app, post_wait(body)).await }
     });
     let (_, answer) = asks.recv().await.unwrap();
     probe_all(&app).await;
-    assert_eq!(
-        call(
-            &app,
-            post_pair("application/json", pair_body(&secret, "Intruder"))
-        )
-        .await,
-        StatusCode::CONFLICT
-    );
+    assert_eq!(window.status(), WindowStatus::Confirming);
     answer.send(false).unwrap();
     assert_eq!(pending.await.unwrap(), StatusCode::FORBIDDEN);
     probe_all(&app).await;
+    // The spent secret is just another wrong one now.
+    assert_eq!(
+        claim_bare(&app, &secret, "Phone").await.0,
+        StatusCode::UNAUTHORIZED
+    );
 }
 
-/// Malformed bodies, wrong content types and empty names never count
-/// toward the cap; well-formed wrong secrets do.
+/// Malformed bodies, wrong content types, empty names and wrong secrets
+/// never close the window or spend the secret.
 #[tokio::test]
-async fn only_well_formed_wrong_secrets_count() {
+async fn nothing_but_the_secret_touches_the_window() {
     let window = Arc::new(PairingWindow::default());
     let (app, _dir) = bare_app(Arc::clone(&window), ApproveEveryDevice);
     let secret = window.open().unwrap().secret;
-    for _ in 0..10 {
+    for _ in 0..20 {
         call(&app, post_pair("application/json", "{".into())).await;
         call(
             &app,
@@ -1234,8 +1566,6 @@ async fn only_well_formed_wrong_secrets_count() {
             post_pair("application/json", pair_body(&random_secret(), " ")),
         )
         .await;
-    }
-    for _ in 0..4 {
         call(
             &app,
             post_pair("application/json", pair_body(&random_secret(), "x")),
@@ -1243,10 +1573,7 @@ async fn only_well_formed_wrong_secrets_count() {
         .await;
     }
     assert!(matches!(window.status(), WindowStatus::Open { .. }));
-    assert_eq!(
-        call(&app, post_pair("application/json", pair_body(&secret, "x"))).await,
-        StatusCode::OK
-    );
+    assert_eq!(pair_bare(&app, &secret, "x").await, StatusCode::OK);
 }
 
 /// A name that renders as nothing never reaches the host's prompt, and
@@ -1266,10 +1593,12 @@ async fn an_invisible_name_never_reaches_the_prompt() {
     assert!(matches!(host.window.status(), WindowStatus::Open { .. }));
 }
 
-/// 30 HTTP/2 streams and 6 HTTP/1 connections present the right secret at
-/// once. The user is asked once, the rest get 409, one token is issued.
+/// 30 HTTP/2 streams and 6 HTTP/1 connections claim with the right secret at
+/// once. One claims the window, the next contests it, and the rest find it
+/// closed. The user is asked once, the question is dropped, and nothing is
+/// paired.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn racing_claims_issue_one_token() {
+async fn racing_claims_contest_the_window_and_pair_nothing() {
     use http_body_util::BodyExt;
     let host = start(Setup {
         approve_all: false,
@@ -1312,37 +1641,31 @@ async fn racing_claims_issue_one_token() {
         }));
     }
     for mut io in h1 {
-        let secret = secret.clone();
+        let body = pair_body(&secret, "h1");
         let go = Arc::clone(&go);
         tasks.push(tokio::spawn(async move {
             go.wait().await;
-            pair_on(&mut io, &secret, "h1").await.status
+            claim_with(&mut io, &body).await.status
         }));
     }
-    let (_, answer) = host.next_ask().await;
-    // Let every loser get its answer before approving.
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    assert!(
-        host.asks.lock().await.try_recv().is_err(),
-        "the user must be asked only once"
-    );
-    answer.send(true).unwrap();
+    let (_, mut answer) = host.next_ask().await;
     let mut statuses = Vec::new();
     for task in tasks {
         statuses.push(task.await.unwrap());
     }
-    assert_eq!(
-        statuses.iter().filter(|&&s| s == 200).count(),
-        1,
-        "{statuses:?}"
+    let count = |status| statuses.iter().filter(|&&s| s == status).count();
+    assert_eq!(count(202), 1, "{statuses:?}");
+    assert_eq!(count(403), 1, "{statuses:?}");
+    assert_eq!(count(401), 34, "{statuses:?}");
+    tokio::time::timeout(Duration::from_secs(3), answer.closed())
+        .await
+        .expect("the prompt should be dropped");
+    assert!(
+        host.asks.lock().await.try_recv().is_err(),
+        "the user must be asked only once"
     );
-    assert_eq!(
-        statuses.iter().filter(|&&s| s == 409).count(),
-        35,
-        "{statuses:?}"
-    );
-    assert_eq!(host.devices.list().unwrap().len(), 1);
-    assert_eq!(host.window.status(), WindowStatus::Closed);
+    assert!(host.devices.list().unwrap().is_empty());
+    assert_eq!(close_reason(&host), Some(CloseReason::Contested));
 }
 
 /// Reopening or closing the window while the user decides refuses the
@@ -1423,21 +1746,70 @@ async fn an_h1_disconnect_during_confirmation_closes_the_window() {
     .await;
     let secret = host.open();
     let mut io = host.connect().await;
-    send(
-        &mut io,
-        "POST",
-        "/v1/pair",
-        None,
-        Some(&pair_body(&secret, "Phone")),
-    )
-    .await;
+    let claimed = claim_with(&mut io, &pair_body(&secret, "Phone")).await;
+    assert_eq!(claimed.status, 202);
     let (_, mut answer) = host.next_ask().await;
+    let body = wait_body(&secret, &claimed.json()["attempt"]);
+    send(&mut io, "POST", "/v1/pair/wait", None, Some(&body)).await;
+    // Give the wait time to arrive.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(host.window.status(), WindowStatus::Confirming);
     drop(io);
     tokio::time::timeout(Duration::from_secs(3), answer.closed())
         .await
         .expect("the prompt should be dropped when the client goes away");
     assert_eq!(host.window.status(), WindowStatus::Closed);
+    assert_eq!(close_reason(&host), Some(CloseReason::DeviceLeft));
     assert!(host.devices.list().unwrap().is_empty());
+}
+
+/// A device that claims but never waits for the answer is dropped after
+/// the wait timeout, like one that disconnected: the prompt goes away and
+/// the window closes as left. Its late wait hears `timed_out`.
+#[tokio::test]
+async fn a_claim_whose_wait_never_comes_times_out() {
+    let host = start(Setup {
+        pairing: PairingConfig {
+            wait_timeout: Duration::from_millis(300),
+            ..PairingConfig::default()
+        },
+        approve_all: false,
+        ..Setup::default()
+    })
+    .await;
+    let secret = host.open();
+    let mut io = host.connect().await;
+    let claimed = claim_with(&mut io, &pair_body(&secret, "Phone")).await;
+    assert_eq!(claimed.status, 202);
+    let (_, mut answer) = host.next_ask().await;
+    tokio::time::timeout(Duration::from_secs(3), answer.closed())
+        .await
+        .expect("the prompt should be dropped at the wait timeout");
+    assert_eq!(close_reason(&host), Some(CloseReason::DeviceLeft));
+    let reply = wait_on(&mut host.connect().await, &secret, &claimed).await;
+    assert_eq!(reply.status, 403, "{}", reply.body);
+    assert_eq!(reply.json()["reason"], "timed_out");
+    assert!(host.devices.list().unwrap().is_empty());
+}
+
+/// An approval that comes before the device waits is kept for its wait.
+#[tokio::test]
+async fn an_answer_before_the_wait_is_kept_for_it() {
+    let host = start(Setup {
+        approve_all: false,
+        ..Setup::default()
+    })
+    .await;
+    let secret = host.open();
+    let mut io = host.connect().await;
+    let claimed = claim_with(&mut io, &pair_body(&secret, "Phone")).await;
+    host.next_ask().await.1.send(true).unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    // Approved, not yet stored: the window stays busy until the wait.
+    assert_eq!(host.window.status(), WindowStatus::Confirming);
+    let reply = wait_on(&mut io, &secret, &claimed).await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert_eq!(close_reason(&host), Some(CloseReason::Paired));
 }
 
 /// The same with an HTTP/2 stream reset.
@@ -1457,14 +1829,30 @@ async fn an_h2_reset_during_confirmation_closes_the_window() {
     .await
     .unwrap();
     tokio::spawn(connection);
-    let request = Request::post("https://spiral-host/v1/pair")
+    let claim = Request::post("https://spiral-host/v1/pair")
         .header("content-type", "application/json")
         .body(http_body_util::Full::new(axum::body::Bytes::from(
             pair_body(&secret, "Phone"),
         )))
         .unwrap();
+    let claimed = sender.send_request(claim).await.unwrap();
+    assert_eq!(claimed.status(), 202);
+    let claimed: Value = serde_json::from_slice(
+        &http_body_util::BodyExt::collect(claimed.into_body())
+            .await
+            .unwrap()
+            .to_bytes(),
+    )
+    .unwrap();
+    let request = Request::post("https://spiral-host/v1/pair/wait")
+        .header("content-type", "application/json")
+        .body(http_body_util::Full::new(axum::body::Bytes::from(
+            wait_body(&secret, &claimed["attempt"]),
+        )))
+        .unwrap();
     let pending = tokio::spawn(async move { sender.send_request(request).await.map(|_| ()) });
     let (_, mut answer) = host.next_ask().await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
     pending.abort();
     tokio::time::timeout(Duration::from_secs(3), answer.closed())
         .await
@@ -1575,22 +1963,80 @@ impl PairingConfirm for RecordCode {
     }
 }
 
-/// The host asks with the code of the secret and the device's nonce: the
-/// code the device works out and shows.
+/// The host asks with the code of the secret, the device's nonce and the
+/// host's nonce from the claim's answer: the code the device works out and
+/// shows.
 #[tokio::test]
 async fn the_host_asks_with_the_devices_check_code() {
     let window = Arc::new(PairingWindow::default());
     let codes = RecordCode::default();
     let (app, _dir) = bare_app(Arc::clone(&window), codes.clone());
     let secret = window.open().unwrap().secret;
-    let status = call(
-        &app,
-        post_pair("application/json", pair_body(&secret, "Phone")),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    let expected = pairing_check_code(&secret, &PairingNonce::from_bytes(NONCE));
+    let (status, claimed) = claim_bare(&app, &secret, "Phone").await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let claimed: PairClaimResponse = serde_json::from_value(claimed).unwrap();
+    let expected = pairing_check_code(
+        &secret,
+        &PairingNonce::from_bytes(NONCE),
+        &claimed.host_nonce,
+    );
+    let body =
+        serde_json::to_string(&json!({ "secret": secret, "attempt": claimed.attempt })).unwrap();
+    assert_eq!(call(&app, post_wait(body)).await, StatusCode::OK);
     assert_eq!(*codes.0.lock().unwrap(), std::slice::from_ref(&expected));
     assert_eq!(expected.len(), 4);
     assert!(expected.bytes().all(|b| b.is_ascii_digit()));
+}
+
+/// M1(b): grinding. Someone with the secret who saw the code on the user's
+/// phone, and can drop the phone's claim, used to search offline for a
+/// nonce of their own that gives that code. Now the code also hangs on a
+/// host nonce drawn after the claim commits to its nonce, so the best such
+/// a search can do is guess the host's nonce. Here it guesses all zeros,
+/// finds a device nonce that would match, and still gets the code of the
+/// nonce the host picked, which it can't steer.
+#[tokio::test]
+async fn grinding_a_device_nonce_no_longer_picks_the_code() {
+    let window = Arc::new(PairingWindow::default());
+    let codes = RecordCode::default();
+    let (app, _dir) = bare_app(Arc::clone(&window), codes.clone());
+    let seen_on_phone = "1234";
+    let guess = PairingNonce::from_bytes([0; 32]);
+    let mut matched = 0;
+    for round in 0..3u8 {
+        let secret = window.open().unwrap().secret;
+        // The offline search: about 10 000 hashes.
+        let ground = (0u32..)
+            .map(|n| {
+                let mut bytes = [round; 32];
+                bytes[..4].copy_from_slice(&n.to_be_bytes());
+                PairingNonce::from_bytes(bytes)
+            })
+            .find(|nonce| pairing_check_code(&secret, nonce, &guess) == seen_on_phone)
+            .unwrap();
+        let body = json!({ "secret": secret, "device_name": "Phone", "nonce": ground }).to_string();
+        let (status, claimed) = call_json(&app, post_pair("application/json", body)).await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        let claimed: PairClaimResponse = serde_json::from_value(claimed).unwrap();
+        assert_ne!(claimed.host_nonce, guess);
+        // The prompt goes up in a task of its own, straight after the claim.
+        let shown = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(code) = codes.0.lock().unwrap().get(usize::from(round)) {
+                    return code.clone();
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the host should have asked");
+        assert_eq!(
+            shown,
+            pairing_check_code(&secret, &ground, &claimed.host_nonce)
+        );
+        matched += usize::from(shown == seen_on_phone);
+        window.close();
+    }
+    // Each round matches by chance 1 time in 10 000.
+    assert!(matched < 3, "the ground nonce picked the code every time");
 }

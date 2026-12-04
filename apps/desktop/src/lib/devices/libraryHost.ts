@@ -83,14 +83,14 @@ export function describePairingCloseReason(reason: PairingEndReason): string {
   switch (reason) {
     case "expired":
       return t("preferences:devices.connect.closed.expired");
-    case "tooManyWrongCodes":
-      return t("preferences:devices.connect.closed.tooManyWrongCodes");
     case "declined":
       return t("preferences:devices.connect.closed.declined");
     case "notConfirmed":
       return t("preferences:devices.connect.closed.notConfirmed");
     case "deviceLeft":
       return t("preferences:devices.connect.closed.deviceLeft");
+    case "contested":
+      return t("preferences:devices.connect.closed.contested");
     case "failed":
       return t("preferences:devices.connect.closed.failed");
     case "closed":
@@ -113,8 +113,8 @@ export function pairingCloseTone(reason: PairingEndReason): PairingCloseTone {
     case "expired":
     case "notConfirmed":
     case "deviceLeft":
+    case "contested":
       return "warning";
-    case "tooManyWrongCodes":
     case "failed":
     case "closed":
       return "error";
