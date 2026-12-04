@@ -12,6 +12,14 @@ use std::time::UNIX_EPOCH;
 /// The Spiral folder's artwork store. Every `artwork_file.rel_path` is under it.
 const ARTWORK_DIR: &str = "Artwork";
 
+/// The audio formats the desktop app plays, by file extension (any case).
+/// Track audio is served only for these, so a crafted `Library.db` can't
+/// serve some other file the user can read, such as the host's key.
+///
+/// Mirrors the desktop's `audio_formats::SUPPORTED_AUDIO_EXTENSIONS`. Move
+/// both to the shared librarian crate.
+pub const AUDIO_EXTENSIONS: &[&str] = &["mp3", "flac", "aac", "wav", "m4a", "mp4", "ogg", "opus"];
+
 /// Reads a `Library.db` with the `spiral_sync::host_db` readers.
 ///
 /// Every call opens its own read-only connection on a blocking thread. Opening
@@ -23,6 +31,10 @@ const ARTWORK_DIR: &str = "Artwork";
 /// A read-only connection can't roll back a hot journal that a crashed writer
 /// left behind, so after the desktop app crashes mid-write every read fails
 /// until the app opens the database again and recovers it.
+///
+/// The database decides which files are served, so it isn't trusted with
+/// that alone: track audio must have an [`AUDIO_EXTENSIONS`] extension, and
+/// nothing under a [private folder](Self::with_private_dirs) is served.
 #[derive(Debug, Clone)]
 pub struct SqliteHostLibrary {
     inner: Arc<Paths>,
@@ -34,6 +46,20 @@ struct Paths {
     /// The Spiral folder: relative `sources.root_path` values and artwork
     /// `rel_path`s resolve against it.
     spiral_folder: PathBuf,
+    /// Folders no file is served from.
+    private_dirs: Vec<PathBuf>,
+}
+
+impl Paths {
+    /// Whether `file`, a canonical path, is in one of the private folders.
+    /// They are resolved now, so one created or moved since is still caught,
+    /// and a symlink to one is no way around it.
+    fn is_private(&self, file: &Path) -> bool {
+        self.private_dirs.iter().any(|dir| {
+            let dir = fs::canonicalize(dir).unwrap_or_else(|_| dir.clone());
+            file.starts_with(dir)
+        })
+    }
 }
 
 impl SqliteHostLibrary {
@@ -47,12 +73,34 @@ impl SqliteHostLibrary {
             inner: Arc::new(Paths {
                 db_path: db_path.into(),
                 spiral_folder: spiral_folder.into(),
+                private_dirs: Vec::new(),
             }),
         };
         library
             .read(|conn| host_db::read_host_state(conn).map(drop))
             .await?;
         Ok(library)
+    }
+
+    /// Never serves a file inside `dirs`, whatever the database points at.
+    /// A host passes the folders holding its own state, such as the one with
+    /// its key and paired devices. Replaces any folders set before.
+    pub fn with_private_dirs<I>(self, dirs: I) -> Self
+    where
+        I: IntoIterator,
+        I::Item: Into<PathBuf>,
+    {
+        SqliteHostLibrary {
+            inner: Arc::new(Paths {
+                db_path: self.inner.db_path.clone(),
+                spiral_folder: self.inner.spiral_folder.clone(),
+                private_dirs: dirs.into_iter().map(Into::into).collect(),
+            }),
+        }
+    }
+
+    pub fn private_dirs(&self) -> &[PathBuf] {
+        &self.inner.private_dirs
     }
 
     pub fn db_path(&self) -> &Path {
@@ -123,7 +171,8 @@ impl HostLibrary for SqliteHostLibrary {
                 return Ok(None);
             };
             Ok(resolve_stored_root(&root_path, &paths.spiral_folder)
-                .and_then(|root| contained_file(&root, &rel_path)))
+                .and_then(|root| contained_file(&root, &rel_path))
+                .filter(|file| is_audio_file(file) && !paths.is_private(file)))
         }))
     }
 
@@ -133,7 +182,7 @@ impl HostLibrary for SqliteHostLibrary {
             if !is_artwork_hash(&hash) {
                 return Ok(None);
             }
-            artwork_original(conn, &paths.spiral_folder, &hash).map_err(HostLibraryError::storage)
+            artwork_original(conn, paths, &hash).map_err(HostLibraryError::storage)
         }))
     }
 }
@@ -176,6 +225,17 @@ fn contained_file(root: &Path, rel_path: &str) -> Option<PathBuf> {
     (file.starts_with(&root) && file.is_file()).then_some(file)
 }
 
+/// Whether `path` has one of the [`AUDIO_EXTENSIONS`].
+fn is_audio_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            AUDIO_EXTENSIONS
+                .iter()
+                .any(|audio| ext.eq_ignore_ascii_case(audio))
+        })
+}
+
 /// Size and modified time in ms, as the desktop records them in `artwork_file`.
 fn file_stat(path: &Path) -> Option<(i64, i64)> {
     let meta = fs::metadata(path).ok().filter(|m| m.is_file())?;
@@ -188,13 +248,13 @@ fn file_stat(path: &Path) -> Option<(i64, i64)> {
 }
 
 /// The first recorded copy of `hash` that is still intact under the Spiral
-/// folder's `Artwork/`.
+/// folder's `Artwork/` and outside the private folders.
 ///
 /// Duplicates the desktop's `artwork_registry::files_for_hash` and
 /// `ArtworkFile::is_intact`. Both belong in the shared librarian crate.
 fn artwork_original(
     conn: &Connection,
-    spiral_folder: &Path,
+    paths: &Paths,
     hash: &str,
 ) -> rusqlite::Result<Option<ArtworkOriginal>> {
     let image = conn
@@ -220,12 +280,15 @@ fn artwork_original(
         )?
         .query_map([hash], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
         .collect::<Result<_, _>>()?;
-    let Ok(artwork_root) = fs::canonicalize(spiral_folder.join(ARTWORK_DIR)) else {
+    let Ok(artwork_root) = fs::canonicalize(paths.spiral_folder.join(ARTWORK_DIR)) else {
         return Ok(None);
     };
     let path = files.into_iter().find_map(|(rel_path, size, mtime_ms)| {
         let under_artwork = rel_path.strip_prefix(ARTWORK_DIR)?.strip_prefix('/')?;
         let file = contained_file(&artwork_root, under_artwork)?;
+        if paths.is_private(&file) {
+            return None;
+        }
         (file_stat(&file)? == (size, mtime_ms)).then_some(file)
     });
     let dimension = |v: Option<i64>| v.and_then(|v| u32::try_from(v).ok()).filter(|&v| v > 0);
@@ -255,6 +318,23 @@ mod tests {
             "", "a//b", "/a", "a/", ".", "./a", "a/./b", "..", "../a", "a/../b", "a/..",
         ] {
             assert_eq!(join_rel_path(base, bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn audio_files_are_known_by_extension_in_any_case() {
+        for audio in ["a.flac", "a.FLAC", "dir.mp3/a.Mp3", "a.opus", "a.m4a"] {
+            assert!(is_audio_file(Path::new(audio)), "{audio}");
+        }
+        for other in [
+            "identity.key",
+            "devices.db",
+            "a.flac.key",
+            "flac",
+            "a.",
+            "a.m4p",
+        ] {
+            assert!(!is_audio_file(Path::new(other)), "{other}");
         }
     }
 

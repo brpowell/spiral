@@ -80,10 +80,12 @@ import {
   IconReset,
 } from "@/components/icons";
 import { LibraryRelocateDialog } from "./LibraryRelocateDialog";
+import { DevicesSection } from "./DevicesSection";
 import { SourcesSection } from "./SourcesSection";
+import { useDevicesAvailable } from "@/store/useDevicesAvailableStore";
 import {
-  PREFERENCES_SECTIONS,
   type PreferencesSectionId,
+  visiblePreferencesSections,
 } from "./preferencesSections";
 import "./PreferencesModal.css";
 
@@ -142,6 +144,8 @@ export function PreferencesModal() {
 
   const [activeSection, setActiveSection] =
     useState<PreferencesSectionId>("library");
+  // Settings › Devices only in builds that ship it; the backend decides.
+  const devicesAvailable = useDevicesAvailable();
   const [libraryRoot, setLibraryRoot] = useState("");
   const anyTagWriteWarningDismissed = useTagWriteConfirmStore((state) =>
     Object.values(state.dismissed).some(Boolean),
@@ -455,7 +459,7 @@ export function PreferencesModal() {
             className="preferences__sidebar"
           >
             <SidebarList>
-              {PREFERENCES_SECTIONS.map((item) => (
+              {visiblePreferencesSections(devicesAvailable).map((item) => (
                 <li key={item.id}>
                   <SidebarItem
                     icon={item.icon}
@@ -677,6 +681,12 @@ export function PreferencesModal() {
                     })}
                   </ContextMenu>
                 </div>
+              </div>
+            )}
+
+            {activeSection === "devices" && devicesAvailable && (
+              <div className="preferences__panel">
+                <DevicesSection />
               </div>
             )}
 

@@ -66,6 +66,14 @@ export const backdropMotion = {
   transition: { duration: 0.14 },
 };
 
+/** A modal has finished opening this long after it mounts. */
+export const MODAL_ENTER_MS = Math.ceil(
+  Math.max(
+    panelMotion.transition.duration,
+    backdropMotion.transition.duration,
+  ) * 1000,
+);
+
 /** Wait this long after closing a modal before starting heavy follow-up work. */
 export const MODAL_EXIT_MS = Math.ceil(
   Math.max(

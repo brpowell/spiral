@@ -2,6 +2,7 @@ import { t, type TranslationKey } from "@/lib/i18n/i18n";
 import { isMissingFileErrorDetail } from "@/lib/tracks/missingFileTrack";
 import { lyricsAmbiguousSettleOptions } from "@/lib/lyrics/lyricsFetchToastSettle";
 import { describeSourceError } from "@/lib/files/sourceAccess";
+import { describeLibraryHostError } from "@/lib/devices/libraryHost";
 import { formatPeerOutcomeTitle } from "./toastPeerOutcomes";
 import type { ReconcileSummary } from "@/types/source";
 import type {
@@ -9,6 +10,7 @@ import type {
   BackgroundTaskSettleAsOptions,
   ShowToastOptions,
 } from "@/store/useBackgroundTasksStore";
+import type { LibraryHostError } from "@/types/libraryHost";
 import type { TrackId } from "@/types/track";
 
 /** Shared toast option shape for production helpers and Toast Lab presets. */
@@ -653,6 +655,66 @@ export function cdImportFailedSettleOptions(options: {
     detail: t("toasts:import.cdFailedDetail"),
     logLink: options.logLink,
   };
+}
+
+// —— Devices ——
+
+/**
+ * Settings › Devices › Connect a device: a device was approved and stored. The
+ * name comes from the device, so it is the plain-text detail.
+ */
+export function devicePairedPayload(
+  name: string | null,
+  options?: { dismissMs?: number | null },
+): ToastPayload {
+  return withOptionalDismiss(
+    {
+      key: "device-paired",
+      label: t("toasts:devices.paired"),
+      ...(name ? { detail: name } : {}),
+    },
+    options?.dismissMs,
+  );
+}
+
+/**
+ * Settings › Devices › Connect a device: a device that was already paired
+ * scanned the code and reached this computer again. Plain-text name detail.
+ */
+export function deviceReconnectedPayload(
+  name: string | null,
+  options?: { dismissMs?: number | null },
+): ToastPayload {
+  return withOptionalDismiss(
+    {
+      key: "device-reconnected",
+      label: t("toasts:devices.reconnected"),
+      ...(name ? { detail: name } : {}),
+    },
+    options?.dismissMs,
+  );
+}
+
+/**
+ * Settings › Devices: the host is switched on but couldn't start. Each known
+ * cause has its own plain-words fix; an unexpected one gets generic advice so
+ * no raw error reaches the toast (§4a).
+ */
+export function deviceHostFailedPayload(
+  error: LibraryHostError,
+  options?: { dismissMs?: number | null },
+): ToastPayload {
+  return withOptionalDismiss(
+    {
+      key: "device-host-error",
+      label: t("toasts:devices.hostFailed"),
+      detail:
+        error.kind === "other"
+          ? t("toasts:devices.hostFailedDetail")
+          : describeLibraryHostError(error),
+    },
+    options?.dismissMs,
+  );
 }
 
 // —— Updates ——

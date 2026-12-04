@@ -8,6 +8,7 @@ import {
   IconOpenFolder,
   IconPalette,
   IconRefresh,
+  IconSmartphone,
 } from "@/components/icons";
 
 export type PreferencesSectionId =
@@ -15,6 +16,7 @@ export type PreferencesSectionId =
   | "cd"
   | "playback"
   | "listening"
+  | "devices"
   | "metadata"
   | "studio"
   | "updates";
@@ -47,6 +49,11 @@ export const PREFERENCES_SECTIONS: PreferencesSectionConfig[] = [
     icon: <IconGlasses />,
   },
   {
+    id: "devices",
+    label: t("preferences:sections.devices"),
+    icon: <IconSmartphone />,
+  },
+  {
     id: "metadata",
     label: t("preferences:sections.metadata"),
     icon: <IconInfo />,
@@ -62,3 +69,15 @@ export const PREFERENCES_SECTIONS: PreferencesSectionConfig[] = [
     icon: <IconRefresh />,
   },
 ];
+
+/**
+ * The sections to list. Devices only when the build ships it: the backend
+ * decides (see `useDevicesAvailable`).
+ */
+export function visiblePreferencesSections(
+  devicesAvailable: boolean,
+): PreferencesSectionConfig[] {
+  return devicesAvailable
+    ? PREFERENCES_SECTIONS
+    : PREFERENCES_SECTIONS.filter((section) => section.id !== "devices");
+}

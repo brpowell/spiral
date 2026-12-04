@@ -4,16 +4,24 @@
 //! address never counts: a request from loopback or the local network is
 //! treated like any other, so a process on the same machine or a device on
 //! the same Wi-Fi gets nothing without a token.
+//!
+//! A valid token makes its connection trusted, up to
+//! [`max_trusted_per_device`](crate::ServeConfig::max_trusted_per_device)
+//! connections per device: one more is refused with 503 and closed. A request that fails on a
+//! trusted connection, such as one from a device revoked since, takes that
+//! trust back and closes the connection after its 401.
 
 use axum::extract::{Request, State};
-use axum::http::header::{AUTHORIZATION, WWW_AUTHENTICATE};
-use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::http::header::{AUTHORIZATION, CONNECTION, WWW_AUTHENTICATE};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, Version};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use crate::admission::ConnectionTrust;
+use crate::limits;
 use crate::routes::error_response;
 
 /// A boxed future from an [`Authenticator`].
@@ -33,8 +41,9 @@ pub trait Authenticator: Send + Sync + 'static {
     fn authenticate<'a>(&'a self, token: &'a str) -> AuthFuture<'a>;
 }
 
-/// One fixed token for development, until pairing issues per-device tokens.
-/// Every request that presents it is the device `dev`.
+/// One fixed token for development and tools such as curl. Every request
+/// that presents it is the device `dev`. Paired devices use
+/// [`DeviceAuth`](crate::DeviceAuth).
 pub struct DevTokenAuth {
     token: String,
 }
@@ -94,14 +103,47 @@ pub(crate) async fn require_auth(
     };
     match device {
         Some(device) => {
+            // A valid token makes the whole connection trusted (see
+            // `ConnectionTrust`), up to the device's share of connections.
+            // Absent on transports without one.
+            if let Some(trust) = request.extensions().get::<ConnectionTrust>() {
+                if !trust.mark_trusted_as(&device.device_id) {
+                    let mut response = limits::busy();
+                    trust.close_after_response();
+                    if request.version() <= Version::HTTP_11 {
+                        response
+                            .headers_mut()
+                            .insert(CONNECTION, HeaderValue::from_static("close"));
+                    }
+                    return response;
+                }
+            }
             request.extensions_mut().insert(device);
             next.run(request).await
         }
-        None => unauthorized(),
+        None => {
+            let mut response = unauthorized();
+            // A trusted connection that now fails, such as a revoked
+            // device's, loses its trust and closes once this answer is out.
+            // Its 401s would otherwise keep it from going idle, and trusted
+            // connections are never evicted, so it would hold its slot.
+            if let Some(trust) = request.extensions().get::<ConnectionTrust>() {
+                if trust.is_trusted() {
+                    trust.close_after_response();
+                    if request.version() <= Version::HTTP_11 {
+                        response
+                            .headers_mut()
+                            .insert(CONNECTION, HeaderValue::from_static("close"));
+                    }
+                }
+            }
+            response
+        }
     }
 }
 
-fn unauthorized() -> Response {
+/// 401 with `WWW-Authenticate: Bearer`.
+pub(crate) fn unauthorized() -> Response {
     let mut response = error_response(StatusCode::UNAUTHORIZED, "unauthorized").into_response();
     response
         .headers_mut()

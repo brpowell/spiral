@@ -25,6 +25,12 @@ import type {
   RegistryVersionDetail,
 } from "@/types/itemRegistry";
 import type {
+  ConnectedDevices,
+  LibraryHostStatus,
+  PairedDevice,
+  PairingInvite,
+} from "@/types/libraryHost";
+import type {
   LibraryDestinationInfo,
   LibraryRelocateMode,
   LibrarySettings,
@@ -1670,6 +1676,82 @@ export async function relocateLibrary(
   mode: LibraryRelocateMode,
 ): Promise<LibrarySettings> {
   return invoke<LibrarySettings>("relocate_library", { newRoot, mode });
+}
+
+/** Emitted with the new {@link LibraryHostStatus} whenever it changes. */
+export const LIBRARY_HOST_STATUS_EVENT = "library-host://status";
+
+/**
+ * Emitted when a paired device is added or removed, by anyone: pairing,
+ * revoking here, or a device unpairing itself.
+ */
+export const LIBRARY_HOST_DEVICES_EVENT = "library-host://devices";
+
+/**
+ * Whether this build ships Settings › Devices. When false, every other
+ * devices command rejects with `{ kind: "disabled" }`.
+ */
+export async function getDevicesAvailable(): Promise<boolean> {
+  return invoke<boolean>("get_devices_available");
+}
+
+export async function getLibraryHostStatus(): Promise<LibraryHostStatus> {
+  return invoke<LibraryHostStatus>("get_library_host_status");
+}
+
+/** Saves the Settings › Devices switch and starts or stops the host. */
+export async function setLibraryHostEnabled(
+  enabled: boolean,
+): Promise<LibraryHostStatus> {
+  return invoke<LibraryHostStatus>("set_library_host_enabled", { enabled });
+}
+
+/** Paired devices, oldest first. Rejects with a `LibraryHostError`. */
+export async function listPairedDevices(): Promise<PairedDevice[]> {
+  return invoke<PairedDevice[]>("list_paired_devices");
+}
+
+/**
+ * Emitted with `ConnectedDevices` whenever the connected devices change, and
+ * with none when the host stops.
+ */
+export const LIBRARY_HOST_PRESENCE_EVENT = "library-host://presence";
+
+/** The paired devices connected right now. */
+export async function getConnectedDevices(): Promise<ConnectedDevices> {
+  return invoke<ConnectedDevices>("get_connected_devices");
+}
+
+/** False when the device was already gone. Rejects with a `LibraryHostError`. */
+export async function revokePairedDevice(deviceId: string): Promise<boolean> {
+  return invoke<boolean>("revoke_paired_device", { deviceId });
+}
+
+/** Emitted with a `PairingWindowEvent` whenever the pairing window changes. */
+export const PAIRING_WINDOW_EVENT = "library-host://pairing";
+
+/** Emitted with a `PairingRequestEvent`: "Pair <name>?", or its dismissal. */
+export const PAIRING_REQUEST_EVENT = "library-host://pairing-request";
+
+/**
+ * Connect a device: opens the pairing window and returns the invite, secret
+ * included. Rejects with a `LibraryHostError`.
+ */
+export async function openPairingWindow(): Promise<PairingInvite> {
+  return invoke<PairingInvite>("open_pairing_window");
+}
+
+/** Closes the window opened as `generation`; a later one is left open. */
+export async function closePairingWindow(generation: number): Promise<boolean> {
+  return invoke<boolean>("close_pairing_window", { generation });
+}
+
+/** Answers "Pair <name>?". False when that request is no longer waiting. */
+export async function answerPairingRequest(
+  id: number,
+  approved: boolean,
+): Promise<boolean> {
+  return invoke<boolean>("answer_pairing_request", { id, approved });
 }
 
 function normalizePlaybackSession(

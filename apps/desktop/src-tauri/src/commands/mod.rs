@@ -10,6 +10,7 @@ pub mod files;
 pub mod genre_settings;
 pub mod items;
 pub mod library;
+pub mod library_host;
 pub mod library_settings;
 pub mod lyrics;
 pub mod metadata;

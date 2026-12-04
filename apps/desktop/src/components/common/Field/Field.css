@@ -27,6 +27,11 @@
   margin-top: 0.15rem;
 }
 
+/* A switch beside a label and description lines up with the label. */
+.field--horizontal:has(> .switch):has(.field__description) {
+  align-items: flex-start;
+}
+
 .field__label {
   font-size: 0.85rem;
   color: var(--color-text-secondary);

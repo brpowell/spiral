@@ -3,15 +3,35 @@
 //! [`router`] builds the API over a [`HostLibrary`] (where the data comes
 //! from) and an [`Authenticator`] (who may ask). Every route, unknown paths
 //! included, requires a bearer token, so an unauthenticated request gets 401
-//! before it can learn which paths exist.
+//! before it can learn which paths exist. The exceptions are `POST /v1/pair`
+//! and `POST /v1/pair/wait`, present only when the host sets up [`Pairing`]:
+//! they check a one-time secret of their own and answer 401 while the
+//! [`PairingWindow`] is closed.
 //!
-//! The crate never binds an address. A host hands [`serve`] any
-//! [`axum::serve::Listener`] it opened, or hands [`serve_connection`] a single
-//! stream it already connected.
+//! Paired devices live in a [`DeviceStore`]; [`DeviceAuth`] accepts their
+//! tokens. The store's [`DevicePresence`] says which are connected right
+//! now: those with a request in flight or one within [`IDLE_WINDOW`].
+//!
+//! The crate never binds an address. A host hands [`serve_tls`] any
+//! [`axum::serve::Listener`] it opened, with the TLS config of its
+//! [`HostIdentity`], or hands [`serve_connection`] a single stream it already
+//! connected. Over the network the API is only served over TLS: clients pin
+//! the identity's key (see [`HostIdentity::spki_sha256`]).
+//!
+//! With the `bonjour` feature, an `Advertiser` announces a running host on
+//! the LAN as `_spiral._tcp`. That is only a hint for finding the host's
+//! address: identity always comes from the pinned key in the TLS handshake,
+//! never from an advertisement. See [`advertise`].
 //!
 //! Routes, all under `/v1`. Sync routes (`/v1/sync/*`) answer JSON and are how
 //! a client mirrors the catalog. Content routes serve files to any client.
 //!
+//! - `POST /v1/pair`: a [`PairRequest`](spiral_sync::PairRequest) in, a
+//!   [`PairClaimResponse`](spiral_sync::PairClaimResponse) out. No bearer
+//!   token.
+//! - `POST /v1/pair/wait`: a [`PairWaitRequest`](spiral_sync::PairWaitRequest)
+//!   in, a [`PairResponse`](spiral_sync::PairResponse) out once the user
+//!   approves. No bearer token.
 //! - `GET /v1/sync/state`: the [`HostState`](spiral_sync::HostState).
 //! - `GET /v1/sync/snapshot`: the [`Snapshot`](spiral_sync::Snapshot).
 //! - `GET /v1/sync/changes?library_id=&since=`: the
@@ -19,16 +39,43 @@
 //! - `GET /v1/tracks/{id}/audio`: the track's audio file, with range requests.
 //! - `GET /v1/artwork/{hash}?max=N`: an image, the original or resized to
 //!   120, 300, 600 or 1200 px on the longer side.
+//! - `DELETE /v1/devices/self`: the calling device unpairs itself, with
+//!   [`Pairing`] set up. Its own token is the only one it can remove.
+//!
+//! [`HostLimits`] bounds how long a request may take to answer, how many run
+//! at once and how large a request body may be.
 
+mod admission;
+pub mod advertise;
 mod artwork;
 mod auth;
+mod devices;
+mod identity;
 mod library;
+mod limits;
+mod pairing;
+mod presence;
+mod private_files;
 mod routes;
 mod serve;
 mod sqlite;
 
+pub use admission::ConnectionTrust;
+#[cfg(feature = "bonjour")]
+pub use advertise::{AdvertiseConfig, AdvertiseError, Advertiser};
 pub use auth::{AuthFuture, AuthedDevice, Authenticator, DevTokenAuth};
+pub use devices::{
+    token_sha256, DeviceAuth, DeviceStore, DeviceStoreError, IssuedDevice, PairedDevice, Renamed,
+    DEVICES_FILE,
+};
+pub use identity::{HostIdentity, IdentityError, IDENTITY_FILE};
 pub use library::{is_artwork_hash, ArtworkOriginal, HostFuture, HostLibrary, HostLibraryError};
+pub use limits::HostLimits;
+pub use pairing::{
+    ApproveEveryDevice, CloseReason, ConfirmFuture, OpenedWindow, Pairing, PairingConfig,
+    PairingConfirm, PairingWindow, WindowState, WindowStatus,
+};
+pub use presence::{DevicePresence, PresenceHold, IDLE_WINDOW};
 pub use routes::{router, HostApi};
-pub use serve::{serve, serve_connection};
-pub use sqlite::SqliteHostLibrary;
+pub use serve::{serve_connection, serve_tls, InvalidServeConfig, PeerIp, ServeConfig};
+pub use sqlite::{SqliteHostLibrary, AUDIO_EXTENSIONS};

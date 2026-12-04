@@ -19,9 +19,13 @@ pub fn save_library_settings(
     app: AppHandle,
     library: LibrarySettingsPatch,
 ) -> Result<LibrarySettingsResponse, String> {
+    let root_changed = library.library_root.is_some();
     let resolved = settings::merge_library_settings(&app, library)?;
     library_paths::ensure_spiral_library(&resolved)?;
     path_scope::allow_library_dirs(&app);
+    if root_changed {
+        crate::library_host::restart_after_library_change(&app);
+    }
     Ok(resolved)
 }
 
@@ -138,7 +142,12 @@ pub fn relocate_library(
     new_root: String,
     mode: LibraryRelocateMode,
 ) -> Result<LibrarySettingsResponse, String> {
-    let resolved = library_relocate::relocate_library(&app, &state, &rating_sync, &new_root, mode)?;
+    // The host reads `Library.db` and the music; let go of them while they move.
+    crate::library_host::stop_before_library_change(&app);
+    let relocated = library_relocate::relocate_library(&app, &state, &rating_sync, &new_root, mode);
+    // On the new library, or on the old one again if the move failed.
+    crate::library_host::restart_after_library_change(&app);
+    let resolved = relocated?;
     path_scope::allow_library_dirs(&app);
     // The open library may have other watched folders now.
     super::organize::init(&app);

@@ -6,6 +6,7 @@
     "cd": "CD",
     "playback": "Playback",
     "listening": "Privacy",
+    "devices": "Devices",
     "metadata": "Metadata",
     "studio": "Studio",
     "updates": "Updates"
@@ -109,6 +110,61 @@
     "clearAllTitle": "Clear all listening history?",
     "clearAllConfirm": "Clear all history",
     "clearAllBody": "All personal insights will be permanently lost."
+  },
+  "devices": {
+    "allow": "Allow devices on the same network to connect",
+    "allowDescription": "Sync and stream your library to other Spiral clients that you authorize.",
+    "statusLabel": "Status",
+    "starting": "Starting…",
+    "errors": {
+      "insecureFolder": "Spiral won't use its devices folder because another user could change it. {{reason}}",
+      "devicesInUse": "Another program has Spiral's paired devices open. Quit it, then turn this off and on again.",
+      "portInUse": "Port {{port}} is in use by another app. Quit that app, then turn this off and on again.",
+      "libraryMissing": "Spiral can't find the library database at {{path}}.",
+      "notRunning": "Turn on “Allow devices on the same network to connect” first.",
+      "noAddresses": "This computer has no network connection a device could reach. Connect to Wi-Fi or Ethernet and try again.",
+      "disabled": "Devices aren't available in this version of Spiral.",
+      "other": "Spiral couldn't start: {{message}}"
+    },
+    "paired": "Paired devices",
+    "lastSeen": "Last seen {{date}}",
+    "connectedNow": "Connected now",
+    "revoke": "Revoke…",
+    "revokeAria": "Revoke {{name}}",
+    "revokeTitle": "Revoke this device?",
+    "revokeBody": "<name></name> will no longer be able to connect. To use it again, pair it again.",
+    "revokeConfirm": "Revoke",
+    "connectDevice": "Connect a device…",
+    "connect": {
+      "title": "Connect a device",
+      "scanTitle": "Scan the code",
+      "instructions": "Open Spiral on your phone or tablet, on the same network as this computer, and scan this code.",
+      "qrLabel": "Connection code",
+      "opening": "Making a code…",
+      "finishing": "Finishing…",
+      "prompt": "Pair “<name></name>”?",
+      "approveTitle": "Approve the connection",
+      "approveHint": "Verify the code here matches the one on your device. Decline the pairing if it doesn't.",
+      "checkCodeLabel": "Code on your device: {{digits}}",
+      "answerWithin": "Answer within {{time}}",
+      "approve": "Approve",
+      "decline": "Decline",
+      "retry": {
+        "notConfirmed": "The device wasn't approved in time, scan the new code to try again.",
+        "deviceLeft": "The device stopped waiting. Scan the new code to try again.",
+        "declined": "You declined the device. Scan the new code to connect another.",
+        "contested": "Another device used this code. Scan the new code to try again."
+      },
+      "closed": {
+        "expired": "The code expired before a device used it.",
+        "declined": "You declined the device.",
+        "notConfirmed": "The device wasn't paired because nobody answered in time.",
+        "deviceLeft": "The device stopped waiting before it was paired.",
+        "contested": "Another device used the code, so nothing was paired.",
+        "failed": "Spiral couldn't save the device. Try again.",
+        "hostStopped": "The code stopped working because devices can no longer connect."
+      }
+    }
   },
   "metadata": {
     "cdFetch": "Fetch album metadata when inserting a CD",

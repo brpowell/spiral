@@ -280,6 +280,22 @@ pub struct AppSettings {
     pub updates: UpdateSettings,
     #[serde(default)]
     pub acknowledged_crash_report_ids: Vec<String>,
+    #[serde(default)]
+    pub library_host: LibraryHostSettings,
+}
+
+/// Settings › Devices: whether devices on this network may connect, and the
+/// port they connect on.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryHostSettings {
+    /// Off until the user turns it on.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Picked on the first start and kept, so paired devices find the host
+    /// at the same port after a restart. `None` until then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
 }
 
 fn default_active_theme() -> String {
@@ -388,6 +404,7 @@ impl Default for AppSettings {
             playback: PlaybackSettings::default(),
             updates: UpdateSettings::default(),
             acknowledged_crash_report_ids: Vec::new(),
+            library_host: LibraryHostSettings::default(),
         }
     }
 }
@@ -741,6 +758,25 @@ mod tests {
             crossfade_visual_enabled: true,
         });
         assert_eq!(settings.crossfade_seconds, MIN_CROSSFADE_SECONDS);
+    }
+
+    #[test]
+    fn the_library_host_is_off_with_no_port_until_set() {
+        let settings: AppSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(settings.library_host, LibraryHostSettings::default());
+        assert!(!settings.library_host.enabled);
+        let written = serde_json::to_value(&settings.library_host).unwrap();
+        assert_eq!(written, serde_json::json!({ "enabled": false }));
+
+        let stored: LibraryHostSettings =
+            serde_json::from_str(r#"{"enabled":true,"port":47474}"#).unwrap();
+        assert_eq!(
+            stored,
+            LibraryHostSettings {
+                enabled: true,
+                port: Some(47474)
+            }
+        );
     }
 
     #[test]

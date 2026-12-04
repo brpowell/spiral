@@ -355,6 +355,176 @@ async fn audio_is_the_same_404_for_anything_it_wont_serve() {
     assert_eq!(bodies.len(), 1, "every 404 is byte for byte the same");
 }
 
+/// Adds a track at `rel_path` under the source rooted at `root_path` (stored
+/// as given, and added if there is none), and returns the track's id. `n`
+/// tells the tracks apart.
+fn add_track(host: &Host, n: u8, root_path: &str, rel_path: &str) -> String {
+    let id = format!("018d0000-0000-7000-8000-0000000001{n:02x}");
+    let conn = rusqlite::Connection::open(host.db_path()).unwrap();
+    conn.execute(
+        "INSERT OR IGNORE INTO sources (name, root_path, created_at)
+         VALUES ('Crafted', ?1, '2024-01-01T00:00:00Z')",
+        [root_path],
+    )
+    .unwrap();
+    let source_id: i64 = conn
+        .query_row(
+            "SELECT id FROM sources WHERE root_path = ?1",
+            [root_path],
+            |row| row.get(0),
+        )
+        .unwrap();
+    conn.execute(
+        "INSERT INTO tracks (id, title, source_id, rel_path, date_added)
+         VALUES (?1, 'T', ?2, ?3, '2024-01-01T00:00:00Z')",
+        rusqlite::params![id, source_id, rel_path],
+    )
+    .unwrap();
+    id
+}
+
+/// `path` as a `rel_path` under `/`: canonical, `/`-separated, no leading `/`.
+#[cfg(unix)]
+fn rel_to_filesystem_root(path: &Path) -> String {
+    let path = fs::canonicalize(path).unwrap();
+    path.strip_prefix("/").unwrap().to_str().unwrap().to_owned()
+}
+
+/// A host folder outside the Spiral folder, as the desktop keeps one: its
+/// key, and an audio-named file that must not be served either.
+fn host_state_dir(host: &Host) -> PathBuf {
+    let dir = host.outside.path().join("host");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("identity.key"), b"-----BEGIN PRIVATE KEY-----").unwrap();
+    fs::write(dir.join("planted.flac"), audio_bytes(9)).unwrap();
+    dir
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_root_of_slash_cant_serve_the_host_key() {
+    let host = Host::new();
+    let host_dir = host_state_dir(&host);
+    let key = add_track(
+        &host,
+        10,
+        "/",
+        &rel_to_filesystem_root(&host_dir.join("identity.key")),
+    );
+    let planted = add_track(
+        &host,
+        11,
+        "/",
+        &rel_to_filesystem_root(&host_dir.join("planted.flac")),
+    );
+    let library = SqliteHostLibrary::open(host.db_path(), host.spiral.path())
+        .await
+        .unwrap();
+
+    // No private folders: the key is still refused for not being audio,
+    // and the audio-named file shows the root of `/` itself resolves.
+    let app = router(HostApi::new(
+        library.clone(),
+        DevTokenAuth::new(TOKEN),
+        host.cache.path(),
+    ));
+    assert_not_found(&get(&app, &audio_uri(&key)).await, "the key, by extension");
+    let reply = get(&app, &audio_uri(&planted)).await;
+    assert_eq!(reply.status, StatusCode::OK, "the root of / resolves");
+    assert_eq!(reply.body, audio_bytes(9));
+
+    // With the host folder private, neither is served.
+    let app = router(HostApi::new(
+        library.with_private_dirs([&host_dir]),
+        DevTokenAuth::new(TOKEN),
+        host.cache.path(),
+    ));
+    assert_not_found(&get(&app, &audio_uri(&key)).await, "the key");
+    assert_not_found(
+        &get(&app, &audio_uri(&planted)).await,
+        "audio in a private folder",
+    );
+    // Other tracks still play.
+    assert_eq!(get(&app, &audio_uri(IN_MUSIC)).await.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn audio_is_served_only_for_audio_extensions() {
+    let host = Host::new();
+    let music = host.spiral.path().join("Music/Album");
+    fs::write(music.join("notes.txt"), b"not audio").unwrap();
+    fs::write(music.join("LOUD.FLAC"), audio_bytes(3)).unwrap();
+    fs::write(music.join("protected.m4p"), audio_bytes(4)).unwrap();
+    let text = add_track(&host, 10, "Music", "Album/notes.txt");
+    let upper = add_track(&host, 11, "Music", "Album/LOUD.FLAC");
+    let drm = add_track(&host, 12, "Music", "Album/protected.m4p");
+    let app = host.router().await;
+
+    assert_not_found(&get(&app, &audio_uri(&text)).await, "a text file");
+    assert_not_found(
+        &get(&app, &audio_uri(&drm)).await,
+        "a format the app doesn't play",
+    );
+    let reply = get(&app, &audio_uri(&upper)).await;
+    assert_eq!(reply.status, StatusCode::OK, "extensions match in any case");
+    assert_eq!(reply.body, audio_bytes(3));
+}
+
+#[tokio::test]
+async fn nothing_is_served_from_a_private_folder() {
+    let host = Host::new();
+    let host_dir = host_state_dir(&host);
+    // An absolute root that is the private folder itself.
+    let planted = add_track(&host, 10, host_dir.to_str().unwrap(), "planted.flac");
+    let library = SqliteHostLibrary::open(host.db_path(), host.spiral.path())
+        .await
+        .unwrap()
+        .with_private_dirs([host_dir.clone()]);
+    assert_eq!(library.private_dirs(), std::slice::from_ref(&host_dir));
+    let app = router(HostApi::new(
+        library,
+        DevTokenAuth::new(TOKEN),
+        host.cache.path(),
+    ));
+    assert_not_found(&get(&app, &audio_uri(&planted)).await, "a private root");
+
+    // A symlink in a served folder that points into it.
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(
+            host_dir.join("planted.flac"),
+            host.spiral.path().join("Music/Album/via-link.flac"),
+        )
+        .unwrap();
+        let linked = add_track(&host, 11, "Music", "Album/via-link.flac");
+        // The symlink leaves the source root, so it was never served; the
+        // private folder refuses it as well when the root is wider.
+        let wide = add_track(
+            &host,
+            12,
+            host.outside.path().to_str().unwrap(),
+            "host/planted.flac",
+        );
+        assert_not_found(&get(&app, &audio_uri(&linked)).await, "a symlink into it");
+        assert_not_found(&get(&app, &audio_uri(&wide)).await, "a root above it");
+    }
+
+    // Artwork inside a private folder isn't served either.
+    let library = SqliteHostLibrary::open(host.db_path(), host.spiral.path())
+        .await
+        .unwrap()
+        .with_private_dirs([host.spiral.path().join("Artwork/Albums")]);
+    let app = router(HostApi::new(
+        library,
+        DevTokenAuth::new(TOKEN),
+        host.cache.path(),
+    ));
+    assert_not_found(
+        &get(&app, &format!("/v1/artwork/{SMALL}")).await,
+        "private artwork",
+    );
+}
+
 #[tokio::test]
 async fn artwork_serves_the_original() {
     let host = Host::new();
