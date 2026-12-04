@@ -13,6 +13,7 @@ const HOST_ERROR_KINDS = new Set<LibraryHostError["kind"]>([
   "libraryMissing",
   "notRunning",
   "noAddresses",
+  "disabled",
   "other",
 ]);
 
@@ -44,6 +45,8 @@ export function describeLibraryHostError(error: LibraryHostError): string {
       return t("preferences:devices.errors.notRunning");
     case "noAddresses":
       return t("preferences:devices.errors.noAddresses");
+    case "disabled":
+      return t("preferences:devices.errors.disabled");
     case "other":
       return t("preferences:devices.errors.other", { message: error.message });
   }

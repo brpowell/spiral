@@ -6,6 +6,7 @@ export type LibraryHostError =
   | { kind: "libraryMissing"; path: string }
   | { kind: "notRunning" }
   | { kind: "noAddresses" }
+  | { kind: "disabled" }
   | { kind: "other"; message: string };
 
 /** Settings › Devices: the host's switch and where it stands. */

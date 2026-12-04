@@ -123,6 +123,7 @@
       "libraryMissing": "Spiral can't find the library database at {{path}}.",
       "notRunning": "Turn on “Allow devices on the same network to connect” first.",
       "noAddresses": "This computer has no network connection a device could reach. Connect to Wi-Fi or Ethernet and try again.",
+      "disabled": "Devices aren't available in this version of Spiral.",
       "other": "Spiral couldn't start: {{message}}"
     },
     "paired": "Paired devices",

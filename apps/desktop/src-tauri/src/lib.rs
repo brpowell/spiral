@@ -385,6 +385,7 @@ pub fn run() {
             commands::library_settings::pick_library_folder,
             commands::library_settings::inspect_library_destination,
             commands::library_settings::relocate_library,
+            commands::library_host::get_devices_available,
             commands::library_host::get_library_host_status,
             commands::library_host::set_library_host_enabled,
             commands::library_host::list_paired_devices,

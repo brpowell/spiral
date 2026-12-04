@@ -78,6 +78,11 @@ impl Fixture {
     }
 
     fn with(label: &str, change: impl FnOnce(&mut HostWanted)) -> Self {
+        Self::build(label, change, true)
+    }
+
+    /// Like [`with`](Self::with), with devices available or not.
+    fn build(label: &str, change: impl FnOnce(&mut HostWanted), available: bool) -> Self {
         let tmp = TempDir::new(&format!("library-host-{label}"));
         let library_root = library(&tmp, "Spiral A");
         let mut wanted = HostWanted {
@@ -113,6 +118,7 @@ impl Fixture {
                 ConfirmBridge::new(Duration::from_secs(60), |_| {}),
                 move |status: &HostStatus| sink.lock().unwrap().push(status.clone()),
             )
+            .with_availability(available)
             .with_advertiser(advertised.clone())
             .with_devices_listener({
                 let changed = Arc::clone(&devices_changed);
@@ -254,6 +260,62 @@ async fn off_by_default_it_opens_nothing() {
     assert!(!fx.host_dir().join(spiral_host_api::DEVICES_FILE).exists());
     assert!(!fx.host_dir().join(spiral_host_api::IDENTITY_FILE).exists());
     assert_eq!(fx.settings.port(), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_devices_it_never_starts_though_switched_on() {
+    let _ports = PORTS.lock().await;
+    // Switched on, as a dev build may have left settings.json.
+    let fx = Fixture::build("gated", |w| w.enabled = true, false);
+    let app_data = fx.tmp.0.join("app-data");
+
+    assert!(!fx.host.is_available());
+    let disabled = Some(HostError::Disabled);
+    assert_eq!(fx.host.apply().await.error, disabled);
+    assert_eq!(fx.host.restart().await.error, disabled);
+    assert_eq!(fx.host.stop().await.error, disabled);
+    assert!(!fx.host.status().running);
+
+    assert!(!accepts(fx.default_port), "no port opens");
+    assert_eq!(fx.settings.port(), None, "no port is saved");
+    assert!(fx.settings.wanted().enabled, "the switch is left as it was");
+    assert!(fx.take_advertised().is_empty(), "nothing is advertised");
+    assert!(fx.last_published().is_none(), "no status event");
+    assert!(!fx.host_dir().exists(), "no host folder");
+    assert!(!app_data.exists());
+    assert!(!fx.tmp.0.join("cache").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_devices_its_commands_refuse() {
+    let fx = Fixture::build("gated-commands", |w| w.enabled = true, false);
+    let disabled = HostError::Disabled;
+    assert_eq!(fx.host.ensure_available(), Err(disabled.clone()));
+    assert_eq!(fx.host.list_devices().await, Err(disabled.clone()));
+    assert_eq!(
+        fx.host.revoke_device("dev-1".into()).await,
+        Err(disabled.clone())
+    );
+    assert_eq!(fx.host.open_pairing().await.err(), Some(disabled.clone()));
+    assert_eq!(fx.host.devices().await.err(), Some(disabled.clone()));
+    assert_eq!(fx.host.identity().await.err(), Some(disabled));
+    assert!(!fx.host_dir().exists(), "no host folder");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_devices_a_store_left_by_a_dev_build_stays_shut() {
+    let fx = Fixture::build("gated-left", |w| w.enabled = true, false);
+    {
+        let store = DeviceStore::open(&fx.host_dir()).unwrap();
+        store.issue("iPhone", None).unwrap();
+    }
+    assert_eq!(fx.host.list_devices().await, Err(HostError::Disabled));
+    assert_eq!(
+        fx.host.revoke_device("dev-1".into()).await,
+        Err(HostError::Disabled)
+    );
+    assert_eq!(fx.host.apply().await.error, Some(HostError::Disabled));
+    assert!(!fx.host_dir().join(spiral_host_api::IDENTITY_FILE).exists());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -568,6 +630,10 @@ fn errors_serialize_with_their_kind() {
     assert_eq!(
         json,
         serde_json::json!({ "kind": "portInUse", "port": 47474 })
+    );
+    assert_eq!(
+        serde_json::to_value(HostError::Disabled).unwrap(),
+        serde_json::json!({ "kind": "disabled" })
     );
     let json = serde_json::to_value(HostStatus {
         enabled: true,

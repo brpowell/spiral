@@ -34,12 +34,16 @@ describe("describeLibraryHostError", () => {
     expect(describeLibraryHostError({ kind: "other", message: "boom" })).toBe(
       "Spiral couldn't start: boom",
     );
+    expect(describeLibraryHostError({ kind: "disabled" })).toBe(
+      "Devices aren't available in this version of Spiral.",
+    );
   });
 });
 
 describe("describeDevicesCommandError", () => {
   it("describes host errors, errors and anything else", () => {
     expect(isLibraryHostError({ kind: "portInUse", port: 1 })).toBe(true);
+    expect(isLibraryHostError({ kind: "disabled" })).toBe(true);
     expect(isLibraryHostError({ kind: "nope" })).toBe(false);
     expect(isLibraryHostError("portInUse")).toBe(false);
     expect(describeDevicesCommandError({ kind: "portInUse", port: 9 })).toMatch(
