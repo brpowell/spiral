@@ -310,7 +310,8 @@ fn pairing_api(
     println!("invite: {}", invite.to_uri());
     println!(
         "pair with curl: curl -k --pinnedpubkey '{}' -H 'Content-Type: application/json' \
-         -d '{{\"secret\":\"{}\",\"device_name\":\"curl\"}}' https://{}/v1/pair",
+         -d '{{\"secret\":\"{}\",\"device_name\":\"curl\",\"nonce\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}}' \
+         https://{}/v1/pair",
         identity.curl_pin(),
         opened.secret.to_base64url(),
         args.addr
@@ -399,13 +400,13 @@ impl StdinConfirm {
 }
 
 impl PairingConfirm for StdinConfirm {
-    fn confirm<'a>(&'a self, device_name: &'a str) -> ConfirmFuture<'a> {
+    fn confirm<'a>(&'a self, device_name: &'a str, check_code: &'a str) -> ConfirmFuture<'a> {
         Box::pin(async move {
             let mut lines = self.lines.lock().await;
             while lines.try_recv().is_ok() {}
             // The name has no control characters, so it can't drive the
             // terminal.
-            print!("Pair \"{device_name}\"? [y/N] ");
+            print!("Pair \"{device_name}\" (code {check_code})? [y/N] ");
             let _ = std::io::stdout().flush();
             let answer = lines.recv().await.unwrap_or_default();
             matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
@@ -623,7 +624,7 @@ mod tests {
     async fn either_token_works_with_pair() {
         let dir = tempfile::tempdir().unwrap();
         let devices = Arc::new(DeviceStore::open(dir.path()).unwrap());
-        let issued = devices.issue("Phone").unwrap();
+        let issued = devices.issue("Phone", None).unwrap();
         let dev_token = "d".repeat(22);
         let auth = DevHostAuth {
             devices: DeviceAuth::new(Arc::clone(&devices)),

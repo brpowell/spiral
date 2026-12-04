@@ -131,7 +131,7 @@ fn is_tunnel(address: &InterfaceAddress) -> bool {
 /// Whether devices should be given `address`: a LAN address (see
 /// [`is_lan_address`]) on an interface that is no tunnel or VPN. The one
 /// filter for what the host advertises on ([`lan_interfaces`]) and what its
-/// pairing and reconnect codes list ([`lan_addresses`]).
+/// pairing invites list ([`lan_addresses`]).
 pub fn is_lan_interface_address(address: &InterfaceAddress) -> bool {
     is_lan_address(&address.ip) && !is_tunnel(address)
 }
@@ -145,7 +145,7 @@ fn is_served(listen: &[IpAddr], ip: &IpAddr) -> bool {
         .any(|l| l == ip || (l.is_unspecified() && l.is_ipv4() == ip.is_ipv4()))
 }
 
-/// The addresses a pairing or reconnect code lists: every address that
+/// The addresses a pairing invite lists: every address that
 /// passes [`is_lan_interface_address`] and that a listener in `listen`
 /// serves, in the order given, without repeats. Never loopback,
 /// link-local, a tunnel's or a VPN's.

@@ -1,9 +1,8 @@
-//! Settings › Devices › Add device: the pairing invite shown as a QR code,
-//! and the "Pair <name>?" prompt that answers [`PairingConfirm`]. Also
-//! Reconnect a device: the [`ReconnectCode`] a paired device scans to learn
-//! the host's addresses again.
+//! Settings › Devices › Connect a device: the pairing invite shown as a QR
+//! code, and the "Pair <name>?" prompt that answers [`PairingConfirm`]. A
+//! paired device scans the same invite to learn the host's addresses again.
 //!
-//! The invite's secret goes only to the Add device dialog, in the answer to
+//! The invite's secret goes only to the Connect a device dialog, in the answer to
 //! [`LibraryHost::open_pairing`]. It is never logged, saved or sent in an
 //! event. [`PAIRING_EVENT`] tells the dialog how the window stands and why
 //! it closed; [`PAIRING_REQUEST_EVENT`] asks it, and tells it to dismiss.
@@ -14,10 +13,11 @@ use serde::Serialize;
 use spiral_host_api::{
     CloseReason, ConfirmFuture, PairingConfirm, PairingWindow, WindowState, WindowStatus,
 };
-use spiral_sync::{PairingInvite, PairingSecret, ReconnectCode, MAX_INVITE_HOSTS};
+use spiral_sync::{PairingInvite, PairingSecret, MAX_INVITE_HOSTS};
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 
@@ -28,7 +28,7 @@ pub const PAIRING_EVENT: &str = "library-host://pairing";
 /// question went away unanswered.
 pub const PAIRING_REQUEST_EVENT: &str = "library-host://pairing-request";
 
-/// What the Add device dialog gets when it opens the window. Holds the
+/// What the Connect a device dialog gets when it opens the window. Holds the
 /// secret, so it has no `Debug` and goes nowhere but the dialog.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -42,30 +42,55 @@ pub struct PairingInviteInfo {
     pub expires_in_ms: u64,
 }
 
-/// What Reconnect a device shows: the host's addresses and pin, no secret.
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ReconnectCodeInfo {
-    /// The QR code's text, `spiral://reconnect?...`.
-    pub uri: String,
-    pub qr: QrMatrix,
-}
-
 /// A QR code's modules, row by row, `true` for dark. No quiet zone.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct QrMatrix {
     pub size: usize,
     pub modules: Vec<bool>,
+    /// The square in the middle left clear for the brandmark. The code's
+    /// error correction rebuilds the modules under it.
+    pub logo: QrRegion,
+}
+
+/// A square of modules: its top-left corner and side, in modules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct QrRegion {
+    pub x: usize,
+    pub y: usize,
+    pub size: usize,
+}
+
+/// How much of the code's side the brandmark's square takes: about 6% of
+/// the code, well under the quarter of codewords quartile error correction
+/// recovers.
+const LOGO_SIDE: f64 = 0.24;
+
+/// The centred square for the brandmark: the same parity as the code, so it
+/// sits exactly in the middle.
+fn logo_region(size: usize) -> QrRegion {
+    let mut side = (size as f64 * LOGO_SIDE).floor() as usize;
+    if side % 2 != size % 2 {
+        side -= 1;
+    }
+    let x = (size - side) / 2;
+    QrRegion {
+        x,
+        y: x,
+        size: side,
+    }
 }
 
 /// The window's state, for the dialog. Never carries the secret.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PairingWindowEvent {
     pub generation: u64,
     pub state: PairingWindowState,
     /// Why it closed, once it has.
     pub reason: Option<PairingCloseReason>,
+    /// The paired device that scanned the code, for
+    /// [`PairingCloseReason::Reconnected`].
+    pub device_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -86,6 +111,8 @@ pub enum PairingCloseReason {
     Declined,
     NotConfirmed,
     DeviceLeft,
+    /// A device already paired scanned it to find the host again.
+    Reconnected,
     Failed,
     /// The host closed it: the dialog closed, or the host stopped.
     Closed,
@@ -100,6 +127,7 @@ impl From<CloseReason> for PairingCloseReason {
             CloseReason::Declined => Self::Declined,
             CloseReason::NotConfirmed => Self::NotConfirmed,
             CloseReason::DeviceLeft => Self::DeviceLeft,
+            CloseReason::Reconnected => Self::Reconnected,
             CloseReason::Failed => Self::Failed,
             CloseReason::Closed => Self::Closed,
         }
@@ -116,6 +144,7 @@ impl From<WindowState> for PairingWindowEvent {
                 WindowStatus::Confirming => PairingWindowState::Confirming,
             },
             reason: state.close_reason.map(PairingCloseReason::from),
+            device_id: state.device_id.map(|id| id.to_string()),
         }
     }
 }
@@ -149,40 +178,28 @@ pub fn build_invite(
     local_name: Option<String>,
     secret: PairingSecret,
 ) -> Result<PairingInvite, HostError> {
-    let code = build_reconnect(status, spki_sha256, local_name)?;
-    Ok(PairingInvite {
-        hosts: code.hosts,
-        port: code.port,
-        spki_sha256: code.spki_sha256,
-        local_name: code.local_name,
-        secret,
-    })
-}
-
-/// The reconnect code: the same addresses, port and pin as an invite.
-pub fn build_reconnect(
-    status: &HostStatus,
-    spki_sha256: [u8; 32],
-    local_name: Option<String>,
-) -> Result<ReconnectCode, HostError> {
     let (hosts, port) = invite_hosts(status)?;
-    Ok(ReconnectCode {
+    Ok(PairingInvite {
         hosts,
         port,
         spki_sha256,
         local_name,
+        secret,
     })
 }
 
-/// `text` as a QR code, at medium error correction: a phone reads it off a
-/// screen at an angle.
+/// `text` as a QR code, at quartile error correction so the brandmark can
+/// cover its middle ([`QrMatrix::logo`]) and a phone still reads it off a screen at
+/// an angle.
 pub fn qr_matrix(text: &str) -> Result<QrMatrix, HostError> {
     let code =
-        QrCode::with_error_correction_level(text, EcLevel::M).map_err(|e| HostError::Other {
+        QrCode::with_error_correction_level(text, EcLevel::Q).map_err(|e| HostError::Other {
             message: format!("couldn't make the QR code: {e}"),
         })?;
+    let size = code.width();
     Ok(QrMatrix {
-        size: code.width(),
+        size,
+        logo: logo_region(size),
         modules: code
             .into_colors()
             .into_iter()
@@ -192,7 +209,7 @@ pub fn qr_matrix(text: &str) -> Result<QrMatrix, HostError> {
 }
 
 impl LibraryHost {
-    /// Opens the pairing window for Add device, replacing any earlier
+    /// Opens the pairing window for Connect a device, replacing any earlier
     /// secret, and returns the invite. Only while the host runs.
     pub async fn open_pairing(&self) -> Result<PairingInviteInfo, HostError> {
         // The identity first: `start` takes it while holding `running`.
@@ -241,19 +258,6 @@ impl LibraryHost {
         })
     }
 
-    /// The reconnect code for the running host. Opens no pairing window:
-    /// the code grants nothing, it only says where the host is.
-    pub async fn reconnect_code(&self) -> Result<ReconnectCodeInfo, HostError> {
-        let pin = self.identity().await?.spki_sha256();
-        let status = match self.running.lock().await.as_ref() {
-            Some(current) => super::running_status(current),
-            None => return Err(HostError::NotRunning),
-        };
-        let uri = build_reconnect(&status, pin, self.config.local_name.clone())?.to_uri();
-        let qr = qr_matrix(&uri)?;
-        Ok(ReconnectCodeInfo { uri, qr })
-    }
-
     /// Closes the window the dialog opened as `generation`. A later opening
     /// is left alone. `false` if there was nothing of that generation to
     /// close.
@@ -279,7 +283,7 @@ pub fn forward_window_events(
     let mut changes = window.subscribe();
     tauri::async_runtime::spawn(async move {
         while changes.changed().await.is_ok() {
-            let state = *changes.borrow_and_update();
+            let state = changes.borrow_and_update().clone();
             emit(state.into());
         }
     });
@@ -291,7 +295,16 @@ pub fn forward_window_events(
 pub enum PairingRequestEvent {
     /// Show "Pair <name>?". Answer with [`ConfirmBridge::answer`] and `id`.
     /// The name comes from the device: show it as plain text.
-    Ask { id: u64, name: String },
+    Ask {
+        id: u64,
+        name: String,
+        /// The check code the device shows too: 4 digits.
+        code: String,
+        /// How long the host waits for the answer, for the prompt's
+        /// countdown. The host's timer decides; this only shows it.
+        #[serde(rename = "expiresInMs")]
+        expires_in_ms: u64,
+    },
     /// The device stopped waiting (it went away, or time ran out): hide the
     /// prompt with this `id`.
     Dismiss { id: u64 },
@@ -309,6 +322,8 @@ struct BridgeInner {
     /// The one question waiting. The window lets one device confirm at a
     /// time.
     pending: Mutex<Option<Pending>>,
+    /// The host's confirm timeout, sent with each question.
+    confirm_timeout: Duration,
     emit: Box<dyn Fn(PairingRequestEvent) + Send + Sync>,
 }
 
@@ -318,11 +333,17 @@ struct Pending {
 }
 
 impl ConfirmBridge {
-    pub fn new(emit: impl Fn(PairingRequestEvent) + Send + Sync + 'static) -> Self {
+    /// `confirm_timeout` is how long the host waits for an answer; it is
+    /// only passed on to the prompt.
+    pub fn new(
+        confirm_timeout: Duration,
+        emit: impl Fn(PairingRequestEvent) + Send + Sync + 'static,
+    ) -> Self {
         ConfirmBridge {
             inner: Arc::new(BridgeInner {
                 next_id: AtomicU64::new(1),
                 pending: Mutex::new(None),
+                confirm_timeout,
                 emit: Box::new(emit),
             }),
         }
@@ -350,7 +371,7 @@ impl BridgeInner {
 }
 
 impl PairingConfirm for ConfirmBridge {
-    fn confirm<'a>(&'a self, device_name: &'a str) -> ConfirmFuture<'a> {
+    fn confirm<'a>(&'a self, device_name: &'a str, check_code: &'a str) -> ConfirmFuture<'a> {
         let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
         let (answer, answered) = oneshot::channel();
         let replaced = self.inner.pending().replace(Pending { id, answer });
@@ -362,6 +383,9 @@ impl PairingConfirm for ConfirmBridge {
         (self.inner.emit)(PairingRequestEvent::Ask {
             id,
             name: device_name.to_owned(),
+            code: check_code.to_owned(),
+            expires_in_ms: u64::try_from(self.inner.confirm_timeout.as_millis())
+                .unwrap_or(u64::MAX),
         });
         let guard = DismissOnDrop {
             inner: Arc::clone(&self.inner),

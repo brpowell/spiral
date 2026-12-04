@@ -1,6 +1,10 @@
 import { t } from "@/lib/i18n/i18n";
 import { getIntlLocale } from "@/lib/i18n/appLocale";
-import type { LibraryHostError, PairingCloseReason } from "@/types/libraryHost";
+import type {
+  LibraryHostError,
+  PairedDevice,
+  PairingCloseReason,
+} from "@/types/libraryHost";
 
 const HOST_ERROR_KINDS = new Set<LibraryHostError["kind"]>([
   "insecureFolder",
@@ -65,38 +69,83 @@ export function formatDeviceTime(
   });
 }
 
+/** Why a pairing window closed without a device to show for it. */
+export type PairingEndReason = Exclude<
+  PairingCloseReason,
+  "paired" | "reconnected"
+>;
+
 /**
  * Why the pairing window closed, in plain words. `closed` means the host
  * closed it while the dialog was still open: the host stopped.
  */
-export function describePairingCloseReason(
-  reason: Exclude<PairingCloseReason, "paired">,
-): string {
+export function describePairingCloseReason(reason: PairingEndReason): string {
   switch (reason) {
     case "expired":
-      return t("preferences:devices.add.closed.expired");
+      return t("preferences:devices.connect.closed.expired");
     case "tooManyWrongCodes":
-      return t("preferences:devices.add.closed.tooManyWrongCodes");
+      return t("preferences:devices.connect.closed.tooManyWrongCodes");
     case "declined":
-      return t("preferences:devices.add.closed.declined");
+      return t("preferences:devices.connect.closed.declined");
     case "notConfirmed":
-      return t("preferences:devices.add.closed.notConfirmed");
+      return t("preferences:devices.connect.closed.notConfirmed");
     case "deviceLeft":
-      return t("preferences:devices.add.closed.deviceLeft");
+      return t("preferences:devices.connect.closed.deviceLeft");
     case "failed":
-      return t("preferences:devices.add.closed.failed");
+      return t("preferences:devices.connect.closed.failed");
     case "closed":
-      return t("preferences:devices.add.closed.hostStopped");
+      return t("preferences:devices.connect.closed.hostStopped");
+  }
+}
+
+/** How a closed pairing window should look: its tone. */
+export type PairingCloseTone = "neutral" | "warning" | "error";
+
+/**
+ * The tone for a window that closed without pairing: your own decline is
+ * neutral, running out of time is a warning, and anything that broke is an
+ * error.
+ */
+export function pairingCloseTone(reason: PairingEndReason): PairingCloseTone {
+  switch (reason) {
+    case "declined":
+      return "neutral";
+    case "expired":
+    case "notConfirmed":
+    case "deviceLeft":
+      return "warning";
+    case "tooManyWrongCodes":
+    case "failed":
+    case "closed":
+      return "error";
   }
 }
 
 /**
- * Whether two device names would look the same in the list: equal after
- * Unicode compatibility folding, ignoring case and surrounding space.
+ * Paired devices in list order: by name, and within a name the host numbered
+ * ("iPhone", "iPhone (2)", "iPhone (3)") the highest number first, since the
+ * latest is likely the one in use.
  */
-export function sameDeviceName(a: string, b: string): boolean {
-  const fold = (name: string) => name.normalize("NFKC").trim().toLowerCase();
-  return fold(a) === fold(b);
+export function sortDevices(devices: readonly PairedDevice[]): PairedDevice[] {
+  const collator = new Intl.Collator(getIntlLocale(), {
+    sensitivity: "base",
+    numeric: true,
+  });
+  const parts = (name: string) => {
+    const numbered = /^(.*) \((\d+)\)$/.exec(name);
+    return numbered
+      ? { base: numbered[1], n: Number(numbered[2]) }
+      : { base: name, n: 1 };
+  };
+  return [...devices].sort((a, b) => {
+    const pa = parts(a.name);
+    const pb = parts(b.name);
+    return (
+      collator.compare(pa.base.normalize("NFKC"), pb.base.normalize("NFKC")) ||
+      pb.n - pa.n ||
+      b.pairedAtMs - a.pairedAtMs
+    );
+  });
 }
 
 /** Time left as m:ss, never below 0:00. */

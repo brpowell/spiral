@@ -1,0 +1,268 @@
+/*
+ * Settings › Devices › Connect a device: two steps (scan the code, approve the
+ * device) and the result.
+ */
+/* Wider than the shared sizes: the code and the text sit side by side. */
+.modal-panel.connect-device-panel {
+  width: min(660px, 100%);
+}
+
+.connect-device {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.85rem;
+}
+
+/*
+ * The steps, or the result in their place. The result keeps the steps' height
+ * (set inline), so the dialog doesn't move.
+ */
+.connect-device__stage {
+  min-height: 14rem;
+}
+
+/* A result sits in the middle of that space. */
+.connect-device--centered {
+  justify-content: center;
+}
+
+.connect-device p {
+  margin: 0;
+}
+
+/* Read out, not shown: the empty code card says it visually. */
+.connect-device__hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* The steps: a number, the text, and what the step is about on the right. */
+.connect-device__steps {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.connect-device__step {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) 13rem;
+  column-gap: 0.85rem;
+  row-gap: 0.75rem;
+  align-items: center;
+  padding: 1rem 0;
+}
+
+.connect-device__step:first-child {
+  padding-top: 0.25rem;
+}
+
+.connect-device__step + .connect-device__step {
+  border-top: 1px solid var(--color-border);
+}
+
+.connect-device__step-number {
+  align-self: start;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.6rem;
+  height: 1.6rem;
+  border-radius: 999px;
+  border: 1px solid var(--color-border);
+  background: var(--color-surface-raised);
+  color: var(--color-text-secondary);
+  font-size: 0.8rem;
+  font-weight: var(--weight-strong);
+  font-variant-numeric: tabular-nums;
+  transition:
+    background-color 0.2s ease,
+    border-color 0.2s ease,
+    color 0.2s ease;
+}
+
+.connect-device__step-number svg {
+  width: 0.9rem;
+  height: 0.9rem;
+}
+
+.connect-device__step[data-state="active"] .connect-device__step-number {
+  border-color: transparent;
+  background: var(--color-accent);
+  color: var(--color-accent-text);
+}
+
+.connect-device__step[data-state="done"] .connect-device__step-number {
+  border-color: var(--color-accent-muted);
+  background: transparent;
+  color: var(--color-accent);
+}
+
+.connect-device__step-text {
+  align-self: start;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  /* Lines the title up with its number. */
+  padding-top: 0.15rem;
+}
+
+.connect-device__step-title {
+  margin: 0;
+  font-size: 0.95rem;
+  font-weight: var(--weight-strong);
+  line-height: 1.3;
+}
+
+.connect-device__step[data-state="waiting"] .connect-device__step-title {
+  color: var(--color-text-secondary);
+}
+
+.connect-device__step-aside {
+  display: flex;
+  justify-content: center;
+}
+
+.connect-device__hint {
+  font-size: 0.85rem;
+  line-height: 1.5;
+  color: var(--color-text-secondary);
+}
+
+/* Holds the countdown's line before a device asks. */
+.connect-device__placeholder {
+  visibility: hidden;
+}
+
+/* Why step 1 came back: it fades in with the new code. */
+.alert.connect-device__retry {
+  /* A little more room from the hint than the step's gap gives. */
+  margin-top: 0.25rem;
+  animation: connect-device-retry 0.3s ease both;
+}
+
+@keyframes connect-device-retry {
+  from {
+    opacity: 0;
+  }
+}
+
+.connect-device__countdown {
+  font-size: 0.85rem;
+  /* The hint's, so it fills its placeholder's line exactly. */
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-secondary);
+  transition: color 0.2s ease;
+}
+
+.connect-device__countdown--low {
+  color: var(--color-alert-warning);
+}
+
+/* The check code: four boxes to compare with the device, at a glance. */
+.connect-device__check {
+  display: flex;
+  gap: 0.4rem;
+}
+
+.connect-device__check-digit {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.25rem;
+  height: 2.75rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface-raised);
+  font-size: 1.5rem;
+  font-weight: var(--weight-strong);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.connect-device__check-digit[data-filled] {
+  border-color: var(--color-accent-muted);
+  animation: connect-device-digit 0.28s cubic-bezier(0.2, 0, 0, 1) both;
+  animation-delay: calc(var(--digit-index, 0) * 50ms);
+}
+
+@keyframes connect-device-digit {
+  from {
+    opacity: 0;
+    translate: 0 0.3rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .connect-device__check-digit[data-filled],
+  .alert.connect-device__retry {
+    animation: none;
+  }
+}
+
+/* The question in the title wraps; a name can't push it past three lines. */
+.connect-device__question {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+/* Why the window closed: an icon in its tone over the sentence. */
+.connect-device__result {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.75rem;
+  text-align: center;
+  padding: 0 0.5rem;
+}
+
+.connect-device__result-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 3rem;
+  height: 3rem;
+  border-radius: 999px;
+  border: 1px solid var(--result-border);
+  background: var(--result-bg);
+  color: var(--result-fg);
+}
+
+.connect-device__result-icon svg {
+  width: 1.5rem;
+  height: 1.5rem;
+}
+
+.connect-device__result-message {
+  font-size: 0.95rem;
+  max-width: 22rem;
+}
+
+.connect-device__result--neutral {
+  --result-fg: var(--color-alert-info);
+  --result-bg: var(--color-alert-info-bg);
+  --result-border: var(--color-alert-info-border);
+}
+
+.connect-device__result--warning {
+  --result-fg: var(--color-alert-warning);
+  --result-bg: var(--color-alert-warning-bg);
+  --result-border: var(--color-alert-warning-border);
+}
+
+.connect-device__result--error {
+  --result-fg: var(--color-danger);
+  --result-bg: var(--color-danger-bg);
+  --result-border: var(--color-danger-border);
+}

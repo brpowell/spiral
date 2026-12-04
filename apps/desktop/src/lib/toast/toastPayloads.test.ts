@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  devicePairedPayload,
+  deviceHostFailedPayload,
+  deviceReconnectedPayload,
   removedFilesUnreachablePayload,
   sourceScanPayload,
 } from "./toastPayloads";
@@ -48,5 +51,60 @@ describe("removedFilesUnreachablePayload", () => {
     expect(removedFilesUnreachablePayload(3)?.label).toBe(
       "Couldn't send 3 files to the trash",
     );
+  });
+});
+
+describe("devicePairedPayload", () => {
+  it("names the device under a success title", () => {
+    expect(devicePairedPayload("Kitchen iPad")).toEqual({
+      key: "device-paired",
+      label: "Device paired",
+      detail: "Kitchen iPad",
+    });
+  });
+
+  it("leaves the detail out without a name", () => {
+    expect(devicePairedPayload(null)).toEqual({
+      key: "device-paired",
+      label: "Device paired",
+    });
+  });
+});
+
+describe("deviceReconnectedPayload", () => {
+  it("names the device that found this computer again", () => {
+    expect(deviceReconnectedPayload("Kitchen iPad")).toEqual({
+      key: "device-reconnected",
+      label: "Device reconnected",
+      detail: "Kitchen iPad",
+    });
+    expect(deviceReconnectedPayload(null)).toEqual({
+      key: "device-reconnected",
+      label: "Device reconnected",
+    });
+  });
+});
+
+describe("deviceHostFailedPayload", () => {
+  it("gives the known cause and its fix as the detail", () => {
+    expect(deviceHostFailedPayload({ kind: "portInUse", port: 47474 })).toEqual(
+      {
+        key: "device-host-error",
+        label: "Devices can't connect",
+        detail:
+          "Port 47474 is in use by another app. Quit that app, then turn this off and on again.",
+      },
+    );
+  });
+
+  it("keeps an unexpected error's raw message out of the toast", () => {
+    const payload = deviceHostFailedPayload({
+      kind: "other",
+      message: "os error 13: permission denied",
+    });
+    expect(payload.detail).toBe(
+      "Spiral couldn't start listening for devices. Turn it off and on again.",
+    );
+    expect(JSON.stringify(payload)).not.toContain("os error");
   });
 });

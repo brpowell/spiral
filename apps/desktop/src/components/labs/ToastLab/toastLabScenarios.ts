@@ -31,6 +31,9 @@ import {
   importPickerFailedPayload,
   playlistAddedPayload,
   queueAddedPayload,
+  devicePairedPayload,
+  deviceReconnectedPayload,
+  deviceHostFailedPayload,
   sourceScanPayload,
   sourceScanSettleOptions,
   themeActivateFailedPayload,
@@ -2025,6 +2028,40 @@ export const TOAST_LAB_SCENARIOS: ToastLabScenario[] = [
     fire: ({ showErrorToast, dismissMs }) => {
       showErrorToast(
         updaterCheckErrorPayload("network offline (simulated)", { dismissMs }),
+      );
+    },
+  },
+
+  // —— Devices ——
+  {
+    id: "device-paired",
+    group: "Devices",
+    buttonLabel: "Device paired",
+    source: "deviceToasts.ts",
+    fire: ({ showToast, dismissMs }) => {
+      showToast(devicePairedPayload("Bryan's iPhone", { dismissMs }));
+    },
+  },
+  {
+    id: "device-reconnected",
+    group: "Devices",
+    buttonLabel: "Device reconnected",
+    source: "deviceToasts.ts",
+    fire: ({ showToast, dismissMs }) => {
+      showToast(deviceReconnectedPayload("Bryan's iPhone", { dismissMs }));
+    },
+  },
+  {
+    id: "device-host-failed",
+    group: "Devices",
+    buttonLabel: "Device host → failed to start",
+    source: "deviceToasts.ts",
+    fire: ({ showErrorToast, dismissMs }) => {
+      showErrorToast(
+        deviceHostFailedPayload(
+          { kind: "portInUse", port: 47474 },
+          { dismissMs },
+        ),
       );
     },
   },

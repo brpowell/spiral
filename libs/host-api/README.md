@@ -32,7 +32,7 @@ let app = router(
 );
 serve_tls(listener, identity.server_config()?, app, ServeConfig::default(), shutdown).await?;
 
-// Later, when the user opens "Add device":
+// Later, when the user opens "Connect a device":
 let opened = window.open()?;
 let invite = PairingInvite {
     hosts,
@@ -86,11 +86,11 @@ itself. The feature is off by default; `dev-host` turns it on.
 | --- | --- |
 | macOS | `DNSServiceRegister` from `dns_sd.h` (libSystem), one registration per interface on a shared connection |
 | Windows 10 1809+ | `DnsServiceRegister` / `DnsServiceDeRegister` (dnsapi) |
-| Linux and others | Not supported yet: `start` returns `AdvertiseError::Unsupported` and logs it once. The pairing invite carries the addresses, and a reconnect code updates them (see Reconnecting). |
+| Linux and others | Not supported yet: `start` returns `AdvertiseError::Unsupported` and logs it once. The pairing invite carries the addresses, and a fresh invite updates them (see Reconnecting). |
 
 - Service type `_spiral._tcp`, only on interfaces that hold a LAN address a listener serves.
   Never loopback, link-local only interfaces, VPNs or tunnels (`utun`, WireGuard and the like).
-  Pairing invites and reconnect codes list addresses by the same rule
+  Pairing invites list addresses by the same rule
   (`advertise::lan_addresses`), so they never send a device to a VPN or a tunnel such as
   Xcode's CoreDevice link.
   The interfaces are picked at start; the desktop host restarts the advertiser with the server.
@@ -130,7 +130,10 @@ spiral://pair?v=1&host=192.168.1.20&host=fd00::20&port=7878&pin=<base64url>&mdns
 Unknown keys are ignored, so a client older than `mdns` reads an invite that has it.
 
 The client connects trusting only the pin, then sends
-`POST /v1/pair` with `{ "secret": "...", "device_name": "..." }`.
+`POST /v1/pair` with `{ "secret": "...", "device_name": "...", "nonce": "...", "install_id": "..." }`.
+`nonce` is 32 random bytes, unpadded base64url, new for each attempt (see the check code below).
+`install_id` is optional: an id the device makes once and keeps, 1 to 64 letters, digits, `-` or
+`_` (a UUID, say). The host only compares it, to recognize the device pairing again.
 
 The window is closed by default. `PairingWindow::open()` makes a new secret and opens it for
 2 minutes. It closes when it expires, after 5 wrong secrets, when the host closes it, or once a
@@ -155,7 +158,7 @@ The 403 body is a `PairRefused` (in `spiral-sync`):
 | --- | --- |
 | `declined` | The user said no. |
 | `timed_out` | The user didn't answer within 60 s. |
-| `window_closed` | The host closed or reopened the window first: Add device closed, a new code, or the host stopped. Sent at once, not after the timeout. |
+| `window_closed` | The host closed or reopened the window first: Connect a device closed, a new code, or the host stopped. Sent at once, not after the timeout. |
 
 Clients treat an unknown reason like a refusal with no detail. Only a request with the right
 secret gets a 403, so the reason tells nothing to anyone without it.
@@ -172,6 +175,20 @@ spend the secret.
   the braille blank, variation selectors), keeps at most 2 combining marks per character, trims
   it and cuts it to 64 grapheme clusters and 256 bytes, between clusters. A name with no visible
   character left is refused.
+- **Both screens show a check code.** `pairing_check_code` turns the secret and the request's
+  `nonce` into 4 digits: the first 4 bytes of SHA-256(`"spiral pairing check v1"` ‖ secret ‖
+  nonce), big-endian, modulo 10 000, zero-padded. The host shows them with "Pair <name>?" and the
+  device shows them while it waits. Another device holding the secret sends its own nonce, so
+  its code won't match the one on the user's device, and it can't see that device's nonce,
+  which goes only to the pinned host inside TLS.
+- **Names don't repeat.** A device stored under a name another paired device already has (the
+  same after NFKC folding, ignoring case) gets the first free number: `iPhone (2)`. Names are
+  labels only: a device is known by its id and token.
+- **A device pairing again replaces itself.** A pairing with an `install_id` the host already has
+  (the device removed the host, perhaps while away from it, and scanned a new code) updates that
+  device in place: same id, the name it sends now, a new token, and the old token stops working.
+  Its own old name doesn't count as taken, so it isn't numbered against itself. The install id
+  proves nothing: the user still approves with the check code. It only keeps the list tidy.
 - **Only a 200 stores a device.** The device is stored and the window closed as paired in one
   step under the window's lock, after the last await, so a decline, a timeout, a close or a
   dropped request leaves no device row behind.
@@ -190,48 +207,46 @@ When the host's addresses change (a new DHCP lease, or the laptop on another net
 device can lose it: on Linux, which doesn't advertise, on networks that filter multicast, or
 anywhere Bonjour doesn't reach. Pairing again would work but leaves a second device row.
 
-Instead the host shows a reconnect code any time it runs (Settings › Devices › Reconnect a
-device). It is a `ReconnectCode` (in `spiral-sync`): the invite's keys without `secret`.
+Instead the device scans a fresh invite (Settings › Devices › Connect a device). The same code
+pairs a new device and reconnects a paired one; the device decides by the pin
+(`PairingInvite::addresses_for` in `spiral-sync` does the check):
 
-```text
-spiral://reconnect?v=1&host=192.168.1.20&host=fd00::20&port=7878&pin=<base64url>&mdns=Studio-Mac.local
-```
-
-The rule, on the client (`ScannedCode::addresses_for` does the pin check):
-
-- **Same pin: try, then save; never pair.** If the code's pin is the one the device saved, it
-  tries the code's addresses and port with its saved pin and token. It replaces its saved
-  addresses, port and `mdns` hint only after a pinned TLS handshake to one of them succeeds,
-  better still an authenticated request with its token. If none works, it keeps the old ones
-  and says it couldn't reach the host at the new addresses. It keeps its token and device id
-  and never calls `/v1/pair`, so the host lists no second device.
-- **Why try first.** The pin is public: any TLS handshake shows the key. Anyone can make a
-  reconnect code with the real pin and their own addresses. That breaches no trust, since the
-  pinned handshake fails there, but a client that saved the addresses on sight would be
-  stranded. Trying first makes such a code a no-op.
+- **Same pin: try, then save; never pair.** If the invite's pin is the one the device saved, it
+  tries the invite's addresses and port with its saved pin and token, and ignores the secret.
+  It replaces its saved addresses, port and `mdns` hint only after a pinned TLS handshake to
+  one of them succeeds, better still an authenticated request with its token. If none works,
+  it keeps the old ones and says it couldn't reach the host at the new addresses. It keeps its
+  token and device id and never calls `/v1/pair`, so the host lists no second device.
+- **Why try first.** The pin is public: any TLS handshake shows the key. Anyone can make an
+  invite with the real pin and their own addresses. That breaches no trust, since the pinned
+  handshake fails there, but a client that saved the addresses on sight would be stranded.
+  Trying first makes such a code a no-op.
 - **Trust is unchanged.** The new addresses are hints like the old ones. The device still trusts
   only a TLS key that matches the saved pin.
-- **Different pin: another host.** That needs a normal pairing with an invite. A reconnect code
-  can't start one.
-- **A fresh invite works too.** If its pin matches, the device treats its addresses the same
-  way and ignores its secret.
+- **Different pin: another host.** That needs a normal pairing, with the user's approval on
+  that host.
 
-The code holds no secret and opens no pairing window, so showing it grants nothing: anyone who
-sees it learns the host's addresses and public key pin, which any connection to the host shows
-anyway. A parser refuses a reconnect code that carries a `secret`.
+Once it has reached the host, the device tells it so: `POST /v1/devices/self/reconnect` with
+`{ "secret": "..." }` from the code it scanned and its bearer token. If that code is still open,
+the host closes it as `Reconnected`, naming the device (`WindowState::device_id`), and answers 204,
+so the host's dialog can close and say which device came back. Otherwise it answers 410: the code
+expired, a newer one replaced it, or it is confirming a pairing. A wrong secret counts toward the
+window's cap, as at `/v1/pair`. Nothing is paired either way, and the device treats any answer
+as done: the reconnect already worked. An older device that never sends it leaves the code open
+until the dialog closes.
 
 The `mdns` hint is the name the computer's own responder answers to: macOS's Local Hostname,
 or on Linux the host name's first label, which avahi-daemon publishes even though Spiral
-doesn't register a service there. Windows codes omit it. A device can resolve it when every
+doesn't register a service there. Windows invites omit it. A device can resolve it when every
 saved address fails.
 
 ### Networks that isolate devices
 
 Guest networks, hotel and some home "isolation" modes block traffic between clients, and
-usually multicast with it. There neither Bonjour, the `mdns` hint nor a reconnect code helps:
+usually multicast with it. There neither Bonjour, the `mdns` hint nor a fresh invite helps:
 the phone can't reach the laptop at any address. The fallback is to put both on a network the
 user controls. The simplest is the phone's Personal Hotspot: join it from the laptop, then
-scan the reconnect code, since the laptop now has an address on the hotspot's network. The
+scan a fresh invite, since the laptop now has an address on the hotspot's network. The
 phone is that network's router, so it should reach the laptop directly. (Not yet checked with
 a real phone.)
 
@@ -294,7 +309,18 @@ Sync routes (`/v1/sync/*`) let a client mirror the catalog. Content routes serve
 | `GET /v1/sync/changes?library_id=&since=` | Changes since `since`, or a resnapshot |
 | `GET /v1/tracks/{id}/audio` | The track's audio file. Supports range requests (`206`). |
 | `GET /v1/artwork/{hash}?max=N` | An image by content hash, original or resized |
+| `PUT /v1/devices/self` | 204: the calling device says its name now (see below) |
 | `DELETE /v1/devices/self` | 204: the calling device unpairs itself (see below) |
+
+### Saying hello
+
+Each time a device connects, it sends `PUT /v1/devices/self` with `{ "device_name": "..." }` and
+its bearer token. The device owns its name, so the host takes it: cleaned and numbered against the
+other devices as at pairing, except that a device keeps the number it has while no other device
+has that name. A name is state, not an event, so nothing is queued while a device is away: it
+sends its name now on every connection, changed or not, and the latest one wins. Unknown keys are
+ignored, so later fields don't break an older host. A name with nothing visible in it is 400. A
+change tells the host's UI to reload its device list.
 
 ### Unpairing
 
@@ -386,7 +412,7 @@ curl -k --pinnedpubkey "$PIN" -i -H "$AUTH" -o cover-300.jpg \
 
 With `--pair`, dev-host keeps paired devices in `devices.db` in its identity folder, opens a
 pairing window at start-up and prints its invite URI and a curl command. Each request is
-confirmed on the terminal: `Pair "<name>"? [y/N]`. Restart dev-host to pair another device.
+confirmed on the terminal: `Pair "<name>" (code 1234)? [y/N]`. Restart dev-host to pair another device.
 
 Both kinds of token work: a paired device's, and the dev token if one is set. Device tokens are
 tried first.
@@ -396,7 +422,8 @@ cargo run -p spiral-host-api --features dev-host --bin dev-host -- --db /path/to
 
 # In another terminal, with the secret it printed. Answer y in the first one.
 curl -k --pinnedpubkey "$PIN" -H 'Content-Type: application/json' \
-  -d '{"secret":"<secret>","device_name":"curl"}' https://127.0.0.1:7878/v1/pair
+  -d '{"secret":"<secret>","device_name":"curl","nonce":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}' \
+  https://127.0.0.1:7878/v1/pair
 
 curl -k --pinnedpubkey "$PIN" -H "Authorization: Bearer <token>" \
   https://127.0.0.1:7878/v1/sync/state

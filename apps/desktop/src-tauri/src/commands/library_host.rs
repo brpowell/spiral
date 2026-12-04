@@ -3,7 +3,7 @@
 
 use crate::library_host::{
     self, ConfirmBridge, ConnectedDevices, HostError, HostStatus, PairedDeviceInfo,
-    PairingInviteInfo, ReconnectCodeInfo,
+    PairingInviteInfo,
 };
 use crate::settings;
 use tauri::{AppHandle, State};
@@ -40,19 +40,12 @@ pub async fn revoke_paired_device(app: AppHandle, device_id: String) -> Result<b
     library_host::host(&app).revoke_device(device_id).await
 }
 
-/// Add device: opens the pairing window and returns its invite, secret
+/// Connect a device: opens the pairing window and returns its invite, secret
 /// included, to the dialog alone. Window changes follow on
 /// [`PAIRING_EVENT`](crate::library_host::PAIRING_EVENT).
 #[tauri::command]
 pub async fn open_pairing_window(app: AppHandle) -> Result<PairingInviteInfo, HostError> {
     library_host::host(&app).open_pairing().await
-}
-
-/// Reconnect a device: the running host's addresses and pin as a QR code.
-/// No secret, and no pairing window opens.
-#[tauri::command]
-pub async fn get_reconnect_code(app: AppHandle) -> Result<ReconnectCodeInfo, HostError> {
-    library_host::host(&app).reconnect_code().await
 }
 
 /// Closes the window the dialog opened as `generation`; a later one is left

@@ -1,4 +1,4 @@
-/* Preferences → Devices: the switch, the host's status, then the devices. */
+/* Preferences → Devices: the switch, any host error, then the devices. */
 .devices-section {
   display: flex;
   flex-direction: column;
@@ -7,22 +7,6 @@
 
 .devices-section .field {
   margin-bottom: 0;
-}
-
-.devices-section__status {
-  display: flex;
-  flex-direction: column;
-  gap: 0.25rem;
-}
-
-.devices-section__state {
-  margin: 0;
-  font-size: 0.85rem;
-  font-weight: var(--weight-medium);
-}
-
-.devices-section__state--on {
-  color: var(--color-alert-success);
 }
 
 .devices-section__list {
@@ -45,9 +29,32 @@
 }
 
 .devices-section__icon {
+  position: relative;
   flex-shrink: 0;
   display: inline-flex;
   color: var(--color-text-secondary);
+}
+
+/* Connected now: a small light on the device icon's corner. */
+.devices-section__light {
+  position: absolute;
+  right: -3px;
+  bottom: -2px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--color-alert-success);
+  box-shadow:
+    0 0 0 2px var(--color-surface-raised, var(--color-surface)),
+    0 0 6px color-mix(in srgb, var(--color-alert-success) 60%, transparent);
+}
+
+.devices-section__item--connected .devices-section__icon {
+  color: var(--color-text-primary);
+}
+
+.devices-section__item--connected .devices-section__meta {
+  color: var(--color-alert-success);
 }
 
 .devices-section__icon svg {
@@ -75,7 +82,7 @@
   color: var(--color-text-secondary);
 }
 
-.devices-section__add {
+.devices-section__connect {
   display: flex;
   align-items: center;
   gap: 0.75rem;

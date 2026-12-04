@@ -12,8 +12,8 @@ use spiral_host_api::{
     PairingConfirm, PairingWindow, ServeConfig, WindowStatus, DEVICES_FILE,
 };
 use spiral_sync::{
-    ChangesResponse, HostState, LibraryId, PairRefused, PairRefusedReason, PairResponse,
-    PairingInvite, PairingSecret, Rev, Snapshot, SyncCursor,
+    pairing_check_code, ChangesResponse, HostState, LibraryId, PairRefused, PairRefusedReason,
+    PairResponse, PairingInvite, PairingNonce, PairingSecret, Rev, Snapshot, SyncCursor,
 };
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -57,8 +57,11 @@ impl HostLibrary for StateOnly {
 /// Hands each confirmation to the test, which answers it.
 struct AskTheTest(mpsc::UnboundedSender<(String, oneshot::Sender<bool>)>);
 
+/// Every test request sends this nonce, so a test can work out the code.
+const NONCE: [u8; 32] = [7; 32];
+
 impl PairingConfirm for AskTheTest {
-    fn confirm<'a>(&'a self, device_name: &'a str) -> ConfirmFuture<'a> {
+    fn confirm<'a>(&'a self, device_name: &'a str, _check_code: &'a str) -> ConfirmFuture<'a> {
         let (answer, answered) = oneshot::channel();
         let _ = self.0.send((device_name.to_string(), answer));
         Box::pin(async move { answered.await.unwrap_or(false) })
@@ -264,7 +267,12 @@ async fn read_reply(io: &mut (impl AsyncRead + Unpin)) -> Option<Reply> {
 }
 
 fn pair_body(secret: &PairingSecret, name: &str) -> String {
-    json!({ "secret": secret, "device_name": name }).to_string()
+    json!({
+        "secret": secret,
+        "device_name": name,
+        "nonce": PairingNonce::from_bytes(NONCE),
+    })
+    .to_string()
 }
 
 /// `POST /v1/pair` on `io`.
@@ -484,6 +492,53 @@ async fn the_right_secret_pairs_and_the_token_works() {
     assert_eq!(close_reason(&host), Some(CloseReason::Paired));
 }
 
+#[tokio::test]
+async fn a_device_that_pairs_again_with_its_install_id_replaces_its_pairing() {
+    let host = start(Setup::default()).await;
+    let pair_as = |install_id: &'static str| {
+        let host = &host;
+        async move {
+            let body = json!({
+                "secret": host.open(),
+                "device_name": "iPhone",
+                "nonce": PairingNonce::from_bytes(NONCE),
+                "install_id": install_id,
+            })
+            .to_string();
+            let mut io = host.connect().await;
+            send(&mut io, "POST", "/v1/pair", None, Some(&body)).await;
+            let reply = read_reply(&mut io).await.expect("a pairing answer");
+            assert_eq!(reply.status, 200, "{}", reply.body);
+            serde_json::from_str::<PairResponse>(&reply.body).unwrap()
+        }
+    };
+    let first = pair_as("phone-install-1").await;
+    // It forgot the host and scans a new code: one row, under its name.
+    let again = pair_as("phone-install-1").await;
+    assert_eq!(again.device_id, first.device_id);
+    let names: Vec<_> = host
+        .devices
+        .list()
+        .unwrap()
+        .into_iter()
+        .map(|d| d.name)
+        .collect();
+    assert_eq!(names, ["iPhone"]);
+    assert_eq!(
+        sync_state(&mut host.connect().await, &first.token).await,
+        401
+    );
+    assert_eq!(
+        sync_state(&mut host.connect().await, &again.token).await,
+        200
+    );
+
+    // Another phone with the same name is a second device.
+    let other = pair_as("phone-install-2").await;
+    assert_ne!(other.device_id, first.device_id);
+    assert_eq!(host.devices.list().unwrap()[1].name, "iPhone (2)");
+}
+
 fn close_reason(host: &Host) -> Option<CloseReason> {
     host.window.subscribe().borrow().close_reason
 }
@@ -686,6 +741,111 @@ async fn unpair_self(io: &mut TlsStream<TcpStream>, token: Option<&str>) -> Opti
     read_reply(io).await
 }
 
+/// `PUT /v1/devices/self` with `body` on `io`.
+async fn hello(io: &mut TlsStream<TcpStream>, token: Option<&str>, body: &str) -> Reply {
+    send(io, "PUT", "/v1/devices/self", token, Some(body)).await;
+    read_reply(io).await.expect("a hello answer")
+}
+
+#[tokio::test]
+async fn a_device_says_its_name_when_it_connects() {
+    let host = start(Setup::default()).await;
+    let phone: PairResponse =
+        serde_json::from_str(&pair(&host, &host.open(), "Phone").await.body).unwrap();
+    let tablet: PairResponse =
+        serde_json::from_str(&pair(&host, &host.open(), "Tablet").await.body).unwrap();
+    let names = || -> Vec<String> {
+        host.devices
+            .list()
+            .unwrap()
+            .into_iter()
+            .map(|d| d.name)
+            .collect()
+    };
+
+    // Without a token: 401, nothing renamed.
+    let reply = hello(&mut host.connect().await, None, r#"{"device_name":"x"}"#).await;
+    assert_eq!(reply.status, 401);
+
+    // Renamed on the phone: the host follows, and the connection stays usable.
+    let mut io = host.connect().await;
+    let reply = hello(
+        &mut io,
+        Some(&phone.token),
+        // Later fields are ignored.
+        r#"{"device_name":"  Bryan's iPhone ","app_version":"2.0"}"#,
+    )
+    .await;
+    assert_eq!(reply.status, 204, "{}", reply.body);
+    assert_eq!(sync_state(&mut io, &phone.token).await, 200);
+    assert_eq!(names(), ["Bryan's iPhone", "Tablet"]);
+
+    // A name another device has is numbered, as at pairing.
+    let reply = hello(
+        &mut host.connect().await,
+        Some(&tablet.token),
+        r#"{"device_name":"bryan's iphone"}"#,
+    )
+    .await;
+    assert_eq!(reply.status, 204, "{}", reply.body);
+    assert_eq!(names(), ["Bryan's iPhone", "bryan's iphone (2)"]);
+
+    // Nothing visible, or no name at all: 400, nothing renamed.
+    for body in [r#"{"device_name":" \u200b "}"#, "{}", "not json"] {
+        let reply = hello(&mut host.connect().await, Some(&phone.token), body).await;
+        assert_eq!(reply.status, 400, "{body}: {}", reply.body);
+    }
+    assert_eq!(names(), ["Bryan's iPhone", "bryan's iphone (2)"]);
+}
+
+/// `POST /v1/devices/self/reconnect` with the code's `secret` on `io`.
+async fn reconnect(
+    io: &mut TlsStream<TcpStream>,
+    token: Option<&str>,
+    secret: &PairingSecret,
+) -> Reply {
+    let body = json!({ "secret": secret }).to_string();
+    send(io, "POST", "/v1/devices/self/reconnect", token, Some(&body)).await;
+    read_reply(io).await.expect("a reconnect answer")
+}
+
+#[tokio::test]
+async fn a_paired_device_scanning_the_code_closes_it_as_reconnected() {
+    let host = start(Setup::default()).await;
+    let phone: PairResponse =
+        serde_json::from_str(&pair(&host, &host.open(), "Phone").await.body).unwrap();
+    let secret = host.open();
+
+    // Without a token: 401, and the code stays open.
+    let reply = reconnect(&mut host.connect().await, None, &secret).await;
+    assert_eq!(reply.status, 401);
+    assert!(matches!(host.window.status(), WindowStatus::Open { .. }));
+
+    // A code that isn't the open one: 410, and it counts as a wrong secret.
+    let reply = reconnect(
+        &mut host.connect().await,
+        Some(&phone.token),
+        &random_secret(),
+    )
+    .await;
+    assert_eq!(reply.status, 410, "{}", reply.body);
+    assert!(matches!(host.window.status(), WindowStatus::Open { .. }));
+
+    let mut io = host.connect().await;
+    let reply = reconnect(&mut io, Some(&phone.token), &secret).await;
+    assert_eq!(reply.status, 204, "{}", reply.body);
+    let state = host.window.subscribe().borrow().clone();
+    assert_eq!(state.close_reason, Some(CloseReason::Reconnected));
+    assert_eq!(state.device_id.as_deref(), Some(phone.device_id.as_str()));
+    // Nothing new is paired, and the connection stays usable.
+    assert_eq!(host.devices.list().unwrap().len(), 1);
+    assert_eq!(sync_state(&mut io, &phone.token).await, 200);
+
+    // The code is spent.
+    let reply = reconnect(&mut host.connect().await, Some(&phone.token), &secret).await;
+    assert_eq!(reply.status, 410, "{}", reply.body);
+}
+
 /// `DELETE /v1/devices/self` removes the caller's own device and nothing
 /// else, and its token stops working at once.
 #[tokio::test]
@@ -738,7 +898,7 @@ async fn a_device_unpairs_itself_and_only_itself() {
 async fn unpairing_a_token_with_no_device_is_404() {
     let dir = tempfile::tempdir().unwrap();
     let devices = Arc::new(DeviceStore::open(dir.path()).unwrap());
-    devices.issue("Phone").unwrap();
+    devices.issue("Phone", None).unwrap();
     let app = router(
         HostApi::new(
             StateOnly,
@@ -876,8 +1036,8 @@ async fn a_revoked_device_loses_its_connection_and_slot() {
         ..Setup::default()
     })
     .await;
-    let phone = host.devices.issue("Phone").unwrap();
-    let tablet = host.devices.issue("Tablet").unwrap();
+    let phone = host.devices.issue("Phone", None).unwrap();
+    let tablet = host.devices.issue("Tablet", None).unwrap();
     let mut phone_io = host.connect().await;
     let mut tablet_io = host.connect().await;
     assert_eq!(sync_state(&mut phone_io, &phone.token).await, 200);
@@ -911,7 +1071,7 @@ async fn a_revoked_device_loses_its_connection_and_slot() {
 #[tokio::test]
 async fn auth_failures_elsewhere_leave_a_trusted_connection_alone() {
     let host = start(Setup::default()).await;
-    let phone = host.devices.issue("Phone").unwrap();
+    let phone = host.devices.issue("Phone", None).unwrap();
     let mut phone_io = host.connect().await;
     assert_eq!(sync_state(&mut phone_io, &phone.token).await, 200);
 
@@ -1004,6 +1164,10 @@ async fn the_window_state_is_hidden_without_the_secret() {
             post_pair("text/plain", pair_body(&random_secret(), "x")),
             post_pair("application/json", pair_body(&random_secret(), "")),
             post_pair("application/json", pair_body(&random_secret(), "\u{3164}")),
+            post_pair(
+                "application/json",
+                json!({ "secret": random_secret(), "device_name": "x" }).to_string(),
+            ),
             post_pair("application/json", pair_body(&random_secret(), "x")),
         ]
     };
@@ -1021,7 +1185,7 @@ async fn the_window_state_is_hidden_without_the_secret() {
 
     probe_all(&app).await;
     let secret = window.open().unwrap().secret;
-    // Four of the five don't count toward the cap, the wrong secret does.
+    // Five of the six don't count toward the cap, the wrong secret does.
     probe_all(&app).await;
     assert!(matches!(window.status(), WindowStatus::Open { .. }));
 
@@ -1398,4 +1562,35 @@ fn devices_db_files_stay_private() {
     std::fs::set_permissions(&linked, std::fs::Permissions::from_mode(0o700)).unwrap();
     std::os::unix::fs::symlink(dir.join(DEVICES_FILE), linked.join(DEVICES_FILE)).unwrap();
     assert!(DeviceStore::open(&linked).is_err());
+}
+
+/// Records the check code the host asks with, and approves.
+#[derive(Clone, Default)]
+struct RecordCode(Arc<std::sync::Mutex<Vec<String>>>);
+
+impl PairingConfirm for RecordCode {
+    fn confirm<'a>(&'a self, _device_name: &'a str, check_code: &'a str) -> ConfirmFuture<'a> {
+        self.0.lock().unwrap().push(check_code.to_string());
+        Box::pin(std::future::ready(true))
+    }
+}
+
+/// The host asks with the code of the secret and the device's nonce: the
+/// code the device works out and shows.
+#[tokio::test]
+async fn the_host_asks_with_the_devices_check_code() {
+    let window = Arc::new(PairingWindow::default());
+    let codes = RecordCode::default();
+    let (app, _dir) = bare_app(Arc::clone(&window), codes.clone());
+    let secret = window.open().unwrap().secret;
+    let status = call(
+        &app,
+        post_pair("application/json", pair_body(&secret, "Phone")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let expected = pairing_check_code(&secret, &PairingNonce::from_bytes(NONCE));
+    assert_eq!(*codes.0.lock().unwrap(), std::slice::from_ref(&expected));
+    assert_eq!(expected.len(), 4);
+    assert!(expected.bytes().all(|b| b.is_ascii_digit()));
 }

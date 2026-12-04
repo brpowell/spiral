@@ -117,15 +117,34 @@ final class HostClient {
         try await send("GET", "/v1/sync/state", to: base, token: token, timeout: 4).0
     }
 
-    func pair(_ base: URL, secret: Data, deviceName: String) async throws -> PairResponse {
-        let (status, body) = try await send(
-            "POST", "/v1/pair", to: base,
-            json: ["secret": base64url(secret), "device_name": deviceName],
-            timeout: 100
-        )
+    func pair(
+        _ base: URL, secret: Data, deviceName: String, nonce: Data, installId: String?
+    ) async throws -> PairResponse {
+        var json = ["secret": base64url(secret), "device_name": deviceName, "nonce": base64url(nonce)]
+        json["install_id"] = installId
+        let (status, body) = try await send("POST", "/v1/pair", to: base, json: json, timeout: 100)
         if status == 403 { throw HostError.pairRefused(PairRefusedReason.from(body: body)) }
         guard status == 200 else { throw HostError.status(status, Self.message(body)) }
         return try JSONDecoder().decode(PairResponse.self, from: body)
+    }
+
+    /// `PUT /v1/devices/self`: tells the host this device's name now, as it
+    /// does each time it connects. 204 once taken.
+    func hello(_ base: URL, token: String, deviceName: String) async throws -> Int {
+        try await send(
+            "PUT", "/v1/devices/self", to: base, token: token,
+            json: ["device_name": deviceName], timeout: 10
+        ).0
+    }
+
+    /// `POST /v1/devices/self/reconnect`: shows the host the secret of the
+    /// code this device scanned to find it again. 204 closes that code; 410
+    /// when it isn't open any more. Nothing is paired either way.
+    func reconnect(_ base: URL, token: String, secret: Data) async throws -> Int {
+        try await send(
+            "POST", "/v1/devices/self/reconnect", to: base, token: token,
+            json: ["secret": base64url(secret)], timeout: 10
+        ).0
     }
 
     /// `DELETE /v1/devices/self`: the host removes this device, the one the

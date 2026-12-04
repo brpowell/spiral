@@ -7,7 +7,8 @@ final class PairingModel: ObservableObject {
     enum Phase: Equatable {
         case idle
         case busy(String)
-        case waitingForConfirm(String)
+        /// The question, and the check code the computer shows too.
+        case waitingForConfirm(String, code: String)
         case succeeded(String)
         case failed(String)
     }
@@ -18,10 +19,12 @@ final class PairingModel: ObservableObject {
     @Published var deviceName = UIDevice.current.name
 
     private let keychain: HostKeychain
+    private let identity: InstallIdentity
     private var browser: NWBrowser?
 
-    init(keychain: HostKeychain = HostKeychain()) {
+    init(keychain: HostKeychain = HostKeychain(), identity: InstallIdentity = InstallIdentity()) {
         self.keychain = keychain
+        self.identity = identity
         saved = keychain.load()
     }
 
@@ -36,15 +39,14 @@ final class PairingModel: ObservableObject {
 
     func handle(code text: String) async {
         guard !isBusy else { return }
-        let code: ScannedCode
+        let code: PairingInvite
         do {
-            code = try ScannedCode.parse(text)
+            code = try PairingInvite.parse(text)
         } catch {
             fail("That isn't a code this app can use: \(error.localizedDescription).")
             return
         }
-        let kind = if case .pair = code { "pairing invite" } else { "reconnect code" }
-        note("Read a \(kind): \(describe(code.addresses)).")
+        note("Read a pairing invite: \(describe(code.addresses)).")
 
         if let saved {
             guard let addresses = code.addresses(forSavedPin: saved.addresses.pin) else {
@@ -52,16 +54,10 @@ final class PairingModel: ObservableObject {
                     + "Forget this host first to pair with another one.")
                 return
             }
-            await reconnect(to: addresses, saved: saved)
+            await reconnect(to: addresses, saved: saved, secret: code.secret)
             return
         }
-        switch code {
-        case .pair(let addresses, let secret):
-            await pair(with: addresses, secret: secret)
-        case .reconnect:
-            fail("A reconnect code can't pair a new device. On the computer, open "
-                + "Settings › Devices › Add device and scan that code.")
-        }
+        await pair(with: code.addresses, secret: code.secret)
     }
 
     // MARK: Pairing
@@ -78,11 +74,16 @@ final class PairingModel: ObservableObject {
             return
         }
 
-        phase = .waitingForConfirm("Confirm on your computer: pair \u{201C}\(name)\u{201D}?")
+        let nonce = PairingCheck.newNonce()
+        let code = PairingCheck.code(secret: secret, nonce: nonce)
+        phase = .waitingForConfirm(
+            "Confirm on your computer: pair \u{201C}\(name)\u{201D}? Approve only if it shows this code.",
+            code: code)
         note("Sent the pairing request to \(base.host() ?? "?"). Waiting for the computer.")
         let response: PairResponse
         do {
-            response = try await client.pair(base, secret: secret, deviceName: name)
+            response = try await client.pair(
+                base, secret: secret, deviceName: name, nonce: nonce, installId: identity.id())
         } catch HostError.pairRefused(let reason) {
             note("Pairing answered 403, reason \(reason).")
             switch reason {
@@ -91,7 +92,7 @@ final class PairingModel: ObservableObject {
             case .timedOut:
                 fail("No one confirmed on the computer within a minute. Scan a new code to try again.")
             case .windowClosed:
-                fail("The computer closed Add device before this phone was paired. "
+                fail("The computer closed Connect a device before this phone was paired. "
                     + "Open it again and scan the new code.")
             case .unknown:
                 fail("The computer didn't approve this phone. Scan a new code to try again.")
@@ -102,10 +103,10 @@ final class PairingModel: ObservableObject {
             switch status {
             case 401:
                 fail("This code has expired or was already used. On the computer, open "
-                    + "Add device again and scan the new code.")
+                    + "Connect a device again and scan the new code.")
             case 409:
                 fail("Another device is pairing with this code right now. Wait for it, "
-                    + "then open Add device again for a new code.")
+                    + "then open Connect a device again for a new code.")
             default:
                 fail("The computer answered \(status): \(message).")
             }
@@ -140,8 +141,9 @@ final class PairingModel: ObservableObject {
 
     /// The rule from `libs/host-api/README.md` › Reconnecting: same pin, so try
     /// the new addresses with the saved token, save them only once one works,
-    /// and never pair again.
-    private func reconnect(to addresses: HostAddresses, saved: SavedHost) async {
+    /// and never pair again. Then show the host the code's secret, so the
+    /// computer knows which device scanned its code and can close it.
+    private func reconnect(to addresses: HostAddresses, saved: SavedHost, secret: Data) async {
         note("The pin matches \(saved.hostName). Trying the code's addresses with the saved token; "
             + "this doesn't pair again.")
         let client = HostClient(pin: saved.addresses.pin)
@@ -167,6 +169,23 @@ final class PairingModel: ObservableObject {
             note("Reached the host but couldn't save the new addresses: \(error.localizedDescription)")
         }
         await checkState(client: client, base: base, token: saved.token, verb: "Reconnected to")
+        // After the hello, so the computer names this phone by its name now.
+        await sayReconnected(client: client, base: base, token: saved.token, secret: secret)
+    }
+
+    /// `POST /v1/devices/self/reconnect`: tells the computer this phone
+    /// scanned its code, so Connect a device closes. Any answer is fine (410
+    /// when the code closed already): the reconnect worked either way, so
+    /// it's only noted.
+    private func sayReconnected(client: HostClient, base: URL, token: String, secret: Data) async {
+        do {
+            let status = try await client.reconnect(base, token: token, secret: secret)
+            note(status == 204
+                ? "POST /v1/devices/self/reconnect: the computer closed its code."
+                : "POST /v1/devices/self/reconnect answered \(status).")
+        } catch {
+            note("Couldn't tell the computer this phone scanned its code: \(error.localizedDescription)")
+        }
     }
 
     func checkConnection() async {
@@ -181,7 +200,7 @@ final class PairingModel: ObservableObject {
             return
         case .unreachable:
             fail("Couldn't reach \(saved.hostName) at its saved addresses. If the computer changed "
-                + "networks, scan its reconnect code (Settings › Devices). " + unreachableHint(client))
+                + "networks, scan its code in Settings › Devices › Connect a device. " + unreachableHint(client))
             return
         }
         await checkState(client: client, base: base, token: saved.token, verb: "Connected to")
@@ -249,6 +268,7 @@ final class PairingModel: ObservableObject {
 
     private func checkState(client: HostClient, base: URL, token: String, verb: String) async {
         phase = .busy("Checking the connection…")
+        await sayHello(client: client, base: base, token: token)
         do {
             let state = try await client.syncState(base, token: token)
             let name = saved?.hostName ?? "the host"
@@ -258,6 +278,23 @@ final class PairingModel: ObservableObject {
             failRemoved()
         } catch {
             fail("Reached the computer, but the authenticated request failed: \(error)")
+        }
+    }
+
+    /// Tells the host this phone's name now, on every connection: the phone
+    /// owns its name, so a rename here shows on the computer the next time
+    /// they connect. Nothing to queue: only the latest name counts. A
+    /// failure is only noted; the connection doesn't depend on it.
+    private func sayHello(client: HostClient, base: URL, token: String) async {
+        let name = deviceName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        do {
+            let status = try await client.hello(base, token: token, deviceName: name)
+            note(status == 204
+                ? "PUT /v1/devices/self: sent this phone's name, \u{201C}\(name)\u{201D}."
+                : "PUT /v1/devices/self answered \(status).")
+        } catch {
+            note("Couldn't tell the computer this phone's name: \(error.localizedDescription)")
         }
     }
 

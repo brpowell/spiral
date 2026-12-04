@@ -43,7 +43,7 @@ export interface ConnectedDevices {
 }
 
 /**
- * What Add device gets when it opens the pairing window. Holds the one-time
+ * What Connect a device gets when it opens the pairing window. Holds the one-time
  * secret: keep it in the dialog's state only, never log or store it.
  */
 export interface PairingInvite {
@@ -56,20 +56,19 @@ export interface PairingInvite {
   expiresInMs: number;
 }
 
-/**
- * What Reconnect a device shows: the running host's addresses and key pin.
- * No secret, so it grants nothing.
- */
-export interface ReconnectCode {
-  /** The QR code's text, `spiral://reconnect?...`. */
-  uri: string;
-  qr: QrMatrix;
-}
-
 /** A QR code's modules, row by row, true for dark. No quiet zone. */
 export interface QrMatrix {
   size: number;
   modules: boolean[];
+  /** The square in the middle left clear for the brandmark, in modules. */
+  logo: QrRegion;
+}
+
+/** A square of modules: its top-left corner and side. */
+export interface QrRegion {
+  x: number;
+  y: number;
+  size: number;
 }
 
 /** Why the pairing window closed. */
@@ -80,6 +79,8 @@ export type PairingCloseReason =
   | "declined"
   | "notConfirmed"
   | "deviceLeft"
+  /** A device already paired scanned it to find this computer again. */
+  | "reconnected"
   | "failed"
   /** The host closed it: the dialog closed, or the host stopped. */
   | "closed";
@@ -89,9 +90,20 @@ export interface PairingWindowEvent {
   generation: number;
   state: "open" | "confirming" | "closed";
   reason: PairingCloseReason | null;
+  /** The device that scanned the code, for `reconnected`. */
+  deviceId: string | null;
 }
 
 /** A device asks to pair, or the question went away unanswered. */
 export type PairingRequestEvent =
   /** Chosen on the device: always render `name` as plain text. */
-  { kind: "ask"; id: number; name: string } | { kind: "dismiss"; id: number };
+  | {
+      kind: "ask";
+      id: number;
+      name: string;
+      /** 4 digits the device shows too: they match if it's the user's device. */
+      code: string;
+      /** How long the host waits for the answer before it gives up. */
+      expiresInMs: number;
+    }
+  | { kind: "dismiss"; id: number };

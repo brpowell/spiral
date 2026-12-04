@@ -331,8 +331,16 @@ fn pairing_request_and_response() {
         &PairRequest {
             secret: PairingSecret::from_bytes([9; 32]),
             device_name: "Bryan's iPhone".into(),
+            nonce: PairingNonce::from_bytes([7; 32]),
+            install_id: DeviceInstallId::new("6c9e1d2a-4b7f-4e3a-9c1d-2f8e7a6b5c4d"),
         },
-        json!({ "secret": secret, "device_name": "Bryan's iPhone" }),
+        json!({
+            "secret": secret,
+            "device_name": "Bryan's iPhone",
+            // 32 bytes of 0x07.
+            "nonce": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc",
+            "install_id": "6c9e1d2a-4b7f-4e3a-9c1d-2f8e7a6b5c4d",
+        }),
     );
     pins(
         &PairResponse {
@@ -351,6 +359,46 @@ fn pairing_request_and_response() {
 }
 
 #[test]
+fn a_pairing_request_may_leave_out_the_install_id() {
+    let body = json!({
+        "secret": "CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk",
+        "device_name": "x",
+        "nonce": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc",
+    });
+    let request: PairRequest = serde_json::from_value(body.clone()).unwrap();
+    assert_eq!(request.install_id, None);
+    // And says nothing of it when it has none.
+    assert_eq!(serde_json::to_value(&request).unwrap(), body);
+}
+
+#[test]
+fn a_pairing_request_needs_a_well_formed_install_id() {
+    let too_long = "a".repeat(MAX_INSTALL_ID_BYTES + 1);
+    for install_id in [
+        json!(""),
+        json!("has space"),
+        json!("slash/"),
+        json!("é"),
+        json!(too_long),
+        json!(7),
+    ] {
+        let body = json!({
+            "secret": "CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk",
+            "device_name": "x",
+            "nonce": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc",
+            "install_id": install_id,
+        });
+        assert!(
+            serde_json::from_value::<PairRequest>(body.clone()).is_err(),
+            "{body}"
+        );
+    }
+    let longest = "a".repeat(MAX_INSTALL_ID_BYTES);
+    assert!(DeviceInstallId::new(&longest).is_some());
+    assert!(DeviceInstallId::new("AZaz09-_").is_some());
+}
+
+#[test]
 fn a_malformed_pairing_secret_is_rejected() {
     for secret in [
         json!(""),
@@ -359,10 +407,44 @@ fn a_malformed_pairing_secret_is_rejected() {
         json!("CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQ+"),
         json!(42),
     ] {
-        let body = json!({ "secret": secret, "device_name": "x" });
+        let body = json!({ "secret": secret, "device_name": "x", "nonce": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc" });
         assert!(
             serde_json::from_value::<PairRequest>(body.clone()).is_err(),
             "{body}"
         );
     }
+}
+
+#[test]
+fn a_pairing_request_needs_a_well_formed_nonce() {
+    let secret = "CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk";
+    for nonce in [None, Some(json!("short")), Some(json!(7))] {
+        let mut body = json!({ "secret": secret, "device_name": "x" });
+        if let Some(nonce) = nonce {
+            body["nonce"] = nonce;
+        }
+        assert!(
+            serde_json::from_value::<PairRequest>(body.clone()).is_err(),
+            "{body}"
+        );
+    }
+}
+
+/// Pins the check code, so every client works it out the same way. The
+/// iOS app's tests use the same values.
+#[test]
+fn the_check_code_is_pinned() {
+    let code = pairing_check_code(
+        &PairingSecret::from_bytes([9; 32]),
+        &PairingNonce::from_bytes([7; 32]),
+    );
+    assert_eq!(code, "9857");
+    // A different nonce, a different code.
+    assert_ne!(
+        pairing_check_code(
+            &PairingSecret::from_bytes([9; 32]),
+            &PairingNonce::from_bytes([8; 32]),
+        ),
+        code
+    );
 }

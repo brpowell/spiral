@@ -1,9 +1,139 @@
-/* A QR code the library host shows: Add device and Reconnect a device. */
+/* The pairing QR code: Settings › Devices › Connect a device. */
 .host-qr {
   display: block;
   align-self: center;
-  width: min(15rem, 100%);
+  /* The code and its quiet zone take 15rem; the card adds to that. */
+  width: min(calc(15rem * var(--host-qr-scale, 1)), 100%);
   height: auto;
   aspect-ratio: 1;
-  border-radius: var(--radius-sm, 4px);
+  /*
+   * Scanners need dark modules on a light ground, so these stay dark in
+   * every theme. The accent is deepened until it reads as dark on white.
+   */
+  --host-qr-accent: color-mix(in oklch, var(--color-accent) 65%, #000);
+  --host-qr-ink: color-mix(in oklch, var(--color-accent) 22%, #05050a);
+  --host-qr-card: color-mix(in oklch, var(--color-accent) 6%, #fff);
+  --host-qr-edge: color-mix(
+    in oklch,
+    color-mix(in oklch, var(--host-qr-card) 62%, #000) 85%,
+    var(--color-accent)
+  );
+  --host-qr-lift: rgb(0 0 0 / 55%);
+  --host-qr-rim: transparent;
+}
+
+/* On a light dialog a softer, warmer lift and a faint rim keep the card's edge. */
+:root[data-appearance="light"] .host-qr {
+  --host-qr-card: color-mix(in oklch, var(--color-accent) 4%, #fff);
+  --host-qr-lift: color-mix(
+    in oklch,
+    var(--color-accent) 25%,
+    rgb(0 0 0 / 30%)
+  );
+  --host-qr-rim: rgb(0 0 0 / 10%);
+  --host-qr-edge: color-mix(
+    in oklch,
+    color-mix(in oklch, var(--host-qr-card) 82%, #000) 85%,
+    var(--color-accent)
+  );
+}
+
+.host-qr__card {
+  fill: var(--host-qr-card);
+  stroke: var(--host-qr-rim);
+  stroke-width: 0.12;
+}
+
+/* Lit from above: a little lighter at the top, a little shaded at the bottom. */
+.host-qr__card-top {
+  stop-color: color-mix(in oklch, var(--host-qr-card) 40%, #fff);
+}
+
+.host-qr__card-bottom {
+  stop-color: color-mix(in oklch, var(--host-qr-card) 90%, #000);
+}
+
+/* The card's side, darker than its face, with the drop shadow under it. */
+.host-qr__edge {
+  fill: var(--host-qr-edge);
+}
+
+.host-qr__lift {
+  flood-color: var(--host-qr-lift);
+}
+
+.host-qr__ink-from {
+  stop-color: var(--host-qr-accent);
+}
+
+.host-qr__ink-to {
+  stop-color: var(--host-qr-ink);
+}
+
+.host-qr__eye {
+  fill: var(--host-qr-accent);
+  stroke: var(--host-qr-accent);
+}
+
+.host-qr__eye rect:last-child {
+  stroke: none;
+}
+
+/*
+ * The brandmark makes one turn as the code draws in: it winds up before the
+ * dots start, whips round as they spread and settles, without overshooting,
+ * as the last ones land. It dips a little in
+ * size on the way round. Rotation and size are separate properties so each
+ * eases over the whole turn. The duration and centre are set inline.
+ */
+.host-qr__logo {
+  /* The brand's own colours on a light ground, whatever the theme. */
+  --brandmark-ink: #202c0c;
+  --brandmark-leaf: #608123;
+  transform-box: view-box;
+  animation-name: host-qr-turn, host-qr-dip;
+  animation-duration: 1510ms;
+  animation-timing-function: cubic-bezier(0.6, 0, 0.1, 1), ease-in-out;
+  animation-fill-mode: both;
+}
+
+@keyframes host-qr-turn {
+  from {
+    rotate: -360deg;
+  }
+}
+
+@keyframes host-qr-dip {
+  50% {
+    scale: 0.86;
+  }
+}
+
+/* The spiral reveal: each dot grows in, in order out from the brandmark. */
+/*
+ * A band of modules fades in as one: opacity only, the cheapest to animate.
+ * The corners' eyes fade in the same way when the spiral reaches them.
+ */
+.host-qr__band,
+.host-qr__eye {
+  animation: host-qr-band 360ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+@keyframes host-qr-band {
+  from {
+    opacity: 0;
+  }
+}
+
+/* Waiting for its code, the brandmark rests: it turns when the code comes. */
+.host-qr--waiting .host-qr__logo {
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .host-qr__band,
+  .host-qr__eye,
+  .host-qr__logo {
+    animation: none;
+  }
 }

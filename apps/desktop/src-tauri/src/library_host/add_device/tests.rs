@@ -2,11 +2,14 @@ use super::*;
 use std::future::Future;
 use std::pin::pin;
 use std::task::{Context, Poll, Waker};
+use std::time::Duration;
 
 fn bridge() -> (ConfirmBridge, Arc<Mutex<Vec<PairingRequestEvent>>>) {
     let events = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&events);
-    let bridge = ConfirmBridge::new(move |event| sink.lock().unwrap().push(event));
+    let bridge = ConfirmBridge::new(Duration::from_secs(60), move |event| {
+        sink.lock().unwrap().push(event)
+    });
     (bridge, events)
 }
 
@@ -24,13 +27,15 @@ fn poll_once<F: Future>(future: std::pin::Pin<&mut F>) -> Poll<F::Output> {
 #[tokio::test]
 async fn an_approval_resolves_the_question_it_was_for() {
     let (bridge, events) = bridge();
-    let confirm = bridge.confirm("Bryan's iPhone");
+    let confirm = bridge.confirm("Bryan's iPhone", "1234");
     let id = asked_id(&events);
     assert_eq!(
         events.lock().unwrap()[0],
         PairingRequestEvent::Ask {
             id,
-            name: "Bryan's iPhone".into()
+            name: "Bryan's iPhone".into(),
+            code: "1234".into(),
+            expires_in_ms: 60_000,
         }
     );
     assert!(bridge.answer(id, true));
@@ -44,7 +49,7 @@ async fn an_approval_resolves_the_question_it_was_for() {
 #[tokio::test]
 async fn a_decline_resolves_false() {
     let (bridge, events) = bridge();
-    let confirm = bridge.confirm("Phone");
+    let confirm = bridge.confirm("Phone", "1234");
     assert!(bridge.answer(asked_id(&events), false));
     assert!(!confirm.await);
 }
@@ -52,10 +57,10 @@ async fn a_decline_resolves_false() {
 #[test]
 fn a_stale_or_unknown_id_does_nothing() {
     let (bridge, events) = bridge();
-    let first = bridge.confirm("Phone");
+    let first = bridge.confirm("Phone", "1234");
     let first_id = asked_id(&events);
     drop(first);
-    let second = bridge.confirm("Tablet");
+    let second = bridge.confirm("Tablet", "1234");
     let second_id = asked_id(&events);
     assert_ne!(first_id, second_id);
 
@@ -72,7 +77,7 @@ fn a_stale_or_unknown_id_does_nothing() {
 #[test]
 fn a_dropped_future_dismisses_the_prompt() {
     let (bridge, events) = bridge();
-    let confirm = bridge.confirm("Phone");
+    let confirm = bridge.confirm("Phone", "1234");
     let id = asked_id(&events);
     // The host timed out, or the device went away.
     drop(confirm);
@@ -90,7 +95,7 @@ async fn a_timeout_dismisses_the_prompt() {
     // As the host waits: no answer within the timeout drops the future.
     let answered = tokio::time::timeout(
         std::time::Duration::from_millis(20),
-        bridge.confirm("Phone"),
+        bridge.confirm("Phone", "1234"),
     )
     .await;
     assert!(answered.is_err());
@@ -109,10 +114,18 @@ fn request_events_serialize_with_their_kind() {
     assert_eq!(
         serde_json::to_value(PairingRequestEvent::Ask {
             id: 7,
-            name: "Phone".into()
+            name: "Phone".into(),
+            code: "0472".into(),
+            expires_in_ms: 60_000,
         })
         .unwrap(),
-        serde_json::json!({ "kind": "ask", "id": 7, "name": "Phone" })
+        serde_json::json!({
+            "kind": "ask",
+            "id": 7,
+            "name": "Phone",
+            "code": "0472",
+            "expiresInMs": 60_000,
+        })
     );
     assert_eq!(
         serde_json::to_value(PairingRequestEvent::Dismiss { id: 7 }).unwrap(),
@@ -186,37 +199,12 @@ fn no_invite_without_a_running_host_or_an_address() {
 }
 
 #[test]
-fn the_reconnect_code_matches_the_invite_without_its_secret() {
-    let status = running(&["127.0.0.1", "192.168.1.20", "fd00::20"]);
+fn the_invite_carries_the_local_name_hint() {
+    let status = running(&["192.168.1.20"]);
     let local = Some("Studio-Mac.local".to_string());
-    let invite = build_invite(&status, [3; 32], local.clone(), secret()).unwrap();
-    let code = build_reconnect(&status, [3; 32], local).unwrap();
-    assert_eq!(code, ReconnectCode::from_invite(&invite));
-    assert_eq!(code.local_name.as_deref(), Some("Studio-Mac.local"));
-
-    let uri = code.to_uri();
-    assert!(uri.starts_with("spiral://reconnect?"), "{uri}");
-    assert!(!uri.contains(&secret().to_base64url()), "{uri}");
-    assert_eq!(ReconnectCode::parse(&uri).unwrap(), code);
-    // A paired device that pinned this host takes the new addresses.
-    let scanned = spiral_sync::ScannedCode::parse(&uri).unwrap();
-    assert_eq!(scanned.addresses_for(&[3; 32]), Some(code));
-}
-
-#[test]
-fn no_reconnect_code_without_a_running_host_or_an_address() {
-    let stopped = HostStatus {
-        running: false,
-        ..running(&["192.168.1.2"])
-    };
-    assert_eq!(
-        build_reconnect(&stopped, [0; 32], None).err(),
-        Some(HostError::NotRunning)
-    );
-    assert_eq!(
-        build_reconnect(&running(&["::1"]), [0; 32], None).err(),
-        Some(HostError::NoAddresses)
-    );
+    let invite = build_invite(&status, [3; 32], local, secret()).unwrap();
+    assert_eq!(invite.local_name.as_deref(), Some("Studio-Mac.local"));
+    assert!(invite.to_uri().contains("mdns=Studio-Mac.local"));
 }
 
 #[test]
@@ -237,24 +225,101 @@ fn the_qr_matrix_is_square_and_holds_the_text() {
     assert!((0..7).all(|i| qr.modules[i] && qr.modules[i * qr.size]));
 }
 
+/// The invite with the most a host lists: every address slot, IPv6, and the
+/// longest `mdns` hint.
+fn longest_invite_uri() -> String {
+    let hosts: Vec<String> = (0..spiral_sync::MAX_INVITE_HOSTS)
+        .map(|i| format!("fd00:1234:5678:9abc:def0:1234:5678:{i:x}"))
+        .collect();
+    let hosts: Vec<&str> = hosts.iter().map(String::as_str).collect();
+    let local = Some(format!("{}.local", "a".repeat(63)));
+    build_invite(&running(&hosts), [9; 32], local, secret())
+        .unwrap()
+        .to_uri()
+}
+
+#[test]
+fn the_brandmark_square_is_centred_and_small() {
+    for size in (21..=177).step_by(4) {
+        let logo = logo_region(size);
+        assert_eq!(logo.x, logo.y);
+        assert_eq!(logo.x * 2 + logo.size, size, "centred at {size}");
+        // Never wider than a quarter of the side: about 6% of the code.
+        assert!(logo.size * 4 <= size, "{size}: {logo:?}");
+    }
+}
+
+#[test]
+fn the_code_still_reads_with_the_brandmark_over_its_middle() {
+    let short = build_invite(&running(&["192.168.1.20"]), [9; 32], None, secret())
+        .unwrap()
+        .to_uri();
+    for uri in [short, longest_invite_uri()] {
+        let qr = qr_matrix(&uri).unwrap();
+        // Draw it as the app does: light under the logo, with the app's
+        // 2-module quiet zone (`QUIET` in HostQrCode.tsx), a few pixels per
+        // module.
+        let (quiet, scale) = (2, 4);
+        let side = (qr.size + quiet * 2) * scale;
+        let logo = qr.logo;
+        let mut image = rqrr::PreparedImage::prepare_from_greyscale(side, side, |x, y| {
+            let (mx, my) = (x / scale, y / scale);
+            if mx < quiet || my < quiet || mx >= qr.size + quiet || my >= qr.size + quiet {
+                return 255;
+            }
+            let (mx, my) = (mx - quiet, my - quiet);
+            let covered = (logo.x..logo.x + logo.size).contains(&mx)
+                && (logo.y..logo.y + logo.size).contains(&my);
+            if !covered && qr.modules[my * qr.size + mx] {
+                0
+            } else {
+                255
+            }
+        });
+        let grids = image.detect_grids();
+        assert_eq!(grids.len(), 1, "{uri}");
+        let (_, text) = grids[0].decode().unwrap();
+        assert_eq!(text, uri);
+    }
+}
+
 #[test]
 fn window_events_carry_state_and_reason_only() {
     let event = PairingWindowEvent::from(WindowState {
         generation: 4,
         status: WindowStatus::Closed,
         close_reason: Some(CloseReason::TooManyWrongSecrets),
+        device_id: None,
     });
     assert_eq!(
         serde_json::to_value(event).unwrap(),
-        serde_json::json!({ "generation": 4, "state": "closed", "reason": "tooManyWrongCodes" })
+        serde_json::json!({
+            "generation": 4, "state": "closed", "reason": "tooManyWrongCodes", "deviceId": null
+        })
     );
     let event = PairingWindowEvent::from(WindowState {
         generation: 5,
         status: WindowStatus::Confirming,
         close_reason: None,
+        device_id: None,
     });
     assert_eq!(
         serde_json::to_value(event).unwrap(),
-        serde_json::json!({ "generation": 5, "state": "confirming", "reason": null })
+        serde_json::json!({
+            "generation": 5, "state": "confirming", "reason": null, "deviceId": null
+        })
+    );
+    // A reconnect names the device, so the dialog can say which.
+    let event = PairingWindowEvent::from(WindowState {
+        generation: 6,
+        status: WindowStatus::Closed,
+        close_reason: Some(CloseReason::Reconnected),
+        device_id: Some("dev-1".into()),
+    });
+    assert_eq!(
+        serde_json::to_value(event).unwrap(),
+        serde_json::json!({
+            "generation": 6, "state": "closed", "reason": "reconnected", "deviceId": "dev-1"
+        })
     );
 }

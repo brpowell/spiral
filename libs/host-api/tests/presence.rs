@@ -91,7 +91,7 @@ fn ids(ids: &[&str]) -> BTreeSet<String> {
 #[tokio::test(start_paused = true)]
 async fn a_response_body_holds_its_device_until_it_is_gone() {
     let host = host();
-    let phone = host.devices.issue("Phone").unwrap();
+    let phone = host.devices.issue("Phone", None).unwrap();
     let presence = host.devices.presence().clone();
     assert!(presence.connected().is_empty());
 
@@ -118,7 +118,7 @@ async fn a_response_body_holds_its_device_until_it_is_gone() {
 #[tokio::test(start_paused = true)]
 async fn a_bad_token_connects_nothing() {
     let host = host();
-    host.devices.issue("Phone").unwrap();
+    host.devices.issue("Phone", None).unwrap();
     let response = call(&host.app, "GET", "/v1/sync/state", "not-a-token").await;
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     assert!(host.devices.presence().connected().is_empty());
@@ -127,8 +127,8 @@ async fn a_bad_token_connects_nothing() {
 #[tokio::test(start_paused = true)]
 async fn unpairing_drops_the_device_at_once() {
     let host = host();
-    let phone = host.devices.issue("Phone").unwrap();
-    let tablet = host.devices.issue("Tablet").unwrap();
+    let phone = host.devices.issue("Phone", None).unwrap();
+    let tablet = host.devices.issue("Tablet", None).unwrap();
     let presence = host.devices.presence().clone();
     let mut changes = presence.subscribe();
 

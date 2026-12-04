@@ -5,7 +5,7 @@ import {
   formatCountdown,
   formatDeviceTime,
   isLibraryHostError,
-  sameDeviceName,
+  sortDevices,
 } from "./libraryHost";
 
 describe("describeLibraryHostError", () => {
@@ -58,10 +58,10 @@ describe("formatDeviceTime", () => {
   });
 });
 
-describe("Add device helpers", () => {
-  it("describes the errors Add device can meet", () => {
+describe("Connect a device helpers", () => {
+  it("describes the errors Connect a device can meet", () => {
     expect(describeLibraryHostError({ kind: "notRunning" })).toMatch(
-      /Let devices on this network connect/,
+      /Allow devices on the same network to connect/,
     );
     expect(isLibraryHostError({ kind: "noAddresses" })).toBe(true);
     expect(describeDevicesCommandError({ kind: "noAddresses" })).toMatch(
@@ -75,11 +75,46 @@ describe("Add device helpers", () => {
     expect(formatCountdown(500)).toBe("0:01");
     expect(formatCountdown(-3_000)).toBe("0:00");
   });
+});
 
-  it("matches names that would look the same", () => {
-    expect(sameDeviceName("Bryan's iPhone", " bryan's iphone")).toBe(true);
-    // Fullwidth letters fold to ASCII.
-    expect(sameDeviceName("ｉＰａｄ", "iPad")).toBe(true);
-    expect(sameDeviceName("iPad", "iPad 2")).toBe(false);
+describe("sortDevices", () => {
+  const device = (name: string, pairedAtMs = 0) => ({
+    id: name,
+    name,
+    pairedAtMs,
+    lastSeenAtMs: null,
+  });
+  const names = (list: string[]) =>
+    sortDevices(list.map((name) => device(name))).map((d) => d.name);
+
+  it("puts a numbered name's latest first, the unnumbered one last", () => {
+    expect(names(["iPhone", "iPhone (2)", "iPhone (3)"])).toEqual([
+      "iPhone (3)",
+      "iPhone (2)",
+      "iPhone",
+    ]);
+  });
+
+  it("sorts by name, ignoring case, and numbers past 9 as numbers", () => {
+    expect(
+      names([
+        "Kitchen iPad",
+        "iPhone",
+        "iphone (10)",
+        "iPhone (9)",
+        "Apple TV",
+      ]),
+    ).toEqual([
+      "Apple TV",
+      "iphone (10)",
+      "iPhone (9)",
+      "iPhone",
+      "Kitchen iPad",
+    ]);
+  });
+
+  it("keeps the same name in pairing order, newest first", () => {
+    const sorted = sortDevices([device("Phone", 1), device("Phone", 2)]);
+    expect(sorted.map((d) => d.pairedAtMs)).toEqual([2, 1]);
   });
 });

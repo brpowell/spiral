@@ -95,11 +95,16 @@ pub enum CloseReason {
     Failed,
     /// The host closed the window, or opened a new one.
     Closed,
+    /// A device that is already paired scanned the code and presented its
+    /// secret with its own token ([`PairingWindow::reconnect`]): it found
+    /// the host again, and nothing was paired.
+    /// [`WindowState::device_id`] says which.
+    Reconnected,
 }
 
 /// A window's status, with what a UI needs to follow it: sent by
 /// [`PairingWindow::subscribe`] on every change.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WindowState {
     /// Bumped by every open, so a UI can tell its own opening (see
     /// [`OpenedWindow::generation`]) from a later one. A window keeps its
@@ -109,6 +114,9 @@ pub struct WindowState {
     /// Why this generation closed. `None` while it is open or confirming,
     /// and before the first open.
     pub close_reason: Option<CloseReason>,
+    /// The paired device that closed it, for
+    /// [`CloseReason::Reconnected`]; otherwise `None`.
+    pub device_id: Option<Arc<str>>,
 }
 
 /// Why a device's attempt was refused.
@@ -143,6 +151,8 @@ struct State {
     /// consumed is still the current one (it must also still confirm).
     generation: u64,
     close_reason: Option<CloseReason>,
+    /// [`WindowState::device_id`].
+    closed_by: Option<Arc<str>>,
 }
 
 impl State {
@@ -155,12 +165,14 @@ impl State {
                 Phase::Confirming { .. } => WindowStatus::Confirming,
             },
             close_reason: self.close_reason,
+            device_id: self.closed_by.clone(),
         }
     }
 
     fn close(&mut self, reason: CloseReason) {
         self.phase = Phase::Closed;
         self.close_reason = Some(reason);
+        self.closed_by = None;
     }
 
     /// Whether the window `generation` opened still confirms: not closed or
@@ -202,6 +214,7 @@ impl PairingWindow {
             phase: Phase::Closed,
             generation: 0,
             close_reason: None,
+            closed_by: None,
         };
         PairingWindow {
             config,
@@ -241,6 +254,7 @@ impl PairingWindow {
             wrong: 0,
         };
         state.close_reason = None;
+        state.closed_by = None;
         self.publish(&state);
         Ok(OpenedWindow {
             secret: PairingSecret::from_bytes(secret),
@@ -309,6 +323,40 @@ impl PairingWindow {
                         generation: state.generation,
                         finished: false,
                     })
+                } else {
+                    *wrong += 1;
+                    if *wrong >= max_wrong {
+                        tracing::warn!(attempts = *wrong, "too many wrong pairing secrets");
+                        state.close(CloseReason::TooManyWrongSecrets);
+                        self.publish(&state);
+                    }
+                    Err(ClaimError::WrongSecret)
+                }
+            }
+        }
+    }
+
+    /// A paired device, `device_id`, scanned the code to find the host again
+    /// and presents the secret with its own token. The right secret closes
+    /// the window as [`CloseReason::Reconnected`], naming the device, so the
+    /// host's UI can say it reconnected. A wrong one counts toward the cap,
+    /// as a pairing's would. A window confirming a pairing is left alone.
+    pub(crate) fn reconnect(
+        &self,
+        presented: &PairingSecret,
+        device_id: &str,
+    ) -> Result<(), ClaimError> {
+        let mut state = self.state();
+        self.expire(&mut state);
+        let max_wrong = self.config.max_wrong_secrets;
+        match &mut state.phase {
+            Phase::Closed | Phase::Confirming { .. } => Err(ClaimError::Closed),
+            Phase::Open { secret, wrong, .. } => {
+                if constant_time_eq::constant_time_eq_32(secret, presented.as_bytes()) {
+                    state.close(CloseReason::Reconnected);
+                    state.closed_by = Some(device_id.into());
+                    self.publish(&state);
+                    Ok(())
                 } else {
                     *wrong += 1;
                     if *wrong >= max_wrong {
@@ -490,15 +538,19 @@ impl Drop for Approval {
 pub type ConfirmFuture<'a> = Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
 
 /// Asks the user whether a device may pair, such as by showing
-/// "Pair <name>?" on the host. The host implements it.
+/// "Pair <name>?" on the host with the check code. The host implements it.
 ///
 /// Resolve `true` to approve. The future is dropped unanswered when
 /// [`confirm_timeout`](PairingConfig::confirm_timeout) passes or the device
 /// disconnects: dismiss the prompt then. The name is already cleaned
 /// ([`clean_device_name`](spiral_sync::clean_device_name)), but it comes from
 /// the device: show it as plain text.
+///
+/// `check_code` is the [`pairing_check_code`](spiral_sync::pairing_check_code)
+/// of this request: 4 digits the device shows too. Show it with the question,
+/// so the user can see the request is from the device in their hand.
 pub trait PairingConfirm: Send + Sync + 'static {
-    fn confirm<'a>(&'a self, device_name: &'a str) -> ConfirmFuture<'a>;
+    fn confirm<'a>(&'a self, device_name: &'a str, check_code: &'a str) -> ConfirmFuture<'a>;
 }
 
 /// Approves every device without asking. For tests only: a host that uses
@@ -507,7 +559,7 @@ pub trait PairingConfirm: Send + Sync + 'static {
 pub struct ApproveEveryDevice;
 
 impl PairingConfirm for ApproveEveryDevice {
-    fn confirm<'a>(&'a self, _device_name: &'a str) -> ConfirmFuture<'a> {
+    fn confirm<'a>(&'a self, _device_name: &'a str, _check_code: &'a str) -> ConfirmFuture<'a> {
         Box::pin(std::future::ready(true))
     }
 }
@@ -719,11 +771,12 @@ mod tests {
                 generation: 0,
                 status: WindowStatus::Closed,
                 close_reason: None,
+                device_id: None,
             }
         );
 
         let opened = window.open().unwrap();
-        let state = *changes.borrow_and_update();
+        let state = changes.borrow_and_update().clone();
         assert_eq!(state.generation, opened.generation);
         assert_eq!(
             state.status,
@@ -736,7 +789,7 @@ mod tests {
         let claim = window.claim(&opened.secret).unwrap();
         assert_eq!(changes.borrow_and_update().status, WindowStatus::Confirming);
         assert!(store(claim.answer(Answer::Approved).unwrap()).is_ok());
-        let state = *changes.borrow_and_update();
+        let state = changes.borrow_and_update().clone();
         assert_eq!(state.status, WindowStatus::Closed);
         assert_eq!(state.close_reason, Some(CloseReason::Paired));
         // Still the generation the UI opened.
@@ -870,7 +923,7 @@ mod tests {
             .answer(Answer::Declined);
         let generation = window.subscribe().borrow().generation;
         window.close();
-        let state = *window.subscribe().borrow();
+        let state = window.subscribe().borrow().clone();
         assert_eq!(state.close_reason, Some(CloseReason::Declined));
         assert_eq!(state.generation, generation);
 
@@ -933,6 +986,56 @@ mod tests {
             Err(StoreError::Failed("disk full"))
         ));
         assert_eq!(reason(&window), Some(CloseReason::Failed));
+    }
+
+    #[test]
+    fn a_paired_device_reconnecting_closes_the_window_naming_it() {
+        let window = window(PairingConfig::default());
+        let opened = window.open().unwrap();
+        window.reconnect(&opened.secret, "dev-1").unwrap();
+        let state = window.subscribe().borrow().clone();
+        assert_eq!(state.status, WindowStatus::Closed);
+        assert_eq!(state.close_reason, Some(CloseReason::Reconnected));
+        assert_eq!(state.device_id.as_deref(), Some("dev-1"));
+        assert_eq!(state.generation, opened.generation);
+        // The code is spent.
+        assert!(matches!(
+            window.reconnect(&opened.secret, "dev-1"),
+            Err(ClaimError::Closed)
+        ));
+        // A new code forgets who closed the last one.
+        window.open().unwrap();
+        assert_eq!(window.subscribe().borrow().device_id, None);
+    }
+
+    #[test]
+    fn a_wrong_secret_to_reconnect_counts_toward_the_cap() {
+        let window = window(PairingConfig {
+            max_wrong_secrets: 2,
+            ..PairingConfig::default()
+        });
+        window.open().unwrap();
+        assert!(matches!(
+            window.reconnect(&wrong(), "dev-1"),
+            Err(ClaimError::WrongSecret)
+        ));
+        assert!(matches!(window.status(), WindowStatus::Open { .. }));
+        let _ = window.claim(&wrong());
+        assert_eq!(reason(&window), Some(CloseReason::TooManyWrongSecrets));
+        assert_eq!(window.subscribe().borrow().device_id, None);
+    }
+
+    #[test]
+    fn reconnecting_leaves_a_confirming_window_alone() {
+        let window = window(PairingConfig::default());
+        let opened = window.open().unwrap();
+        let claim = window.claim(&opened.secret).unwrap();
+        assert!(matches!(
+            window.reconnect(&opened.secret, "dev-1"),
+            Err(ClaimError::Closed)
+        ));
+        assert_eq!(window.status(), WindowStatus::Confirming);
+        let _ = claim.answer(Answer::Declined);
     }
 
     #[test]

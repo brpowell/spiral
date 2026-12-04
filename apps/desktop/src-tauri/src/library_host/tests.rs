@@ -107,7 +107,7 @@ impl Fixture {
             LibraryHost::new(
                 config,
                 settings.clone(),
-                ConfirmBridge::new(|_| {}),
+                ConfirmBridge::new(Duration::from_secs(60), |_| {}),
                 move |status: &HostStatus| sink.lock().unwrap().push(status.clone()),
             )
             .with_advertiser(advertised.clone())
@@ -426,7 +426,7 @@ async fn revoke_goes_through_the_one_shared_store() {
         Err(DeviceStoreError::InUse { .. })
     ));
 
-    let issued = store.issue("Bryan's iPhone").unwrap();
+    let issued = store.issue("Bryan's iPhone", None).unwrap();
     assert_eq!(
         fx.host.list_devices().await.unwrap(),
         vec![PairedDeviceInfo {
@@ -463,7 +463,7 @@ async fn device_changes_reach_the_listener() {
     let fx = Fixture::new("devices-changed");
     let store = fx.host.devices().await.unwrap();
     let changed = || tokio::time::timeout(Duration::from_secs(2), fx.devices_changed.notified());
-    let issued = store.issue("iPhone").unwrap();
+    let issued = store.issue("iPhone", None).unwrap();
     changed().await.expect("told of the new device");
     assert!(store.revoke(&issued.device.id).unwrap());
     changed().await.expect("told of the removed device");
@@ -482,7 +482,7 @@ async fn presence_reaches_the_listener_and_clears_on_stop() {
     );
     assert_running(&fx.host.apply().await, fx.default_port);
     let store = fx.host.devices().await.unwrap();
-    let issued = store.issue("iPhone").unwrap();
+    let issued = store.issue("iPhone", None).unwrap();
     assert!(fx.host.connected_devices().await.connected.is_empty());
 
     let auth = DeviceAuth::new(Arc::clone(&store));
@@ -750,52 +750,33 @@ async fn add_device_opens_the_window_only_while_running_and_closes_it() {
     // Stopping the host closes an open window.
     fx.host.open_pairing().await.unwrap();
     fx.host.stop().await;
-    let state = *fx.host.pairing_window().subscribe().borrow();
+    let state = fx.host.pairing_window().subscribe().borrow().clone();
     assert_eq!(state.status, WindowStatus::Closed);
     assert_eq!(state.close_reason, Some(CloseReason::Closed));
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_reconnect_code_needs_a_running_host_and_opens_no_window() {
-    use spiral_host_api::WindowStatus;
+async fn the_invite_says_where_the_host_is() {
     let _ports = PORTS.lock().await;
-    let fx = Fixture::with("reconnect", |w| w.enabled = false);
-    fx.host.apply().await;
-    assert!(matches!(
-        fx.host.reconnect_code().await,
-        Err(HostError::NotRunning)
-    ));
-
-    fx.settings.update(|w| w.enabled = true);
+    let fx = Fixture::with("invite-hint", |w| w.enabled = true);
     let status = fx.host.apply().await;
     assert_running(&status, fx.default_port);
     if status.addresses.is_empty() {
-        assert!(matches!(
-            fx.host.reconnect_code().await,
-            Err(HostError::NoAddresses)
-        ));
         return;
     }
-    let shown = fx.host.reconnect_code().await.unwrap();
-    let code = spiral_sync::ReconnectCode::parse(&shown.uri).unwrap();
+    // A paired device reconnects from these, so they must be the host's.
+    let opened = fx.host.open_pairing().await.unwrap();
+    let invite = spiral_sync::PairingInvite::parse(&opened.uri).unwrap();
     assert_eq!(
-        code.spki_sha256,
+        invite.spki_sha256,
         fx.host.identity().await.unwrap().spki_sha256()
     );
-    assert_eq!(code.port, fx.default_port);
-    assert_eq!(code.local_name.as_deref(), Some("Test-Mac.local"));
-    assert!(code
+    assert_eq!(invite.port, fx.default_port);
+    assert_eq!(invite.local_name.as_deref(), Some("Test-Mac.local"));
+    assert!(invite
         .hosts
         .iter()
         .all(|ip| status.addresses.contains(&ip.to_string())));
-    assert_eq!(shown.qr.modules.len(), shown.qr.size * shown.qr.size);
-    // Showing it opens nothing a device could pair through.
-    assert_eq!(fx.host.pairing_window().status(), WindowStatus::Closed);
-
-    // The invite carries the same hint.
-    let opened = fx.host.open_pairing().await.unwrap();
-    let invite = spiral_sync::PairingInvite::parse(&opened.uri).unwrap();
-    assert_eq!(spiral_sync::ReconnectCode::from_invite(&invite), code);
     fx.host.close_pairing(opened.generation);
 }
 

@@ -35,37 +35,56 @@ final class PinTests: XCTestCase {
     }
 }
 
-final class ScannedCodeTests: XCTestCase {
+/// The check code must match `pairing_check_code` in Rust: the same values as
+/// `the_check_code_is_pinned` in `libs/sync/tests/protocol_json.rs`.
+final class PairingCheckTests: XCTestCase {
+    func testTheCodeMatchesTheRustOne() {
+        let code = PairingCheck.code(secret: Data(repeating: 9, count: 32),
+                                     nonce: Data(repeating: 7, count: 32))
+        XCTAssertEqual(code, "9857")
+    }
+
+    func testEachAttemptHasItsOwnNonce() {
+        let a = PairingCheck.newNonce(), b = PairingCheck.newNonce()
+        XCTAssertEqual(a.count, 32)
+        XCTAssertNotEqual(a, b)
+    }
+}
+
+final class PairingInviteTests: XCTestCase {
     static let pin = PinTests.rustPin
     static let secret = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
 
     func testParsesAnInvite() throws {
-        let code = try ScannedCode.parse(
+        let code = try PairingInvite.parse(
             "spiral://pair?v=1&host=192.168.1.20&host=fd00::20&port=7878&pin=\(Self.pin)"
                 + "&mdns=Studio-Mac.local&secret=\(Self.secret)")
-        guard case .pair(let addresses, let secret) = code else { return XCTFail("\(code)") }
+        let addresses = code.addresses
         XCTAssertEqual(addresses.hosts, ["192.168.1.20", "fd00::20"])
         XCTAssertEqual(addresses.port, 7878)
         XCTAssertEqual(base64url(addresses.pin), Self.pin)
         XCTAssertEqual(addresses.localName, "Studio-Mac.local")
-        XCTAssertEqual(secret, Data(0..<32))
+        XCTAssertEqual(code.secret, Data(0..<32))
     }
 
-    func testParsesAReconnectCode() throws {
-        let code = try ScannedCode.parse(" SPIRAL://reconnect?v=1&host=10.0.0.5&port=47474&pin=\(Self.pin)&extra=1\n")
-        XCTAssertEqual(code, .reconnect(HostAddresses(
-            hosts: ["10.0.0.5"], port: 47474, pin: Data(base64Encoded: base64Std(Self.pin))!, localName: nil)))
+    func testTrimsAndIgnoresUnknownKeys() throws {
+        let code = try PairingInvite.parse(
+            " SPIRAL://pair?v=1&host=10.0.0.5&port=47474&pin=\(Self.pin)&extra=1&secret=\(Self.secret)\n")
+        XCTAssertEqual(code.addresses, HostAddresses(
+            hosts: ["10.0.0.5"], port: 47474, pin: Data(base64Encoded: base64Std(Self.pin))!, localName: nil))
     }
 
     func testRefusesMalformedCodes() {
-        let base = "spiral://reconnect?v=1&host=10.0.0.5&port=7878&pin=\(Self.pin)"
+        let base = "spiral://pair?v=1&host=10.0.0.5&port=7878&pin=\(Self.pin)&secret=\(Self.secret)"
         let cases: [(String, CodeError)] = [
             ("https://example.com", .notACode),
             ("spiral://other?v=1", .notACode),
+            ("spiral://reconnect?v=1&host=10.0.0.5&port=7878&pin=\(Self.pin)", .notACode),
             ("spiral://pair?host=10.0.0.5", .missing("v")),
             ("spiral://pair?v=2&host=nonsense", .unsupportedVersion),
             ("spiral://pair?v=x", .invalid("v")),
-            (base + "&secret=\(Self.secret)", .unexpected("secret")),
+            (base + "&secret=\(Self.secret)", .duplicate("secret")),
+            (base.replacingOccurrences(of: Self.secret, with: "abc"), .invalid("secret")),
             ("spiral://pair?v=1&host=10.0.0.5&port=7878&pin=\(Self.pin)", .missing("secret")),
             (base + "&pin=\(Self.pin)", .duplicate("pin")),
             (base + "&host=0.0.0.0", .invalid("host")),
@@ -73,25 +92,25 @@ final class ScannedCodeTests: XCTestCase {
             (base + "&host=fe80::1%25en0", .invalid("host")),
             (base + "&host=010.0.0.1", .invalid("host")),
             (base + "&host=example.com", .invalid("host")),
-            ("spiral://reconnect?v=1&host=10.0.0.5&port=0&pin=\(Self.pin)", .invalid("port")),
-            ("spiral://reconnect?v=1&host=10.0.0.5&port=+80&pin=\(Self.pin)", .invalid("port")),
-            ("spiral://reconnect?v=1&host=10.0.0.5&port=80&pin=abc", .invalid("pin")),
-            ("spiral://reconnect?v=1&host=10.0.0.5&port=80&pin=\(Self.pin.dropLast())Z", .invalid("pin")),
+            (base.replacingOccurrences(of: "port=7878", with: "port=0"), .invalid("port")),
+            (base.replacingOccurrences(of: "port=7878", with: "port=+80"), .invalid("port")),
+            (base.replacingOccurrences(of: "pin=\(Self.pin)", with: "pin=abc"), .invalid("pin")),
+            (base.replacingOccurrences(of: "pin=\(Self.pin)", with: "pin=\(Self.pin.dropLast())Z"), .invalid("pin")),
             (base + "&mdns=Studio Mac.local", .invalid("mdns")),
             (base + "&mdns=studio.example", .invalid("mdns")),
             (base + "&novalue", .invalid("part")),
-            ("spiral://reconnect?v=1&port=80&pin=\(Self.pin)", .missing("host")),
+            (base.replacingOccurrences(of: "host=10.0.0.5&", with: ""), .missing("host")),
             (base + String(repeating: "&host=10.0.0.1", count: 8), .tooManyHosts),
         ]
         for (text, expected) in cases {
-            XCTAssertThrowsError(try ScannedCode.parse(text), text) { error in
+            XCTAssertThrowsError(try PairingInvite.parse(text), text) { error in
                 XCTAssertEqual(error as? CodeError, expected, text)
             }
         }
     }
 
     func testAddressesOnlyForTheSavedPin() throws {
-        let code = try ScannedCode.parse(
+        let code = try PairingInvite.parse(
             "spiral://pair?v=1&host=10.0.0.5&port=7878&pin=\(Self.pin)&secret=\(Self.secret)")
         XCTAssertEqual(code.addresses(forSavedPin: code.addresses.pin)?.hosts, ["10.0.0.5"])
         XCTAssertNil(code.addresses(forSavedPin: Data(repeating: 0, count: 32)))
@@ -116,6 +135,21 @@ final class ScannedCodeTests: XCTestCase {
         XCTAssertEqual(keychain.load(), host)
         keychain.delete()
         XCTAssertNil(keychain.load())
+    }
+
+    func testTheInstallIdIsMadeOnceAndKept() throws {
+        let identity = InstallIdentity(account: "test-\(UUID().uuidString)")
+        defer { identity.delete() }
+        let id = try XCTUnwrap(identity.id())
+        // What the host accepts: 1 to 64 letters, digits, '-' or '_'.
+        XCTAssertNotNil(id.range(of: "^[A-Za-z0-9_-]{1,64}$", options: .regularExpression))
+        XCTAssertEqual(identity.id(), id)
+        // Forgetting the host leaves it.
+        HostKeychain(account: "test-\(UUID().uuidString)").delete()
+        XCTAssertEqual(identity.id(), id)
+        // Only deleting it makes a new one.
+        identity.delete()
+        XCTAssertNotEqual(identity.id(), id)
     }
 
     func testKeychainServiceFollowsTheBundleId() {

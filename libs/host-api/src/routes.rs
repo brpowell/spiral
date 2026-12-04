@@ -6,7 +6,7 @@ use crate::auth::{require_auth, unauthorized, AuthedDevice, Authenticator};
 use crate::devices::DeviceStore;
 use crate::library::{is_artwork_hash, ArtworkOriginal, HostLibrary, HostLibraryError};
 use crate::limits::{self, HostLimits};
-use crate::pairing::{Answer, Claim, ClaimError, Pairing, StoreError};
+use crate::pairing::{Answer, Claim, ClaimError, Pairing, PairingWindow, StoreError};
 use crate::presence;
 use axum::body::Body;
 use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
@@ -16,12 +16,12 @@ use axum::http::header::{
 };
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Version};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{get, post, put};
 use axum::{middleware, Json, Router};
 use serde::{Deserialize, Serialize};
 use spiral_sync::{
-    clean_device_name, LibraryId, PairRefused, PairRefusedReason, PairRequest, PairResponse, Rev,
-    SyncCursor,
+    clean_device_name, pairing_check_code, DeviceHello, DeviceInstallId, LibraryId, PairRefused,
+    PairRefusedReason, PairRequest, PairResponse, ReconnectRequest, Rev, SyncCursor,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -44,6 +44,7 @@ pub struct HostApi {
     pub limits: HostLimits,
     /// Device pairing. Without it there is no `POST /v1/pair`, and that
     /// path answers 401 like any unknown one. With it,
+    /// `PUT /v1/devices/self` takes the caller's name and
     /// `DELETE /v1/devices/self` removes the caller from its store.
     pub pairing: Option<Pairing>,
 }
@@ -94,6 +95,8 @@ struct AppState {
     audio_permits: Arc<Semaphore>,
     /// The paired devices, when the host pairs (see [`HostApi::pairing`]).
     devices: Option<Arc<DeviceStore>>,
+    /// The pairing window, when the host pairs.
+    window: Option<Arc<PairingWindow>>,
 }
 
 /// How many images may be decoded and resized at once.
@@ -120,7 +123,8 @@ pub fn router(api: HostApi) -> Router {
         .route("/tracks/{id}/audio", get(track_audio))
         .route("/artwork/{hash}", get(artwork))
         // A paired device forgetting the host.
-        .route("/devices/self", delete(unpair_self))
+        .route("/devices/self", put(device_hello).delete(unpair_self))
+        .route("/devices/self/reconnect", post(reconnect_self))
         .method_not_allowed_fallback(method_not_allowed);
     artwork::sweep_stale_temp_files(&api.cache_dir);
     let limits = api.limits;
@@ -131,6 +135,7 @@ pub fn router(api: HostApi) -> Router {
         snapshot_permits: Arc::new(Semaphore::new(limits.max_snapshots)),
         audio_permits: Arc::new(Semaphore::new(limits.max_audio_streams)),
         devices: api.pairing.as_ref().map(|p| Arc::clone(&p.devices)),
+        window: api.pairing.as_ref().map(|p| Arc::clone(&p.window)),
     };
     let in_flight = Arc::new(Semaphore::new(limits.max_in_flight));
     let mut app = Router::new()
@@ -253,7 +258,10 @@ async fn pair(
     // takes the trust back unless the pairing succeeds, including when this
     // handler is dropped (the response timeout, or the client went away).
     let mut trust = TrustedForPairing::new(trust.map(|Extension(trust)| trust));
-    let mut response = match confirm_and_issue(&state, claim, name).await {
+    // Only now, with the secret checked: the code is a hash of it.
+    let check_code = pairing_check_code(&request.secret, &request.nonce);
+    let install_id = request.install_id;
+    let mut response = match confirm_and_issue(&state, claim, name, check_code, install_id).await {
         Ok(response) => {
             trust.keep();
             return Ok(response);
@@ -274,6 +282,8 @@ async fn confirm_and_issue(
     state: &PairState,
     claim: Claim,
     name: String,
+    check_code: String,
+    install_id: Option<DeviceInstallId>,
 ) -> Result<Response, ApiError> {
     tracing::info!(device = %name, "pairing secret accepted, asking the host to confirm");
     let window = &state.pairing.window;
@@ -282,7 +292,7 @@ async fn confirm_and_issue(
     // the host closes or reopens the window: the device needn't wait out
     // the timeout for a window that is gone.
     let answer = tokio::select! {
-        answered = tokio::time::timeout(confirm_timeout, state.pairing.confirm.confirm(&name)) => {
+        answered = tokio::time::timeout(confirm_timeout, state.pairing.confirm.confirm(&name, &check_code)) => {
             match answered {
                 Ok(true) => Answer::Approved,
                 Ok(false) => Answer::Declined,
@@ -307,7 +317,7 @@ async fn confirm_and_issue(
     // reopened meanwhile stores nothing. One SQLite insert, on this thread.
     let devices = &state.pairing.devices;
     let issued = approval
-        .store(|| devices.issue(&name))
+        .store(|| devices.issue(&name, install_id.as_ref()))
         .map_err(|e| match e {
             StoreError::WindowClosed => {
                 tracing::info!(device = %name, "the host closed the pairing window before the device was stored");
@@ -315,7 +325,12 @@ async fn confirm_and_issue(
             }
             StoreError::Failed(e) => ApiError::Library(HostLibraryError::storage(e)),
         })?;
-    tracing::info!(device = %issued.device.name, id = %issued.device.id, "device paired");
+    tracing::info!(
+        device = %issued.device.name,
+        id = %issued.device.id,
+        replaced = issued.replaced,
+        "device paired"
+    );
     Ok(Json(PairResponse {
         device_id: issued.device.id,
         token: issued.token,
@@ -366,6 +381,56 @@ impl TrustedForPairing {
 impl Drop for TrustedForPairing {
     fn drop(&mut self) {
         self.close();
+    }
+}
+
+/// `PUT /v1/devices/self`: the calling device says what it is now, each
+/// time it connects. The host takes the name it sends ([`DeviceHello`]).
+/// 204, or 400 for a name with nothing visible in it.
+async fn device_hello(
+    State(state): State<AppState>,
+    Extension(device): Extension<AuthedDevice>,
+    body: Result<Json<DeviceHello>, JsonRejection>,
+) -> Result<Response, ApiError> {
+    let devices = state.devices.ok_or(ApiError::NotFound)?;
+    let Json(hello) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    let name = clean_device_name(&hello.device_name)
+        .ok_or_else(|| ApiError::BadRequest("the device name is empty".into()))?;
+    let id = device.device_id;
+    let renamed = blocking(move || {
+        devices
+            .rename(&id, &name)
+            .map_err(HostLibraryError::storage)
+    })
+    .await?;
+    if renamed.is_none() {
+        return Err(ApiError::NotFound);
+    }
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+/// `POST /v1/devices/self/reconnect`: the calling device, already paired,
+/// scanned the host's open code to find it again ([`ReconnectRequest`]).
+/// 204 closes the code as reconnected, naming the device, so the host's UI
+/// can say so. 410 when that code isn't open any more (it expired, another
+/// code replaced it, or it is confirming a pairing), or for a wrong secret,
+/// which counts toward the window's cap. Nothing is paired either way.
+async fn reconnect_self(
+    State(state): State<AppState>,
+    Extension(device): Extension<AuthedDevice>,
+    body: Result<Json<ReconnectRequest>, JsonRejection>,
+) -> Result<Response, ApiError> {
+    let window = state.window.ok_or(ApiError::NotFound)?;
+    let Json(request) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    match window.reconnect(&request.secret, &device.device_id) {
+        Ok(()) => {
+            tracing::info!(id = %device.device_id, "a paired device scanned the code to reconnect");
+            Ok(StatusCode::NO_CONTENT.into_response())
+        }
+        Err(_) => Ok(error_response(
+            StatusCode::GONE,
+            "that code isn't open any more",
+        )),
     }
 }
 

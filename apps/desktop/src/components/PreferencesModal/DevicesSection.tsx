@@ -1,11 +1,12 @@
-import { useCallback, useEffect, useId, useState } from "react";
-import { useTranslation } from "react-i18next";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { Trans, useTranslation } from "react-i18next";
 import { listen } from "@tauri-apps/api/event";
 import {
   describeDevicesCommandError,
-  describeLibraryHostError,
   formatDeviceTime,
+  sortDevices,
 } from "@/lib/devices/libraryHost";
+import { showDeviceHostFailedToast } from "@/lib/devices/deviceToasts";
 import {
   getLibraryHostStatus,
   LIBRARY_HOST_DEVICES_EVENT,
@@ -15,7 +16,6 @@ import {
   setLibraryHostEnabled,
 } from "@/lib/tauri";
 import type { LibraryHostStatus, PairedDevice } from "@/types/libraryHost";
-import { Alert } from "@/components/common/Alert/Alert";
 import { AlertConfirmation } from "@/components/common/AlertConfirmation/AlertConfirmation";
 import { Button } from "@/components/common/Button/Button";
 import {
@@ -26,14 +26,20 @@ import {
   FormField,
 } from "@/components/common/Field/Field";
 import { Switch } from "@/components/common/Switch/Switch";
-import { IconSmartphone, IconWarning } from "@/components/icons";
-import { AddDeviceDialog } from "./AddDeviceDialog";
-import { ReconnectDeviceDialog } from "./ReconnectDeviceDialog";
+import { IconSmartphone } from "@/components/icons";
+import { ConnectDeviceDialog } from "./ConnectDeviceDialog";
+import { DeviceName } from "./DeviceName";
+import {
+  startConnectedDevices,
+  useConnectedDevicesStore,
+  useIsDeviceConnected,
+} from "@/store/useConnectedDevicesStore";
 import "./DevicesSection.css";
 
 /**
  * Preferences → Devices: whether devices on this network may connect to
- * the library, how the host is doing, and the paired devices.
+ * the library, and the paired devices. A host that can't start says why in
+ * an error toast.
  *
  * Device names come from the devices; they are only ever rendered as text.
  */
@@ -46,25 +52,41 @@ export function DevicesSection() {
   const [toggling, setToggling] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [revoking, setRevoking] = useState<PairedDevice | null>(null);
-  const [adding, setAdding] = useState(false);
-  const [reconnecting, setReconnecting] = useState(false);
+  const [connecting, setConnecting] = useState(false);
   const running = status?.running ?? false;
-  const hostKey = running
-    ? `${status?.port ?? ""}|${status?.addresses.join(",") ?? ""}`
-    : "";
+  const starting =
+    status != null && status.enabled && !status.running && !status.error;
 
-  // The reconnect code is only good while the host runs.
+  // A host that can't start says why in a toast, once per new error.
+  const toastedHostError = useRef<string | null>(null);
   useEffect(() => {
-    if (!running) setReconnecting(false);
-  }, [running]);
+    const hostError = status?.enabled ? status.error : null;
+    const key = hostError ? JSON.stringify(hostError) : null;
+    if (hostError && key !== toastedHostError.current) {
+      showDeviceHostFailedToast(hostError);
+    }
+    toastedHostError.current = key;
+  }, [status]);
 
   const loadDevices = useCallback(async () => {
     try {
-      setDevices(await listPairedDevices());
+      setDevices(sortDevices(await listPairedDevices()));
     } catch (err) {
       setError(describeDevicesCommandError(err));
     }
   }, []);
+
+  // A device that leaves has a newer last-seen time: reload the list.
+  const connected = useConnectedDevicesStore((state) => state.connected);
+  useEffect(() => {
+    void startConnectedDevices();
+  }, []);
+  const wasConnected = useRef(connected);
+  useEffect(() => {
+    const left = [...wasConnected.current].some((id) => !connected.has(id));
+    wasConnected.current = connected;
+    if (left) void loadDevices();
+  }, [connected, loadDevices]);
 
   useEffect(() => {
     let active = true;
@@ -133,84 +155,47 @@ export function DevicesSection() {
           <FieldLabel htmlFor={switchId}>
             {t("preferences:devices.allow")}
           </FieldLabel>
-          <FieldDescription>
-            {t("preferences:devices.allowDescription")}
+          {/* While the host starts, the description says so in its place. */}
+          <FieldDescription aria-live="polite">
+            {starting
+              ? t("preferences:devices.starting")
+              : t("preferences:devices.allowDescription")}
           </FieldDescription>
         </FieldContent>
       </Field>
 
-      {status ? <HostStatusView status={status} /> : null}
-
-      <div className="devices-section__add">
+      <div className="devices-section__connect">
         <Button
           variant="secondary"
-          disabled={!status?.running}
+          disabled={!running}
           onClick={() => {
             setError(null);
-            setAdding(true);
+            setConnecting(true);
           }}
         >
-          {t("preferences:devices.addDevice")}
+          {t("preferences:devices.connectDevice")}
         </Button>
-        {running ? (
-          <Button variant="secondary" onClick={() => setReconnecting(true)}>
-            {t("preferences:devices.reconnectDevice")}
-          </Button>
-        ) : null}
-        {running ? null : (
-          <span className="preferences__hint">
-            {t("preferences:devices.addDeviceHint")}
-          </span>
-        )}
       </div>
 
-      <FormField
-        label={t("preferences:devices.paired")}
-        labelId={listHeadingId}
-      >
-        {devices && devices.length > 0 ? (
+      {devices && devices.length > 0 ? (
+        <FormField
+          label={t("preferences:devices.paired")}
+          labelId={listHeadingId}
+        >
           <ul className="devices-section__list" aria-labelledby={listHeadingId}>
             {devices.map((device) => (
-              <li key={device.id} className="devices-section__item">
-                <span className="devices-section__icon" aria-hidden>
-                  <IconSmartphone />
-                </span>
-                <div className="devices-section__body">
-                  <span className="devices-section__name" title={device.name}>
-                    {device.name}
-                  </span>
-                  <span className="devices-section__meta">
-                    {t("preferences:devices.pairedAt", {
-                      date: formatDeviceTime(device.pairedAtMs),
-                    })}
-                    {" · "}
-                    {device.lastSeenAtMs == null
-                      ? t("preferences:devices.neverSeen")
-                      : t("preferences:devices.lastSeen", {
-                          date: formatDeviceTime(device.lastSeenAtMs),
-                        })}
-                  </span>
-                </div>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  aria-label={t("preferences:devices.revokeAria", {
-                    name: device.name,
-                  })}
-                  onClick={() => {
-                    setError(null);
-                    setRevoking(device);
-                  }}
-                >
-                  {t("preferences:devices.revoke")}
-                </Button>
-              </li>
+              <DeviceRow
+                key={device.id}
+                device={device}
+                onRevoke={() => {
+                  setError(null);
+                  setRevoking(device);
+                }}
+              />
             ))}
           </ul>
-        ) : devices ? (
-          <p className="preferences__hint">{t("preferences:devices.none")}</p>
-        ) : null}
-      </FormField>
+        </FormField>
+      ) : null}
 
       {error ? (
         <p className="preferences__error" role="alert">
@@ -218,16 +203,10 @@ export function DevicesSection() {
         </p>
       ) : null}
 
-      <AddDeviceDialog
-        open={adding}
-        onClose={() => setAdding(false)}
+      <ConnectDeviceDialog
+        open={connecting}
+        onClose={() => setConnecting(false)}
         onDevicesChanged={() => void loadDevices()}
-      />
-
-      <ReconnectDeviceDialog
-        open={reconnecting}
-        onClose={() => setReconnecting(false)}
-        hostKey={hostKey}
       />
 
       <AlertConfirmation
@@ -238,52 +217,65 @@ export function DevicesSection() {
         onConfirm={confirmRevoke}
       >
         <p>
-          {t("preferences:devices.revokeBody", { name: revoking?.name ?? "" })}
+          <Trans
+            t={t}
+            i18nKey="preferences:devices.revokeBody"
+            components={{
+              name: <DeviceName name={revoking?.name ?? ""} truncate />,
+            }}
+          />
         </p>
       </AlertConfirmation>
     </div>
   );
 }
 
-function HostStatusView({ status }: { status: LibraryHostStatus }) {
+/** One paired device: its name, whether it's connected or when last seen, and Revoke. */
+function DeviceRow({
+  device,
+  onRevoke,
+}: {
+  device: PairedDevice;
+  onRevoke: () => void;
+}) {
   const { t } = useTranslation("preferences");
-  if (status.running) {
-    return (
-      <div className="devices-section__status" role="status">
-        <p className="devices-section__state devices-section__state--on">
-          {t("preferences:devices.running", { port: status.port })}
-        </p>
-        {status.addresses.length > 0 ? (
-          <p className="preferences__hint">
-            {t("preferences:devices.listeningOn")}{" "}
-            {status.addresses.map((address, i) => (
-              <span key={address}>
-                {i > 0 ? ", " : null}
-                <code>{address}</code>
-              </span>
-            ))}
-          </p>
-        ) : (
-          <p className="preferences__hint">
-            {t("preferences:devices.noAddresses")}
-          </p>
-        )}
-      </div>
-    );
-  }
-  if (status.enabled && status.error) {
-    return (
-      <Alert variant="error" icon={<IconWarning />}>
-        <strong>{t("preferences:devices.notRunning")}</strong>{" "}
-        {describeLibraryHostError(status.error)}
-      </Alert>
-    );
-  }
+  const connected = useIsDeviceConnected(device.id);
   return (
-    <p className="preferences__hint" role="status">
-      {status.enabled
-        ? t("preferences:devices.starting")
-        : t("preferences:devices.off")}
-    </p>
+    <li
+      className={`devices-section__item${connected ? " devices-section__item--connected" : ""}`}
+    >
+      <span className="devices-section__icon" aria-hidden>
+        <IconSmartphone />
+        {connected ? (
+          <span
+            className="devices-section__light"
+            data-testid="device-connected-light"
+          />
+        ) : null}
+      </span>
+      <div className="devices-section__body">
+        <span className="devices-section__name" title={device.name}>
+          {device.name}
+        </span>
+        <span className="devices-section__meta">
+          {connected
+            ? t("preferences:devices.connectedNow")
+            : // Pairing is its first contact, so it counts as seen.
+              t("preferences:devices.lastSeen", {
+                date: formatDeviceTime(
+                  device.lastSeenAtMs ?? device.pairedAtMs,
+                ),
+              })}
+        </span>
+      </div>
+      <Button
+        size="sm"
+        variant="secondary"
+        aria-label={t("preferences:devices.revokeAria", { name: device.name })}
+        onClick={onRevoke}
+      >
+        {t("preferences:devices.revoke")}
+      </Button>
+    </li>
   );
 }
