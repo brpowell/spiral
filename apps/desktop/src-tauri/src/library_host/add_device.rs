@@ -214,6 +214,7 @@ impl LibraryHost {
     /// Opens the pairing window for Connect a device, replacing any earlier
     /// secret, and returns the invite. Only while the host runs.
     pub async fn open_pairing(&self) -> Result<PairingInviteInfo, HostError> {
+        self.ensure_available()?;
         // The identity first: `start` takes it while holding `running`.
         let pin = self.identity().await?.spki_sha256();
         // Held until the window is open, so a stop can't drain the server

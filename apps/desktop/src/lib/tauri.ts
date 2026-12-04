@@ -1687,6 +1687,14 @@ export const LIBRARY_HOST_STATUS_EVENT = "library-host://status";
  */
 export const LIBRARY_HOST_DEVICES_EVENT = "library-host://devices";
 
+/**
+ * Whether this build ships Settings › Devices. When false, every other
+ * devices command rejects with `{ kind: "disabled" }`.
+ */
+export async function getDevicesAvailable(): Promise<boolean> {
+  return invoke<boolean>("get_devices_available");
+}
+
 export async function getLibraryHostStatus(): Promise<LibraryHostStatus> {
   return invoke<LibraryHostStatus>("get_library_host_status");
 }

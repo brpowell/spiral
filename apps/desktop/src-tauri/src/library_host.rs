@@ -15,6 +15,10 @@
 //!
 //! While it runs it advertises itself over Bonjour ([`advertise`]), a hint
 //! for finding it, never trusted as identity.
+//!
+//! A build without devices ([`gate`]) never starts it: it opens no port and
+//! creates no files, and every devices command answers
+//! [`HostError::Disabled`].
 
 use crate::settings;
 use advertise::{Advertisement, Advertising, HostAdvertiser};
@@ -38,7 +42,9 @@ use tokio::sync::{oneshot, Mutex as AsyncMutex};
 use tokio::task::JoinHandle;
 
 mod add_device;
+mod gate;
 pub use add_device::{ConfirmBridge, PairingInviteInfo, PAIRING_EVENT, PAIRING_REQUEST_EVENT};
+pub use gate::devices_available;
 
 /// The port the first start tries. Outside the ephemeral range, so an
 /// outgoing connection can't be holding it.
@@ -99,6 +105,8 @@ pub enum HostError {
     NotRunning,
     /// Connect a device found no address a device on the LAN could reach.
     NoAddresses,
+    /// This build doesn't ship devices ([`devices_available`]).
+    Disabled,
     /// Anything else, as a message.
     Other { message: String },
 }
@@ -265,6 +273,9 @@ pub struct LibraryHost {
     on_devices: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Told when the connected devices change, once the store is open.
     on_presence: Option<Arc<PresenceListener>>,
+    /// Whether this build ships devices. When not, the host never starts
+    /// and touches no files.
+    available: bool,
 }
 
 impl LibraryHost {
@@ -293,6 +304,28 @@ impl LibraryHost {
             on_devices: None,
             on_presence: None,
             advertiser: None,
+            available: devices_available(),
+        }
+    }
+
+    /// Overrides whether devices are available, which is otherwise this
+    /// build's [`devices_available`].
+    pub fn with_availability(mut self, available: bool) -> Self {
+        self.available = available;
+        self
+    }
+
+    /// Whether this build ships devices. See [`gate`].
+    pub fn is_available(&self) -> bool {
+        self.available
+    }
+
+    /// [`HostError::Disabled`] unless devices are available.
+    pub fn ensure_available(&self) -> Result<(), HostError> {
+        if self.available {
+            Ok(())
+        } else {
+            Err(HostError::Disabled)
         }
     }
 
@@ -348,6 +381,9 @@ impl LibraryHost {
     /// Stops the server without changing the settings, within
     /// [`stop_bound`](Self::stop_bound).
     pub async fn stop(&self) -> HostStatus {
+        if !self.available {
+            return disabled_status();
+        }
         let mut running = self.running.lock().await;
         if let Some(current) = running.take() {
             self.drain(current).await;
@@ -380,6 +416,7 @@ impl LibraryHost {
 
     /// The one device store, opened on first use.
     pub async fn devices(&self) -> Result<Arc<DeviceStore>, HostError> {
+        self.ensure_available()?;
         let mut slot = self.devices.lock().await;
         if let Some(store) = slot.as_ref() {
             return Ok(Arc::clone(store));
@@ -418,6 +455,7 @@ impl LibraryHost {
     /// The host's TLS identity, created on first use. Chunk 5's invite
     /// carries its pin.
     pub async fn identity(&self) -> Result<Arc<HostIdentity>, HostError> {
+        self.ensure_available()?;
         let mut slot = self.identity.lock().await;
         if let Some(identity) = slot.as_ref() {
             return Ok(Arc::clone(identity));
@@ -442,6 +480,7 @@ impl LibraryHost {
     /// Paired devices, oldest first. Opening Settings with the host off
     /// creates nothing.
     pub async fn list_devices(&self) -> Result<Vec<PairedDeviceInfo>, HostError> {
+        self.ensure_available()?;
         let Some(store) = self.existing_devices().await? else {
             return Ok(Vec::new());
         };
@@ -463,6 +502,7 @@ impl LibraryHost {
     /// Revokes a device through the shared store, so its token stops working
     /// from its next request. `false` if there was no such device.
     pub async fn revoke_device(&self, device_id: String) -> Result<bool, HostError> {
+        self.ensure_available()?;
         let Some(store) = self.existing_devices().await? else {
             return Ok(false);
         };
@@ -474,6 +514,10 @@ impl LibraryHost {
     }
 
     async fn reconcile(&self, restart: bool) -> HostStatus {
+        // Whatever the settings say: they may come from a build that had it.
+        if !self.available {
+            return disabled_status();
+        }
         let mut running = self.running.lock().await;
         let wanted = self.settings.wanted();
         if let Some(current) = running.as_ref() {
@@ -634,6 +678,14 @@ impl LibraryHost {
     }
 }
 
+/// The status of a host this build leaves out. Never published.
+fn disabled_status() -> HostStatus {
+    HostStatus {
+        error: Some(HostError::Disabled),
+        ..HostStatus::default()
+    }
+}
+
 fn running_status(running: &Running) -> HostStatus {
     HostStatus {
         enabled: true,
@@ -791,8 +843,10 @@ impl HostSettings for AppHostSettings {
     }
 }
 
-/// Sets up the host as app state and starts it if it's switched on.
+/// Sets up the host as app state and starts it if it's switched on and
+/// this build ships devices ([`devices_available`]).
 pub fn init(app: &AppHandle) -> Result<(), String> {
+    let available = devices_available();
     let paths = app.path();
     let app_data = settings::app_data_dir(app)?;
     let cache = paths
@@ -836,6 +890,7 @@ pub fn init(app: &AppHandle) -> Result<(), String> {
                 let _ = emitter.emit(STATUS_EVENT, status);
             },
         )
+        .with_availability(available)
         .with_advertiser(advertise::Bonjour)
         .with_devices_listener({
             let emitter = app.clone();
@@ -856,15 +911,29 @@ pub fn init(app: &AppHandle) -> Result<(), String> {
     });
     app.manage(confirm);
     app.manage(Arc::clone(&host));
-    tauri::async_runtime::spawn(async move {
-        host.apply().await;
-    });
+    // Managed either way, so the commands can say why they refuse.
+    if host.is_available() {
+        tauri::async_runtime::spawn(async move {
+            host.apply().await;
+        });
+    }
     Ok(())
 }
 
-/// The managed host.
-pub fn host(app: &AppHandle) -> Arc<LibraryHost> {
-    Arc::clone(&app.state::<Arc<LibraryHost>>())
+/// The managed host, or [`HostError::Disabled`] when this build doesn't ship
+/// devices (or the host couldn't be set up at launch).
+pub fn host(app: &AppHandle) -> Result<Arc<LibraryHost>, HostError> {
+    let host = app
+        .try_state::<Arc<LibraryHost>>()
+        .ok_or(HostError::Disabled)?;
+    host.ensure_available()?;
+    Ok(Arc::clone(&host))
+}
+
+/// Whether Settings › Devices should show: this build ships devices and the
+/// host was set up.
+pub fn is_available(app: &AppHandle) -> bool {
+    host(app).is_ok()
 }
 
 /// Stops the host before the Spiral folder moves, waiting at most

@@ -69,3 +69,15 @@ export const PREFERENCES_SECTIONS: PreferencesSectionConfig[] = [
     icon: <IconRefresh />,
   },
 ];
+
+/**
+ * The sections to list. Devices only when the build ships it: the backend
+ * decides (see `useDevicesAvailable`).
+ */
+export function visiblePreferencesSections(
+  devicesAvailable: boolean,
+): PreferencesSectionConfig[] {
+  return devicesAvailable
+    ? PREFERENCES_SECTIONS
+    : PREFERENCES_SECTIONS.filter((section) => section.id !== "devices");
+}
