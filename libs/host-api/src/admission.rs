@@ -9,7 +9,9 @@
 //! go first, then the oldest: a flood of bare TCP connects pushes out only
 //! other handshakes, and an attacker has to finish real handshakes to push
 //! out a client that is about to authenticate. Trusted connections are
-//! never evicted; when every slot is trusted, newcomers are refused.
+//! never evicted; when every slot is trusted, newcomers are refused. One
+//! device may hold only so many trusted connections, so a single token (a
+//! leaked one, or a buggy client) can't take every slot from the others.
 //!
 //! This makes a denial of service from the LAN harder, not impossible: a
 //! peer that completes handshakes fast enough can still keep a new client
@@ -28,6 +30,8 @@ pub(crate) struct Limits {
     pub total: usize,
     pub untrusted: usize,
     pub untrusted_per_peer: usize,
+    /// Trusted connections one device may hold.
+    pub trusted_per_device: usize,
 }
 
 /// The open connections and their pools.
@@ -45,11 +49,16 @@ struct State {
     /// The untrusted connections still in their TLS handshake.
     handshaking: BTreeSet<u64>,
     untrusted_by_peer: HashMap<IpAddr, BTreeSet<u64>>,
+    /// Trusted connections by the device whose token trusted them.
+    trusted_by_device: HashMap<Arc<str>, BTreeSet<u64>>,
 }
 
 struct Open {
     peer: Option<IpAddr>,
     trusted: bool,
+    /// The device a token trusted it as. A connection is counted under the
+    /// first device that authenticates on it.
+    device: Option<Arc<str>>,
     evict: Arc<Notify>,
 }
 
@@ -70,6 +79,7 @@ impl Admission {
                 untrusted: BTreeSet::new(),
                 handshaking: BTreeSet::new(),
                 untrusted_by_peer: HashMap::new(),
+                trusted_by_device: HashMap::new(),
             })),
         }
     }
@@ -110,6 +120,7 @@ impl Admission {
             Open {
                 peer,
                 trusted: false,
+                device: None,
                 evict: evict.clone(),
             },
         );
@@ -122,6 +133,7 @@ impl Admission {
             trust: ConnectionTrust {
                 inner: Arc::new(TrustInner {
                     trusted: AtomicBool::new(false),
+                    counted: AtomicBool::new(false),
                     state: self.state.clone(),
                     id,
                     close: Notify::new(),
@@ -162,11 +174,29 @@ impl State {
         }
     }
 
+    /// Takes `id` out of its device's count.
+    fn forget_device(&mut self, id: u64, device: Option<&Arc<str>>) {
+        if let Some(device) = device {
+            if let Some(ids) = self.trusted_by_device.get_mut(device) {
+                ids.remove(&id);
+                if ids.is_empty() {
+                    self.trusted_by_device.remove(device);
+                }
+            }
+        }
+    }
+
+    /// Takes a connection that is closing out of every count.
+    fn forget(&mut self, id: u64, open: &Open) {
+        self.forget_untrusted(id, open.peer);
+        self.forget_device(id, open.device.as_ref());
+    }
+
     /// Closes `id`: it stops counting at once, and its task is told to
     /// drop the connection.
     fn evict(&mut self, id: u64, reason: &str) {
         if let Some(open) = self.open.remove(&id) {
-            self.forget_untrusted(id, open.peer);
+            self.forget(id, &open);
             open.evict.notify_one();
             tracing::debug!(peer = ?open.peer, reason, "evicted an untrusted connection");
         }
@@ -208,7 +238,7 @@ impl Drop for Ticket {
         let inner = &self.trust.inner;
         let mut state = lock(&inner.state);
         if let Some(open) = state.open.remove(&inner.id) {
-            state.forget_untrusted(inner.id, open.peer);
+            state.forget(inner.id, &open);
         }
     }
 }
@@ -232,6 +262,9 @@ pub struct ConnectionTrust {
 
 struct TrustInner {
     trusted: AtomicBool,
+    /// Counted under a device already (see
+    /// [`ConnectionTrust::mark_trusted_as`]).
+    counted: AtomicBool,
     state: Arc<Mutex<State>>,
     id: u64,
     /// Asks the connection's task to close it gracefully.
@@ -253,6 +286,52 @@ impl ConnectionTrust {
         }
     }
 
+    /// Marks the connection trusted on the strength of `device`'s token,
+    /// counting it under that device. `false`, changing nothing, when the
+    /// device already holds its
+    /// [`max_trusted_per_device`](crate::ServeConfig::max_trusted_per_device)
+    /// other trusted connections: refuse the request then, and close this
+    /// connection. Other devices are unaffected. A connection is counted under the first
+    /// device that authenticates on it.
+    pub(crate) fn mark_trusted_as(&self, device: &str) -> bool {
+        if self.inner.counted.load(Ordering::Acquire) {
+            return true;
+        }
+        let mut state = lock(&self.inner.state);
+        let limit = state.limits.trusted_per_device;
+        let id = self.inner.id;
+        let Some(open) = state.open.get(&id) else {
+            // Closing already: nothing to count.
+            return true;
+        };
+        if open.device.is_none() {
+            let held = state.trusted_by_device.get(device).map_or(0, BTreeSet::len);
+            if held >= limit {
+                tracing::warn!(
+                    device,
+                    held,
+                    "a device is over its trusted connection limit; refusing another"
+                );
+                return false;
+            }
+            let device: Arc<str> = device.into();
+            state
+                .trusted_by_device
+                .entry(Arc::clone(&device))
+                .or_default()
+                .insert(id);
+            let open = state.open.get_mut(&id).expect("looked up above");
+            open.device = Some(device);
+        }
+        let open = state.open.get_mut(&id).expect("looked up above");
+        open.trusted = true;
+        let peer = open.peer;
+        state.forget_untrusted(id, peer);
+        self.inner.trusted.store(true, Ordering::Release);
+        self.inner.counted.store(true, Ordering::Release);
+        true
+    }
+
     pub fn is_trusted(&self) -> bool {
         self.inner.trusted.load(Ordering::Acquire)
     }
@@ -269,7 +348,7 @@ impl ConnectionTrust {
         self.inner.trusted.store(false, Ordering::Release);
         let mut state = lock(&self.inner.state);
         if let Some(open) = state.open.remove(&self.inner.id) {
-            state.forget_untrusted(self.inner.id, open.peer);
+            state.forget(self.inner.id, &open);
         }
         drop(state);
         self.inner.close.notify_one();
@@ -309,6 +388,7 @@ mod tests {
             total,
             untrusted,
             untrusted_per_peer,
+            trusted_per_device: total,
         })
     }
 
@@ -442,6 +522,67 @@ mod tests {
         assert!(was_evicted(&a));
         drop(a);
         assert_eq!(admission.counts(), (2, 1));
+    }
+
+    /// L1: one device's token can hold only so many trusted connections.
+    /// Past that its next connection is refused, and other devices still get
+    /// in.
+    #[test]
+    fn a_device_holds_at_most_its_share_of_trusted_connections() {
+        let admission = Admission::new(Limits {
+            total: 10,
+            untrusted: 10,
+            untrusted_per_peer: 10,
+            trusted_per_device: 3,
+        });
+        let mut phone = Vec::new();
+        for _ in 0..3 {
+            let ticket = admission.admit(ip("10.0.0.1")).unwrap();
+            assert!(ticket.trust().mark_trusted_as("phone"));
+            phone.push(ticket);
+        }
+        let fourth = admission.admit(ip("10.0.0.1")).unwrap();
+        assert!(!fourth.trust().mark_trusted_as("phone"));
+        assert!(!fourth.trust().is_trusted());
+        assert_eq!(admission.counts(), (4, 1));
+        // Its connections already trusted carry on, as often as they ask.
+        assert!(phone[0].trust().mark_trusted_as("phone"));
+        // Another device is unaffected.
+        let tablet = admission.admit(ip("10.0.0.2")).unwrap();
+        assert!(tablet.trust().mark_trusted_as("tablet"));
+        // A connection the phone closes makes room for another of its own.
+        drop(phone.pop());
+        assert!(fourth.trust().mark_trusted_as("phone"));
+        // Taking trust back frees the device's share too.
+        phone[0].trust().close_after_response();
+        let fifth = admission.admit(ip("10.0.0.1")).unwrap();
+        assert!(fifth.trust().mark_trusted_as("phone"));
+        let sixth = admission.admit(ip("10.0.0.1")).unwrap();
+        assert!(!sixth.trust().mark_trusted_as("phone"));
+    }
+
+    /// A connection counts under the first device that authenticates on it,
+    /// once.
+    #[test]
+    fn a_connection_counts_once_under_its_first_device() {
+        let admission = Admission::new(Limits {
+            total: 10,
+            untrusted: 10,
+            untrusted_per_peer: 10,
+            trusted_per_device: 1,
+        });
+        let shared = admission.admit(None).unwrap();
+        assert!(shared.trust().mark_trusted_as("phone"));
+        assert!(shared.trust().mark_trusted_as("tablet"));
+        let tablet = admission.admit(None).unwrap();
+        assert!(tablet.trust().mark_trusted_as("tablet"));
+        // A connection trusted by pairing has no device until a token
+        // authenticates on it.
+        let paired = admission.admit(None).unwrap();
+        paired.trust().mark_trusted();
+        assert!(!paired.trust().mark_trusted_as("phone"));
+        drop(shared);
+        assert!(paired.trust().mark_trusted_as("phone"));
     }
 
     #[test]

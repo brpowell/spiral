@@ -151,14 +151,15 @@
       "retry": {
         "notConfirmed": "The device wasn't approved in time, scan the new code to try again.",
         "deviceLeft": "The device stopped waiting. Scan the new code to try again.",
-        "declined": "You declined the device. Scan the new code to connect another."
+        "declined": "You declined the device. Scan the new code to connect another.",
+        "contested": "Another device used this code. Scan the new code to try again."
       },
       "closed": {
         "expired": "The code expired before a device used it.",
-        "tooManyWrongCodes": "The code stopped working because too many wrong codes were tried.",
         "declined": "You declined the device.",
         "notConfirmed": "The device wasn't paired because nobody answered in time.",
         "deviceLeft": "The device stopped waiting before it was paired.",
+        "contested": "Another device used the code, so nothing was paired.",
         "failed": "Spiral couldn't save the device. Try again.",
         "hostStopped": "The code stopped working because devices can no longer connect."
       }

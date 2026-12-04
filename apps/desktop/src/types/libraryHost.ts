@@ -74,11 +74,12 @@ export interface QrRegion {
 /** Why the pairing window closed. */
 export type PairingCloseReason =
   | "expired"
-  | "tooManyWrongCodes"
   | "paired"
   | "declined"
   | "notConfirmed"
   | "deviceLeft"
+  /** A second device used the code while one was confirming: neither pairs. */
+  | "contested"
   /** A device already paired scanned it to find this computer again. */
   | "reconnected"
   | "failed"

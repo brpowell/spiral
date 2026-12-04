@@ -5,8 +5,9 @@ iPhone. It is not the start of the real iOS app.
 
 It reads a `spiral://pair?` code from the camera or a pasted string. It doesn't handle `spiral://`
 links, so a web page or message can't start a pairing. It pins the host's key (SHA-256 of the P-256
-SPKI, never system trust), pairs with `POST /v1/pair` while showing the check code the computer
-shows too, saves the host in the Keychain and checks
+SPKI, never system trust), claims the code with `POST /v1/pair`, then shows the check code (made
+from its own nonce and the host's, from the claim's answer) while `POST /v1/pair/wait` waits for
+the computer, saves the host in the Keychain and checks
 `GET /v1/sync/state`. An invite with the saved pin reconnects without pairing again, following
 `libs/host-api/README.md` › Reconnecting, then sends the code's secret to
 `POST /v1/devices/self/reconnect` so the computer closes its Connect a device dialog. A refused pairing says why, from the 403's `reason`.

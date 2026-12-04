@@ -75,15 +75,18 @@ final class PairingModel: ObservableObject {
         }
 
         let nonce = PairingCheck.newNonce()
-        let code = PairingCheck.code(secret: secret, nonce: nonce)
-        phase = .waitingForConfirm(
-            "Confirm on your computer: pair \u{201C}\(name)\u{201D}? Approve only if it shows this code.",
-            code: code)
-        note("Sent the pairing request to \(base.host() ?? "?"). Waiting for the computer.")
         let response: PairResponse
         do {
-            response = try await client.pair(
+            phase = .busy("Asking the computer…")
+            let claim = try await client.claim(
                 base, secret: secret, deviceName: name, nonce: nonce, installId: identity.id())
+            // Only now is there a code: it takes the host's nonce too.
+            let code = PairingCheck.code(secret: secret, deviceNonce: nonce, hostNonce: claim.hostNonce)
+            phase = .waitingForConfirm(
+                "Confirm on your computer: pair \u{201C}\(name)\u{201D}? Approve only if it shows this code.",
+                code: code)
+            note("Claimed the code at \(base.host() ?? "?"). Waiting for the computer.")
+            response = try await client.wait(base, secret: secret, attempt: claim.attempt)
         } catch HostError.pairRefused(let reason) {
             note("Pairing answered 403, reason \(reason).")
             switch reason {
@@ -94,6 +97,8 @@ final class PairingModel: ObservableObject {
             case .windowClosed:
                 fail("The computer closed Connect a device before this phone was paired. "
                     + "Open it again and scan the new code.")
+            case .contested:
+                fail(Self.contestedMessage)
             case .unknown:
                 fail("The computer didn't approve this phone. Scan a new code to try again.")
             }
@@ -105,8 +110,7 @@ final class PairingModel: ObservableObject {
                 fail("This code has expired or was already used. On the computer, open "
                     + "Connect a device again and scan the new code.")
             case 409:
-                fail("Another device is pairing with this code right now. Wait for it, "
-                    + "then open Connect a device again for a new code.")
+                fail(Self.contestedMessage)
             default:
                 fail("The computer answered \(status): \(message).")
             }
@@ -136,6 +140,10 @@ final class PairingModel: ObservableObject {
         note("Paired with \(response.hostName) as device \(response.deviceId). Saved in the Keychain.")
         await checkState(client: client, base: base, token: host.token, verb: "Paired with")
     }
+
+    /// A second device used the code, or this one is already waiting on it.
+    static let contestedMessage = "Another device used this code. Decline on your computer if "
+        + "it's asking, then scan a new code."
 
     // MARK: Reconnecting
 

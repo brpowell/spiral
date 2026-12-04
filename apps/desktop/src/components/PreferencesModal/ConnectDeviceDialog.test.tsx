@@ -96,6 +96,7 @@ type Stays = Exclude<
   | "notConfirmed"
   | "deviceLeft"
   | "declined"
+  | "contested"
 >;
 
 /** The numbered steps, in order. */
@@ -302,10 +303,6 @@ describe("ConnectDeviceDialog", () => {
   });
 
   it.each<[Stays, string]>([
-    [
-      "tooManyWrongCodes",
-      "The code stopped working because too many wrong codes were tried.",
-    ],
     ["failed", "Spiral couldn't save the device. Try again."],
     [
       "closed",
@@ -328,7 +325,6 @@ describe("ConnectDeviceDialog", () => {
   });
 
   it.each<[Stays, string]>([
-    ["tooManyWrongCodes", "error"],
     ["failed", "error"],
     ["closed", "error"],
   ])("gives the %s result its tone", async (reason, tone) => {
@@ -628,55 +624,55 @@ describe("ConnectDeviceDialog", () => {
       expect(tauri.answerPairingRequest).not.toHaveBeenCalled();
     });
 
-    it.each<["notConfirmed" | "deviceLeft" | "declined", RegExp]>([
-      ["notConfirmed", /^The device wasn't approved in time/],
-      ["deviceLeft", /^The device stopped waiting/],
-      ["declined", /^You declined the device/],
-    ])(
-      "goes back to step 1 with a new code when %s",
-      async (reason, notice) => {
-        const { onClose } = await renderDialog();
-        emitRequest({
-          kind: "ask",
-          code: "4719",
-          id: 23,
-          name: "Phone",
-          expiresInMs: 60_000,
-        });
-        let resolve: (value: PairingInvite) => void = () => {};
-        tauri.openPairingWindow.mockReturnValue(
-          new Promise<PairingInvite>((r) => (resolve = r)),
-        );
-        emitRequest({ kind: "dismiss", id: 23 });
-        closeWindow(reason);
+    it.each<["notConfirmed" | "deviceLeft" | "declined" | "contested", RegExp]>(
+      [
+        ["notConfirmed", /^The device wasn't approved in time/],
+        ["deviceLeft", /^The device stopped waiting/],
+        ["declined", /^You declined the device/],
+        ["contested", /^Another device used this code/],
+      ],
+    )("goes back to step 1 with a new code when %s", async (reason, notice) => {
+      const { onClose } = await renderDialog();
+      emitRequest({
+        kind: "ask",
+        code: "4719",
+        id: 23,
+        name: "Phone",
+        expiresInMs: 60_000,
+      });
+      let resolve: (value: PairingInvite) => void = () => {};
+      tauri.openPairingWindow.mockReturnValue(
+        new Promise<PairingInvite>((r) => (resolve = r)),
+      );
+      emitRequest({ kind: "dismiss", id: 23 });
+      closeWindow(reason);
 
-        // The spent code goes: the empty card waits for the new one.
-        expect(tauri.openPairingWindow).toHaveBeenCalledTimes(2);
-        expect(document.querySelector(".host-qr--waiting")).toBeTruthy();
-        expect(steps().map((s) => s.dataset.state)).toEqual([
-          "active",
-          "waiting",
-        ]);
-        expect(screen.getByText(notice)).toBeInTheDocument();
-        expect(onClose).not.toHaveBeenCalled();
+      // The spent code goes: the empty card waits for the new one.
+      expect(tauri.openPairingWindow).toHaveBeenCalledTimes(2);
+      expect(document.querySelector(".host-qr--waiting")).toBeTruthy();
+      expect(steps().map((s) => s.dataset.state)).toEqual([
+        "active",
+        "waiting",
+      ]);
+      expect(screen.getByText(notice)).toBeInTheDocument();
+      expect(onClose).not.toHaveBeenCalled();
 
-        await act(async () => resolve(invite(4)));
-        expect(
-          screen.getByRole("img", { name: "Connection code" }),
-        ).toBeInTheDocument();
-        expect(screen.getByText(notice)).toBeInTheDocument();
+      await act(async () => resolve(invite(4)));
+      expect(
+        screen.getByRole("img", { name: "Connection code" }),
+      ).toBeInTheDocument();
+      expect(screen.getByText(notice)).toBeInTheDocument();
 
-        // The next device to ask clears it.
-        emitRequest({
-          kind: "ask",
-          code: "1234",
-          id: 24,
-          name: "Phone",
-          expiresInMs: 60_000,
-        });
-        expect(screen.queryByText(notice)).not.toBeInTheDocument();
-      },
-    );
+      // The next device to ask clears it.
+      emitRequest({
+        kind: "ask",
+        code: "1234",
+        id: 24,
+        name: "Phone",
+        expiresInMs: 60_000,
+      });
+      expect(screen.queryByText(notice)).not.toBeInTheDocument();
+    });
 
     it("keeps Decline in place, so a double-click can't cancel", async () => {
       const { onClose } = await renderDialog();

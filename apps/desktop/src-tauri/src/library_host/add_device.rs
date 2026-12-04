@@ -106,11 +106,13 @@ pub enum PairingWindowState {
 #[serde(rename_all = "camelCase")]
 pub enum PairingCloseReason {
     Expired,
-    TooManyWrongCodes,
     Paired,
     Declined,
     NotConfirmed,
     DeviceLeft,
+    /// A second device used the code while one was confirming, so neither
+    /// pairs.
+    Contested,
     /// A device already paired scanned it to find the host again.
     Reconnected,
     Failed,
@@ -122,11 +124,11 @@ impl From<CloseReason> for PairingCloseReason {
     fn from(reason: CloseReason) -> Self {
         match reason {
             CloseReason::Expired => Self::Expired,
-            CloseReason::TooManyWrongSecrets => Self::TooManyWrongCodes,
             CloseReason::Paired => Self::Paired,
             CloseReason::Declined => Self::Declined,
             CloseReason::NotConfirmed => Self::NotConfirmed,
             CloseReason::DeviceLeft => Self::DeviceLeft,
+            CloseReason::Contested => Self::Contested,
             CloseReason::Reconnected => Self::Reconnected,
             CloseReason::Failed => Self::Failed,
             CloseReason::Closed => Self::Closed,

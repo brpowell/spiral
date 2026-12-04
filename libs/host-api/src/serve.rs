@@ -54,6 +54,11 @@ pub struct ServeConfig {
     /// never sees it. A listener whose addresses have no IP (a Unix socket)
     /// gets only the other limits.
     pub max_untrusted_per_peer: usize,
+    /// Trusted connections one paired device (one token) may hold. Its next
+    /// connection's request is answered 503 and the connection closed;
+    /// other devices are unaffected. Without it, one token could take every
+    /// slot, since trusted connections are never closed to make room.
+    pub max_trusted_per_device: usize,
     /// How long a peer gets to finish the TLS handshake.
     pub handshake_timeout: Duration,
     /// How long a connection may stay untrusted after its handshake before
@@ -96,6 +101,7 @@ impl Default for ServeConfig {
             max_connections: 64,
             max_untrusted_connections: 16,
             max_untrusted_per_peer: 8,
+            max_trusted_per_device: 8,
             handshake_timeout: Duration::from_secs(10),
             untrusted_timeout: Duration::from_secs(10),
             header_read_timeout: Duration::from_secs(15),
@@ -122,6 +128,7 @@ impl ServeConfig {
             ("max_connections", self.max_connections),
             ("max_untrusted_connections", self.max_untrusted_connections),
             ("max_untrusted_per_peer", self.max_untrusted_per_peer),
+            ("max_trusted_per_device", self.max_trusted_per_device),
         ] {
             if !(1..=MAX_CONNECTIONS).contains(&value) {
                 return invalid(format!(
@@ -216,6 +223,7 @@ where
         total: config.max_connections,
         untrusted: config.max_untrusted_connections.min(config.max_connections),
         untrusted_per_peer: config.max_untrusted_per_peer,
+        trusted_per_device: config.max_trusted_per_device,
     });
     let (stop, stopped) = watch::channel(false);
     let mut connections = JoinSet::new();

@@ -39,9 +39,27 @@ final class PinTests: XCTestCase {
 /// `the_check_code_is_pinned` in `libs/sync/tests/protocol_json.rs`.
 final class PairingCheckTests: XCTestCase {
     func testTheCodeMatchesTheRustOne() {
-        let code = PairingCheck.code(secret: Data(repeating: 9, count: 32),
-                                     nonce: Data(repeating: 7, count: 32))
-        XCTAssertEqual(code, "9857")
+        let secret = Data(repeating: 9, count: 32)
+        func code(_ device: UInt8, _ host: UInt8) -> String {
+            PairingCheck.code(secret: secret, deviceNonce: Data(repeating: device, count: 32),
+                              hostNonce: Data(repeating: host, count: 32))
+        }
+        XCTAssertEqual(code(7, 5), "1166")
+        // Either nonce changes it.
+        XCTAssertEqual(code(8, 5), "6272")
+        XCTAssertEqual(code(7, 6), "6551")
+    }
+
+    func testReadsAClaim() {
+        let attempt = "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM"
+        let hostNonce = "BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU"
+        let body = #"{"attempt":"\#(attempt)","host_nonce":"\#(hostNonce)"}"#
+        XCTAssertEqual(PairClaim.from(body: Data(body.utf8)),
+                       PairClaim(attempt: attempt, hostNonce: Data(repeating: 5, count: 32)))
+        for bad in [#"{"attempt":"short","host_nonce":"\#(hostNonce)"}"#,
+                    #"{"attempt":"\#(attempt)"}"#, "not json"] {
+            XCTAssertNil(PairClaim.from(body: Data(bad.utf8)), bad)
+        }
     }
 
     func testEachAttemptHasItsOwnNonce() {
@@ -168,6 +186,7 @@ final class PairRefusedTests: XCTestCase {
             (#"{"error":"pairing was not approved","reason":"declined"}"#, .declined),
             (#"{"error":"pairing was not approved","reason":"timed_out"}"#, .timedOut),
             (#"{"error":"pairing was not approved","reason":"window_closed"}"#, .windowClosed),
+            (#"{"error":"pairing was not approved","reason":"contested"}"#, .contested),
             (#"{"error":"pairing was not approved","reason":"something_new"}"#, .unknown),
             (#"{"error":"pairing was not approved"}"#, .unknown),
             ("not json", .unknown),

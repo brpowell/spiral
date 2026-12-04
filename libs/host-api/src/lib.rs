@@ -3,9 +3,9 @@
 //! [`router`] builds the API over a [`HostLibrary`] (where the data comes
 //! from) and an [`Authenticator`] (who may ask). Every route, unknown paths
 //! included, requires a bearer token, so an unauthenticated request gets 401
-//! before it can learn which paths exist. The one exception is
-//! `POST /v1/pair`, present only when the host sets up [`Pairing`]: it
-//! checks a one-time secret of its own and answers 401 while the
+//! before it can learn which paths exist. The exceptions are `POST /v1/pair`
+//! and `POST /v1/pair/wait`, present only when the host sets up [`Pairing`]:
+//! they check a one-time secret of their own and answer 401 while the
 //! [`PairingWindow`] is closed.
 //!
 //! Paired devices live in a [`DeviceStore`]; [`DeviceAuth`] accepts their
@@ -27,7 +27,11 @@
 //! a client mirrors the catalog. Content routes serve files to any client.
 //!
 //! - `POST /v1/pair`: a [`PairRequest`](spiral_sync::PairRequest) in, a
-//!   [`PairResponse`](spiral_sync::PairResponse) out. No bearer token.
+//!   [`PairClaimResponse`](spiral_sync::PairClaimResponse) out. No bearer
+//!   token.
+//! - `POST /v1/pair/wait`: a [`PairWaitRequest`](spiral_sync::PairWaitRequest)
+//!   in, a [`PairResponse`](spiral_sync::PairResponse) out once the user
+//!   approves. No bearer token.
 //! - `GET /v1/sync/state`: the [`HostState`](spiral_sync::HostState).
 //! - `GET /v1/sync/snapshot`: the [`Snapshot`](spiral_sync::Snapshot).
 //! - `GET /v1/sync/changes?library_id=&since=`: the
@@ -61,7 +65,7 @@ pub use admission::ConnectionTrust;
 pub use advertise::{AdvertiseConfig, AdvertiseError, Advertiser};
 pub use auth::{AuthFuture, AuthedDevice, Authenticator, DevTokenAuth};
 pub use devices::{
-    token_sha256, DeviceAuth, DeviceStore, DeviceStoreError, IssuedDevice, PairedDevice,
+    token_sha256, DeviceAuth, DeviceStore, DeviceStoreError, IssuedDevice, PairedDevice, Renamed,
     DEVICES_FILE,
 };
 pub use identity::{HostIdentity, IdentityError, IDENTITY_FILE};

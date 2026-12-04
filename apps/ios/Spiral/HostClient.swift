@@ -12,6 +12,27 @@ struct PairResponse: Decodable {
     }
 }
 
+/// `PairClaimResponse` in `libs/sync/src/pairing.rs`: the 202 to a claim.
+/// The attempt names it in the wait; the host nonce goes into the check code.
+struct PairClaim: Equatable {
+    let attempt: String
+    let hostNonce: Data
+
+    /// Both 32 bytes as base64url, or nil.
+    static func from(body: Data) -> PairClaim? {
+        struct Wire: Decodable {
+            let attempt: String
+            let hostNonce: String
+            enum CodingKeys: String, CodingKey { case attempt, hostNonce = "host_nonce" }
+        }
+        guard let wire = try? JSONDecoder().decode(Wire.self, from: body),
+              decode32(Substring(wire.attempt)) != nil,
+              let hostNonce = decode32(Substring(wire.hostNonce))
+        else { return nil }
+        return PairClaim(attempt: wire.attempt, hostNonce: hostNonce)
+    }
+}
+
 /// `HostState` in `libs/sync/src/protocol.rs`.
 struct HostState: Decodable {
     let libraryId: String
@@ -29,6 +50,9 @@ enum PairRefusedReason: Equatable {
     case declined
     case timedOut
     case windowClosed
+    /// A second device used the same code while this one was waiting, so
+    /// neither pairs.
+    case contested
     /// Missing, or from a newer host.
     case unknown
 
@@ -37,6 +61,7 @@ enum PairRefusedReason: Equatable {
         case "declined": self = .declined
         case "timed_out": self = .timedOut
         case "window_closed": self = .windowClosed
+        case "contested": self = .contested
         default: self = .unknown
         }
     }
@@ -54,7 +79,8 @@ enum HostError: Error {
     case unreachable(URLError)
     /// The host answered with this status and `{ "error": ... }` message.
     case status(Int, String)
-    /// `POST /v1/pair` answered 403: the secret was right, but no pairing.
+    /// `POST /v1/pair` or `/v1/pair/wait` answered 403: the secret was
+    /// right, but no pairing.
     case pairRefused(PairRefusedReason)
 }
 
@@ -117,12 +143,28 @@ final class HostClient {
         try await send("GET", "/v1/sync/state", to: base, token: token, timeout: 4).0
     }
 
-    func pair(
+    /// `POST /v1/pair`, step 1: claims the code. The 202 carries the host's
+    /// nonce, without which the check code can't be worked out, and the
+    /// attempt to wait on. The computer asks "Pair <name>?" from now on.
+    func claim(
         _ base: URL, secret: Data, deviceName: String, nonce: Data, installId: String?
-    ) async throws -> PairResponse {
+    ) async throws -> PairClaim {
         var json = ["secret": base64url(secret), "device_name": deviceName, "nonce": base64url(nonce)]
         json["install_id"] = installId
-        let (status, body) = try await send("POST", "/v1/pair", to: base, json: json, timeout: 100)
+        let (status, body) = try await send("POST", "/v1/pair", to: base, json: json, timeout: 10)
+        if status == 403 { throw HostError.pairRefused(PairRefusedReason.from(body: body)) }
+        guard status == 202 else { throw HostError.status(status, Self.message(body)) }
+        guard let claim = PairClaim.from(body: body) else {
+            throw HostError.status(status, "the claim had no attempt or host nonce")
+        }
+        return claim
+    }
+
+    /// `POST /v1/pair/wait`, step 2: waits for the answer on the computer,
+    /// up to its 60 s. Sent at once after the claim, or the host gives up.
+    func wait(_ base: URL, secret: Data, attempt: String) async throws -> PairResponse {
+        let json = ["secret": base64url(secret), "attempt": attempt]
+        let (status, body) = try await send("POST", "/v1/pair/wait", to: base, json: json, timeout: 100)
         if status == 403 { throw HostError.pairRefused(PairRefusedReason.from(body: body)) }
         guard status == 200 else { throw HostError.status(status, Self.message(body)) }
         return try JSONDecoder().decode(PairResponse.self, from: body)

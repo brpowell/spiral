@@ -430,21 +430,70 @@ fn a_pairing_request_needs_a_well_formed_nonce() {
     }
 }
 
+/// The claim's answer and the wait's request.
+#[test]
+fn pairing_claim_and_wait() {
+    // 32 bytes of 0x03 and of 0x05.
+    let attempt = "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM";
+    let host_nonce = "BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU";
+    pins(
+        &PairClaimResponse {
+            attempt: PairingAttempt::from_bytes([3; 32]),
+            host_nonce: PairingNonce::from_bytes([5; 32]),
+        },
+        json!({ "attempt": attempt, "host_nonce": host_nonce }),
+    );
+    pins(
+        &PairWaitRequest {
+            secret: PairingSecret::from_bytes([9; 32]),
+            attempt: PairingAttempt::from_bytes([3; 32]),
+        },
+        json!({
+            "secret": "CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk",
+            "attempt": attempt,
+        }),
+    );
+    for attempt in [json!("short"), json!(format!("{attempt}=")), json!(3)] {
+        let body = json!({
+            "secret": "CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk",
+            "attempt": attempt,
+        });
+        assert!(
+            serde_json::from_value::<PairWaitRequest>(body.clone()).is_err(),
+            "{body}"
+        );
+    }
+    // The attempt id stays out of logs.
+    assert!(!format!("{:?}", PairingAttempt::from_bytes([3; 32])).contains(attempt));
+}
+
 /// Pins the check code, so every client works it out the same way. The
 /// iOS app's tests use the same values.
 #[test]
 fn the_check_code_is_pinned() {
+    let secret = PairingSecret::from_bytes([9; 32]);
     let code = pairing_check_code(
-        &PairingSecret::from_bytes([9; 32]),
+        &secret,
         &PairingNonce::from_bytes([7; 32]),
+        &PairingNonce::from_bytes([5; 32]),
     );
-    assert_eq!(code, "9857");
-    // A different nonce, a different code.
-    assert_ne!(
+    assert_eq!(code, "1166");
+    assert_eq!(PAIRING_CHECK_CONTEXT, b"spiral pairing check v2");
+    // A different nonce on either side, a different code.
+    assert_eq!(
         pairing_check_code(
-            &PairingSecret::from_bytes([9; 32]),
+            &secret,
             &PairingNonce::from_bytes([8; 32]),
+            &PairingNonce::from_bytes([5; 32]),
         ),
-        code
+        "6272"
+    );
+    assert_eq!(
+        pairing_check_code(
+            &secret,
+            &PairingNonce::from_bytes([7; 32]),
+            &PairingNonce::from_bytes([6; 32]),
+        ),
+        "6551"
     );
 }

@@ -55,8 +55,8 @@ show_qr_code(&invite.to_uri());
   the current user, or isn't 0600, or if its folder is owned or writable by someone else. The
   error says how to fix it, and the key is never replaced. On Windows, keep it in a per-user
   folder; it relies on that folder's ACL.
-- **Bearer tokens.** Every route but `POST /v1/pair`, unknown paths included, needs
-  `Authorization: Bearer <token>`.
+- **Bearer tokens.** Every route but `POST /v1/pair` and `POST /v1/pair/wait`, unknown paths
+  included, needs `Authorization: Bearer <token>`.
 - **Per-device tokens.** Each paired device gets its own 256-bit token. `devices.db` keeps only
   its SHA-256, so a copy of the file can't sign in. It gets the same file checks as
   `identity.key`. A revoke holds from the device's next request.
@@ -65,10 +65,11 @@ show_qr_code(&invite.to_uri());
   `devices.db.lock`), since two stores would keep separate token indexes.
 - **Trusted connections.** A connection is untrusted until a request on it authenticates.
   Untrusted connections get a short life and can be closed to make room for newcomers; trusted
-  ones can't. A route that checks a credential of its own, such as pairing, marks its
-  connection trusted with the `ConnectionTrust` in the request's extensions. A trusted
-  connection whose request then fails auth, such as a revoked device's, loses its trust and
-  closes after the 401.
+  ones can't, but one device may hold at most 8 of them (`max_trusted_per_device`), so a
+  single token can't take every slot. A route that checks a credential of its own, such as
+  pairing, marks its connection trusted with the `ConnectionTrust` in the request's extensions.
+  A trusted connection whose request then fails auth, such as a revoked device's, loses its
+  trust and closes after the 401.
 - **No trust by address.** A request from loopback or the LAN gets nothing without a token. The
   peer's IP is used only to limit how many untrusted connections it may open.
 - **Files by id or hash only, and never the host's own.** `Library.db` names the files, so a
@@ -129,23 +130,41 @@ spiral://pair?v=1&host=192.168.1.20&host=fd00::20&port=7878&pin=<base64url>&mdns
 
 Unknown keys are ignored, so a client older than `mdns` reads an invite that has it.
 
-The client connects trusting only the pin, then sends
-`POST /v1/pair` with `{ "secret": "...", "device_name": "...", "nonce": "...", "install_id": "..." }`.
-`nonce` is 32 random bytes, unpadded base64url, new for each attempt (see the check code below).
-`install_id` is optional: an id the device makes once and keeps, 1 to 64 letters, digits, `-` or
-`_` (a UUID, say). The host only compares it, to recognize the device pairing again.
+The client connects trusting only the pin, then pairs in two steps on the same connection:
+
+1. **Claim.** `POST /v1/pair` with
+   `{ "secret": "...", "device_name": "...", "nonce": "...", "install_id": "..." }`. `nonce` is the
+   device's 32 random bytes, unpadded base64url, new for each attempt. `install_id` is optional:
+   an id the device makes once and keeps, 1 to 64 letters, digits, `-` or `_` (a UUID, say). The
+   host only compares it, to recognize the device pairing again. With the right secret the host
+   asks the user "Pair <name>?" at once, and answers **202** with a `PairClaimResponse`:
+   `{ "attempt": "...", "host_nonce": "..." }`, each 32 random bytes the host drew for this claim.
+2. **Wait.** The device shows the check code, then sends `POST /v1/pair/wait` with
+   `{ "secret": "...", "attempt": "..." }` and waits for the user's answer.
 
 The window is closed by default. `PairingWindow::open()` makes a new secret and opens it for
-2 minutes. It closes when it expires, after 5 wrong secrets, when the host closes it, or once a
-device presents the right secret, whatever the user then decides. Opening it again replaces the
-secret.
+2 minutes. It closes when it expires, when the host closes it, or once a device claims it with
+the right secret, whatever the user then decides. Opening it again replaces the secret. Wrong
+secrets never close it: the secret has 256 bits, so a cap would add nothing and would only let
+anyone on the LAN switch pairing off.
+
+`POST /v1/pair` (the claim):
+
+| Answer | When |
+| --- | --- |
+| 202 | Claimed. The body is a `PairClaimResponse`. The host is asking the user. |
+| 401 | Anything but a well-formed request with the right secret, in any window state: closed, expired, a wrong secret, a malformed body, a wrong content type, a name with nothing visible, or another method than POST. |
+| 403 `contested` | The right secret while another claim with it is being confirmed (see below). |
+| 413 | Body over 4 KiB. |
+
+`POST /v1/pair/wait`:
 
 | Answer | When |
 | --- | --- |
 | 200 | Approved. The body is a `PairResponse`: `device_id`, `token`, `library_id`, `host_name`. |
-| 401 | Anything but a well-formed request with the right secret, in any window state: closed, expired, a wrong secret, a malformed body, a wrong content type, a name with nothing visible, or another method than POST. |
+| 401 | A malformed body, a wrong secret, or the right secret with an unknown attempt once the window has moved on. The same 401 as everywhere else. |
 | 403 | The secret was right but the device wasn't paired. The body says why (below). |
-| 409 | The right secret, while a request with it waits for the user. |
+| 409 | This attempt already has a request waiting. |
 | 413 | Body over 4 KiB. |
 
 The 403 body is a `PairRefused` (in `spiral-sync`):
@@ -157,30 +176,45 @@ The 403 body is a `PairRefused` (in `spiral-sync`):
 | `reason` | When |
 | --- | --- |
 | `declined` | The user said no. |
-| `timed_out` | The user didn't answer within 60 s. |
+| `timed_out` | The user didn't answer within 60 s, or the wait came after the claim was dropped for never waiting. |
 | `window_closed` | The host closed or reopened the window first: Connect a device closed, a new code, or the host stopped. Sent at once, not after the timeout. |
+| `contested` | Two requests presented the secret: someone else has the code. Both are refused and the prompt is dropped. |
 
 Clients treat an unknown reason like a refusal with no detail. Only a request with the right
 secret gets a 403, so the reason tells nothing to anyone without it.
 
 Without the secret, every request gets the same 401, so a prober can't tell whether the window is
-open. Only well-formed wrong secrets count toward the cap; malformed requests don't, and don't
-spend the secret.
+open. Malformed requests don't spend the secret.
 
-- **The secret is the proof.** It is compared in constant time and works once. When it checks
-  out, the connection is marked trusted, so it outlives the 10 s untrusted limit while the user
-  decides. The peer's address never counts.
-- **The user confirms.** The host's `PairingConfirm` shows "Pair <name>?". `clean_device_name`
+- **The secret is the proof.** It is compared in constant time, on both calls, and claims the
+  window once. The peer's address never counts.
+- **The attempt id ties the wait to its claim.** It is 256 random bits, drawn per claim and good
+  only for the window that issued it.
+- **The user confirms.** The host's `PairingConfirm` shows "Pair <name>?" from the moment of the
+  claim. `clean_device_name`
   drops Unicode Cc, Cf, Zl and Zp characters and ones that render as nothing (Hangul fillers,
   the braille blank, variation selectors), keeps at most 2 combining marks per character, trims
   it and cuts it to 64 grapheme clusters and 256 bytes, between clusters. A name with no visible
   character left is refused.
-- **Both screens show a check code.** `pairing_check_code` turns the secret and the request's
-  `nonce` into 4 digits: the first 4 bytes of SHA-256(`"spiral pairing check v1"` ‖ secret ‖
-  nonce), big-endian, modulo 10 000, zero-padded. The host shows them with "Pair <name>?" and the
-  device shows them while it waits. Another device holding the secret sends its own nonce, so
-  its code won't match the one on the user's device, and it can't see that device's nonce,
-  which goes only to the pinned host inside TLS.
+- **Both screens show a check code.** `pairing_check_code` turns the secret, the device's nonce
+  and the host's nonce into 4 digits: the first 4 bytes of
+  SHA-256(`"spiral pairing check v2"` ‖ secret ‖ device nonce ‖ host nonce), big-endian, modulo
+  10 000, zero-padded. The host shows them with "Pair <name>?" and the device shows them while
+  it waits, but only once it has the host's nonce for its own claim: a claim lost on the way
+  shows no code. Another device holding the secret sends its own nonce, so its code won't match
+  the one on the user's device. It can't copy that device's nonce, which goes only to the pinned
+  host inside TLS. Nor can it search offline for a nonce of its own that gives the code it saw on
+  the user's screen: the host draws its nonce only after the claim has committed to the device's.
+- **A second holder of the secret aborts.** If another request presents the secret while a claim
+  is being confirmed (a second claim, a wait for another attempt, or a paired device's
+  reconnect), the window closes as `Contested`, the prompt is dropped, and both claimants are
+  refused with `contested`. So someone who saw the QR code and claimed first, even under the
+  user's own phone's name, never leaves the user approving them: the real phone's claim ends it,
+  and the phone says another device used the code. The host's dialog offers a new code.
+- **Waits are bounded.** The question runs from the claim for at most the confirm timeout. A
+  claim whose wait doesn't arrive within 10 s (`wait_timeout`), or whose wait disconnects, is
+  dropped as if the device left: the prompt goes away and the window closes as `DeviceLeft`. An
+  answer that comes before the wait is held for it.
 - **Names don't repeat.** A device stored under a name another paired device already has (the
   same after NFKC folding, ignoring case) gets the first free number: `iPhone (2)`. Names are
   labels only: a device is known by its id and token.
@@ -189,16 +223,17 @@ spend the secret.
   device in place: same id, the name it sends now, a new token, and the old token stops working.
   Its own old name doesn't count as taken, so it isn't numbered against itself. The install id
   proves nothing: the user still approves with the check code. It only keeps the list tidy.
-- **Only a 200 stores a device.** The device is stored and the window closed as paired in one
-  step under the window's lock, after the last await, so a decline, a timeout, a close or a
-  dropped request leaves no device row behind.
-- **A refusal closes the connection.** When a pairing fails after its secret was accepted, the
-  connection loses the trust the secret gave it and closes once the answer has gone out
+- **Only a 200 stores a device.** The wait stores the device and closes the window as paired in
+  one step under the window's lock, after its last await, so a decline, a timeout, a close, a
+  contest or a dropped wait leaves no device row behind.
+- **A refusal closes the connection.** The secret marks the wait's connection trusted, so it
+  outlives the 10 s untrusted limit while the user decides. When the pairing then fails, the
+  connection loses that trust and closes once the answer has gone out
   (`Connection: close` on HTTP/1, a graceful GOAWAY on HTTP/2). It holds no token, so it can't
   keep a slot. A connection already trusted by a valid token keeps its trust.
-- **Timeouts.** The route's response timeout is the confirm timeout plus the usual 30 s.
-- **No pairing, no route.** Without `HostApi::with_pairing`, `/v1/pair` answers 401 like any
-  unknown path.
+- **Timeouts.** The pairing routes' response timeout is the confirm timeout plus the usual 30 s.
+- **No pairing, no route.** Without `HostApi::with_pairing`, `/v1/pair` and `/v1/pair/wait`
+  answer 401 like any unknown path.
 
 ## Reconnecting
 
@@ -230,9 +265,10 @@ Once it has reached the host, the device tells it so: `POST /v1/devices/self/rec
 `{ "secret": "..." }` from the code it scanned and its bearer token. If that code is still open,
 the host closes it as `Reconnected`, naming the device (`WindowState::device_id`), and answers 204,
 so the host's dialog can close and say which device came back. Otherwise it answers 410: the code
-expired, a newer one replaced it, or it is confirming a pairing. A wrong secret counts toward the
-window's cap, as at `/v1/pair`. Nothing is paired either way, and the device treats any answer
-as done: the reconnect already worked. An older device that never sends it leaves the code open
+expired, a newer one replaced it, or it is confirming a pairing. The right secret while a pairing
+confirms means someone else has the code too, so it contests the window as at `/v1/pair`; the
+answer is still 410. Nothing is paired either way, and the device treats any answer as done: the
+reconnect already worked. An older device that never sends it leaves the code open
 until the dialog closes.
 
 The `mdns` hint is the name the computer's own responder answers to: macOS's Local Hostname,
@@ -259,6 +295,7 @@ The defaults in `ServeConfig`:
 | Open connections | 64 | When every slot is trusted, new connections are closed at once. |
 | Untrusted connections | 16 | When full, one is closed for the newcomer: the oldest still in its TLS handshake, else the oldest. |
 | Untrusted connections per peer | 8 | A peer is one IP address. Over it, the peer's own oldest goes. |
+| Trusted connections per device | 8 | Per paired device (token). Its next connection's request gets 503 and the connection closes; other devices are unaffected. |
 | TLS handshake | 10 s | |
 | Untrusted life | 10 s | From the handshake to the first authenticated request. |
 | HTTP/1 request headers | 15 s | |
@@ -273,7 +310,8 @@ audio stream, is disconnected. It reconnects and resumes with a `Range` request.
 64 KiB chunks, so a client must read at least 64 KiB per write-stall limit.
 
 These limits make a denial of service from the LAN harder, not impossible. A peer without a token
-can't hold a slot or push out a client that has authenticated. One that completes TLS handshakes
+can't hold a slot or push out a client that has authenticated, and one token can't hold more than
+its device's share. One that completes TLS handshakes
 fast enough can still keep a new client from authenticating.
 
 `serve_tls` rejects a config with a count of 0 or a duration outside 1 ms to 24 h. It returns
@@ -294,6 +332,7 @@ never takes a slot.
 | Snapshots at once | 2 | Each counts until its body is sent or dropped. |
 | Audio responses at once | 32 | Each counts until its body is sent or dropped. |
 | Request body | 4 KiB | Larger is 413, checked before auth. |
+| Name changes | 1 per 10 s per device | `PUT /v1/devices/self` with a new name sooner is 429 with `Retry-After`. |
 
 A request over a count limit gets 503 `busy` with `Retry-After` at once. It is never queued.
 
@@ -303,7 +342,8 @@ Sync routes (`/v1/sync/*`) let a client mirror the catalog. Content routes serve
 
 | Route | Returns |
 | --- | --- |
-| `POST /v1/pair` | A device id and token (see Pairing). No bearer token. |
+| `POST /v1/pair` | Claims the pairing window: an attempt id and the host's nonce (see Pairing). No bearer token. |
+| `POST /v1/pair/wait` | A device id and token once the user approves (see Pairing). No bearer token. |
 | `GET /v1/sync/state` | Library id and current rev |
 | `GET /v1/sync/snapshot` | The whole catalog |
 | `GET /v1/sync/changes?library_id=&since=` | Changes since `since`, or a resnapshot |
@@ -320,7 +360,10 @@ other devices as at pairing, except that a device keeps the number it has while 
 has that name. A name is state, not an event, so nothing is queued while a device is away: it
 sends its name now on every connection, changed or not, and the latest one wins. Unknown keys are
 ignored, so later fields don't break an older host. A name with nothing visible in it is 400. A
-change tells the host's UI to reload its device list.
+change tells the host's UI to reload its device list, so a device may change its name only once
+every 10 s (`HostLimits::rename_interval`): a change sooner is 429 with `Retry-After` and is
+dropped, and the name it sends on its next connection wins. The name it has already is always
+204.
 
 ### Unpairing
 
@@ -333,8 +376,8 @@ tells the host's UI to reload its device list.
 
 ### Errors
 
-Errors are JSON, `{ "error": "..." }`, with status 400, 401, 403, 404, 405, 409, 413, 416, 500,
-501 or 503.
+Errors are JSON, `{ "error": "..." }`, with status 400, 401, 403, 404, 405, 409, 413, 416, 429,
+500, 501 or 503.
 
 - A library that doesn't serve files answers 501 on the file routes.
 - Audio: an unknown track, a missing file and a file outside its source folder all give the
@@ -411,8 +454,10 @@ curl -k --pinnedpubkey "$PIN" -i -H "$AUTH" -o cover-300.jpg \
 ### Pairing with dev-host
 
 With `--pair`, dev-host keeps paired devices in `devices.db` in its identity folder, opens a
-pairing window at start-up and prints its invite URI and a curl command. Each request is
-confirmed on the terminal: `Pair "<name>" (code 1234)? [y/N]`. Restart dev-host to pair another device.
+pairing window at start-up and prints its invite URI and the curl commands. Each claim is
+confirmed on the terminal: `Pair "<name>" (code 1234)? [y/N]`. dev-host gives the wait as long as
+the user to arrive, so the two curl steps can be run by hand. Restart dev-host to pair another
+device.
 
 Both kinds of token work: a paired device's, and the dev token if one is set. Device tokens are
 tried first.
@@ -420,10 +465,15 @@ tried first.
 ```bash
 cargo run -p spiral-host-api --features dev-host --bin dev-host -- --db /path/to/Library.db --pair
 
-# In another terminal, with the secret it printed. Answer y in the first one.
+# In another terminal, with the secret it printed. Claim, answer y in the first terminal,
+# then wait with the attempt id the claim returned.
+SECRET='<secret>'
+ATTEMPT=$(curl -sk --pinnedpubkey "$PIN" -H 'Content-Type: application/json' \
+  -d "{\"secret\":\"$SECRET\",\"device_name\":\"curl\",\"nonce\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}" \
+  https://127.0.0.1:7878/v1/pair | sed -E 's/.*"attempt":"([^"]+)".*/\1/')
 curl -k --pinnedpubkey "$PIN" -H 'Content-Type: application/json' \
-  -d '{"secret":"<secret>","device_name":"curl","nonce":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}' \
-  https://127.0.0.1:7878/v1/pair
+  -d "{\"secret\":\"$SECRET\",\"attempt\":\"$ATTEMPT\"}" \
+  https://127.0.0.1:7878/v1/pair/wait
 
 curl -k --pinnedpubkey "$PIN" -H "Authorization: Bearer <token>" \
   https://127.0.0.1:7878/v1/sync/state

@@ -3,9 +3,12 @@
 //!
 //! The host shows a [`PairingInvite`] as a QR code while its pairing window
 //! is open. The client connects to one of its addresses, trusts the host only
-//! if the TLS key matches the invite's pin, and sends a [`PairRequest`] with
-//! the invite's secret. Once the user approves on the host, the client gets a
-//! [`PairResponse`] holding its own device id and bearer token.
+//! if the TLS key matches the invite's pin, and claims the invite with a
+//! [`PairRequest`] holding its secret. The host answers at once with a
+//! [`PairClaimResponse`]: its own nonce for the check code and an attempt id.
+//! The client then waits with a [`PairWaitRequest`], and once the user
+//! approves on the host it gets a [`PairResponse`] holding its own device id
+//! and bearer token.
 //!
 //! A paired client that lost its host (the host's addresses changed) scans
 //! a fresh invite from it, and [`PairingInvite::addresses_for`] gives it
@@ -91,9 +94,10 @@ impl<'de> Deserialize<'de> for PairingSecret {
     }
 }
 
-/// A device's random value for one pairing attempt, sent with
-/// [`PairRequest`]: 256 bits, unpadded base64url. The host and the device
-/// each turn it, with the secret, into the same [`pairing_check_code`].
+/// A random value for one pairing attempt: 256 bits, unpadded base64url. The
+/// device sends one with its [`PairRequest`], and the host answers with its
+/// own in [`PairClaimResponse`]. Both sides turn the two, with the secret,
+/// into the same [`pairing_check_code`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PairingNonce([u8; 32]);
 
@@ -179,23 +183,83 @@ impl<'de> Deserialize<'de> for DeviceInstallId {
 /// user checks are the same on the device and the host.
 ///
 /// It is the first 4 bytes of SHA-256(`PAIRING_CHECK_CONTEXT` ‖ secret ‖
-/// nonce), big-endian, modulo 10 000, zero-padded. Another device that has the
-/// secret sends its own nonce, so the host shows a code the user's device
-/// doesn't, and it can't learn the user's nonce to copy it: that goes only to
-/// the pinned host, inside TLS.
-pub fn pairing_check_code(secret: &PairingSecret, nonce: &PairingNonce) -> String {
+/// device nonce ‖ host nonce), big-endian, modulo 10 000, zero-padded.
+///
+/// - Another device that has the secret sends its own nonce, so the host
+///   shows a code the user's device doesn't. It can't copy the user's
+///   device nonce: that goes only to the pinned host, inside TLS.
+/// - The host picks its nonce only after the device has sent its own, and
+///   sends it back only to that device. So a device can't search for a
+///   nonce of its own that gives the code it saw on another device's screen:
+///   the code isn't known until the host has answered.
+/// - The device shows the code only once it has the host's nonce for its own
+///   claim. A claim lost on the way shows no code at all.
+pub fn pairing_check_code(
+    secret: &PairingSecret,
+    device_nonce: &PairingNonce,
+    host_nonce: &PairingNonce,
+) -> String {
     use sha2::{Digest, Sha256};
     let digest = Sha256::new()
         .chain_update(PAIRING_CHECK_CONTEXT)
         .chain_update(secret.as_bytes())
-        .chain_update(nonce.0)
+        .chain_update(device_nonce.0)
+        .chain_update(host_nonce.0)
         .finalize();
     let n = u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]]);
     format!("{:04}", n % 10_000)
 }
 
 /// Keeps the check code's hash apart from any other use of the secret.
-pub const PAIRING_CHECK_CONTEXT: &[u8] = b"spiral pairing check v1";
+pub const PAIRING_CHECK_CONTEXT: &[u8] = b"spiral pairing check v2";
+
+/// The host's id for one claim of its pairing window, from
+/// [`PairClaimResponse`]: 256 random bits, unpadded base64url. The device
+/// sends it back with the secret in [`PairWaitRequest`]. It is good only for
+/// the window that issued it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PairingAttempt([u8; 32]);
+
+impl PairingAttempt {
+    pub fn from_bytes(bytes: [u8; 32]) -> Self {
+        PairingAttempt(bytes)
+    }
+
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+
+    pub fn to_base64url(&self) -> String {
+        URL_SAFE_NO_PAD.encode(self.0)
+    }
+
+    /// Reads unpadded base64url. Anything that isn't exactly 32 bytes in
+    /// canonical form is `None`.
+    pub fn from_base64url(text: &str) -> Option<Self> {
+        decode_32(text).map(PairingAttempt)
+    }
+}
+
+impl fmt::Debug for PairingAttempt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PairingAttempt(..)")
+    }
+}
+
+impl Serialize for PairingAttempt {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.to_base64url())
+    }
+}
+
+impl<'de> Deserialize<'de> for PairingAttempt {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        PairingAttempt::from_base64url(&text).ok_or_else(|| {
+            serde::de::Error::custom("a pairing attempt is 32 bytes of unpadded base64url")
+        })
+    }
+}
 
 fn decode_32(text: &str) -> Option<[u8; 32]> {
     // 32 bytes are 43 characters; checking first bounds the decode.
@@ -530,22 +594,44 @@ fn is_decimal(text: &str) -> bool {
     !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// The body of `POST /v1/pair`: the invite's secret, the name the host
-/// shows for this device, the device's nonce for the check code and its
-/// install id.
+/// The body of `POST /v1/pair`, the claim: the invite's secret, the name the
+/// host shows for this device, the device's nonce for the check code and its
+/// install id. The host answers with a [`PairClaimResponse`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairRequest {
     pub secret: PairingSecret,
     /// Shown on the host ("Pair <name>?") and in its device list. The host
     /// cleans it with [`clean_device_name`].
     pub device_name: String,
-    /// New for each attempt. Both sides show [`pairing_check_code`] of it.
+    /// The device's nonce, new for each attempt. Both sides show
+    /// [`pairing_check_code`] of it and the host's.
     pub nonce: PairingNonce,
     /// The device's own id, the same every time it pairs. A host that
     /// already has a pairing with it replaces that one. Optional: a device
     /// without one is always added as new.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub install_id: Option<DeviceInstallId>,
+}
+
+/// The host's answer (202) to a claim with the right secret: the host has
+/// asked the user "Pair <name>?", and the device should now show the check
+/// code and wait with a [`PairWaitRequest`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairClaimResponse {
+    /// Which claim to wait for.
+    pub attempt: PairingAttempt,
+    /// The host's nonce for [`pairing_check_code`], picked after the
+    /// device's own arrived.
+    pub host_nonce: PairingNonce,
+}
+
+/// The body of `POST /v1/pair/wait`: the invite's secret again, and the
+/// attempt from [`PairClaimResponse`]. The answer is a [`PairResponse`] once
+/// the user approves, or a [`PairRefused`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairWaitRequest {
+    pub secret: PairingSecret,
+    pub attempt: PairingAttempt,
 }
 
 /// The body of `PUT /v1/devices/self`: what a paired device says about
@@ -599,8 +685,8 @@ impl fmt::Debug for PairResponse {
     }
 }
 
-/// The body of the 403 `POST /v1/pair` answers to a device that presented
-/// the right secret but was not paired. Only a holder of the secret gets
+/// The body of the 403 `POST /v1/pair` and `POST /v1/pair/wait` answer to a
+/// device that presented the right secret but was not paired. Only a holder of the secret gets
 /// it: every request without one is a bare 401.
 ///
 /// ```json
@@ -625,6 +711,11 @@ pub enum PairRefusedReason {
     /// The host closed or reopened its pairing window before the device was
     /// paired, such as when the user closed Add device or the host stopped.
     WindowClosed,
+    /// Two requests presented the secret: someone else has the code. The
+    /// host dropped the question and closed the window, and refused both.
+    /// The device should say another device used the code, and that the
+    /// user should decline on the host if it's still asking.
+    Contested,
     /// A reason this build doesn't know, from a newer host.
     #[serde(other)]
     Unknown,
@@ -1217,6 +1308,7 @@ mod tests {
             (PairRefusedReason::Declined, "declined"),
             (PairRefusedReason::TimedOut, "timed_out"),
             (PairRefusedReason::WindowClosed, "window_closed"),
+            (PairRefusedReason::Contested, "contested"),
         ] {
             let refused = PairRefused {
                 error: "pairing was not approved".into(),

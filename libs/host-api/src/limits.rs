@@ -43,6 +43,11 @@ pub struct HostLimits {
     /// `Content-Length` is answered 413 before it is read, and body
     /// extractors stop reading at this size.
     pub max_body_bytes: usize,
+    /// How soon after a device's name last changed it may change it again
+    /// (`PUT /v1/devices/self`). A change sooner is answered 429 with
+    /// `Retry-After`; the same name again is always fine. Every change
+    /// tells the host's UI to reload its device list.
+    pub rename_interval: Duration,
 }
 
 impl Default for HostLimits {
@@ -53,6 +58,7 @@ impl Default for HostLimits {
             max_snapshots: 2,
             max_audio_streams: 32,
             max_body_bytes: 4 * 1024,
+            rename_interval: Duration::from_secs(10),
         }
     }
 }
