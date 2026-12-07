@@ -1,5 +1,6 @@
 import { emit } from "@tauri-apps/api/event";
-import { albumKey as albumKeyFromTrack } from "@/lib/albums/albums";
+import { albumKeyForTrack } from "@/lib/grouping/libraryGroups";
+import { libraryGroups } from "@/store/useLibraryGroupingStore";
 import { useNavigationStore } from "@/store/useNavigationStore";
 import { findPlaybackTrack } from "@/lib/playback/playbackTrack";
 import {
@@ -150,8 +151,9 @@ export function runSkinAction(
         playbackTracks,
         currentTrackId,
       });
-      if (track) {
-        useNavigationStore.getState().openAlbum(albumKeyFromTrack(track));
+      const key = track ? albumKeyForTrack(libraryGroups(), track.id) : null;
+      if (key != null) {
+        useNavigationStore.getState().openAlbum(key);
       }
       break;
     }

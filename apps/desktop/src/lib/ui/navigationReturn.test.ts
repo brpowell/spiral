@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   albumTitleFromKey,
   captureReturnContext,
@@ -7,7 +7,10 @@ import {
   stateAfterCloseArtist,
   stateAfterClosePlaylist,
 } from "./navigationReturn";
+import { EMPTY_LIBRARY_GROUPS } from "@/lib/grouping/libraryGroups";
+import { testGroups } from "@/test/libraryGroups";
 import { useCdStore } from "@/store/useCdStore";
+import { useLibraryGroupingStore } from "@/store/useLibraryGroupingStore";
 import { useNavigationStore } from "@/store/useNavigationStore";
 import type { Artist } from "@/types/artist";
 import type { Playlist } from "@/types/playlist";
@@ -32,6 +35,7 @@ const artists: Artist[] = [
   {
     key: "rage",
     name: "Rage Against the Machine",
+    known: true,
     artPath: null,
     tracks: [],
   },
@@ -39,9 +43,27 @@ const artists: Artist[] = [
 
 const ALBUM_KEY = "The Battle of Los Angeles\0Rage Against the Machine";
 
+beforeEach(() => {
+  useLibraryGroupingStore.setState({
+    groups: testGroups({
+      albums: [
+        { key: ALBUM_KEY, title: "The Battle of Los Angeles", tracks: [] },
+      ],
+    }),
+  });
+});
+
+afterEach(() => {
+  useLibraryGroupingStore.setState({ groups: EMPTY_LIBRARY_GROUPS });
+});
+
 describe("albumTitleFromKey", () => {
-  it("extracts title from album key", () => {
+  it("takes the title from the library grouping", () => {
     expect(albumTitleFromKey(ALBUM_KEY)).toBe("The Battle of Los Angeles");
+  });
+
+  it("falls back to a generic label for a key the library lacks", () => {
+    expect(albumTitleFromKey("gone\0x")).toBe("Album");
   });
 });
 

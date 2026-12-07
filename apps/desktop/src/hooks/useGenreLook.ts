@@ -4,6 +4,7 @@ import { useThemeGradient } from "@/hooks/useThemeGradient";
 import { isThemeSolid } from "@/lib/genres/genreBackground";
 import { defaultIconForGenre } from "@/lib/genres/genreIcon";
 import { topAlbumForGenre } from "@/lib/genres/genreTopAlbum";
+import { useLibraryGroups } from "@/store/useLibraryGroupingStore";
 import type { Genre } from "@/lib/genres/genres";
 import { POPULARITY_COLUMN_PROFILE } from "@/lib/popularity/profiles";
 import { useGenreBackground } from "@/store/useGenreBackgroundStore";
@@ -30,7 +31,11 @@ export function useGenreLook(genre: Genre): GenreLook {
   const themeGradient = useThemeGradient();
   const chosen = useGenreBackground(genre.key);
 
-  const top = useMemo(() => topAlbumForGenre(genre, scores), [genre, scores]);
+  const groups = useLibraryGroups();
+  const top = useMemo(
+    () => topAlbumForGenre(genre, scores, groups),
+    [genre, scores, groups],
+  );
   const artPath = top?.artPath ?? null;
   const icon = useMemo(() => defaultIconForGenre(genre.key), [genre.key]);
 

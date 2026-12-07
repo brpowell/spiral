@@ -457,6 +457,21 @@ pub fn all_artist_art(
     .map_err(db_err)
 }
 
+/// Whether an artist other than `artist_key` links the image `hash`.
+pub fn linked_by_other_artist(
+    conn: &Connection,
+    hash: &str,
+    artist_key: &str,
+) -> Result<bool, String> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM artist_artwork
+                        WHERE artwork_hash = ?1 AND artist_key IS NOT ?2)",
+        params![hash, artist_key],
+        |row| row.get(0),
+    )
+    .map_err(db_err)
+}
+
 /// Move every link of `old_key` to `new_key`, replacing what `new_key` had.
 /// Each moved link is a delete and an insert, so the log has a tombstone for
 /// the old key.

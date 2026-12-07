@@ -1,7 +1,4 @@
-import {
-  normalizeArtistName,
-  parseArtistField,
-} from "@/lib/artists/artistNames";
+import type { TrackGroupKeys } from "@/lib/grouping/libraryGroups";
 import type { TrackListId } from "@/types/track";
 
 /**
@@ -139,20 +136,16 @@ export function vizImageId(bitmap: ImageBitmap | null): string | null {
   return imageIds.get(bitmap) ?? null;
 }
 
-/** Performer names, or the album artist when the performer credit is empty. */
+/**
+ * Known performers in credit order (the album artist when the performer
+ * credit is empty), keyed for their portraits. None until keys are known.
+ */
 export function vizTrackCredits(
-  artist: string | null | undefined,
-  albumArtist: string | null | undefined,
+  keys: TrackGroupKeys | undefined,
 ): VizTrackCredit[] {
-  const performers = parseArtistField(artist);
-  const names =
-    performers.length > 0
-      ? performers
-      : [albumArtist?.trim() || artist?.trim() || ""].filter(Boolean);
-  return names.map((name) => ({
-    name,
-    key: normalizeArtistName(name),
-  }));
+  return (keys?.performers ?? [])
+    .filter((performer) => performer.known)
+    .map(({ name, key }) => ({ name, key }));
 }
 
 /** Names and images, before cover swatches are attached on the frame. */

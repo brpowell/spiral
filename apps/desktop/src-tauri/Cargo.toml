@@ -88,6 +88,8 @@ rtrb = "0.3"
 same-file = "1"
 unicode-normalization = "0.1"
 trash = "5"
+# Albums and artists: the grouping rules every Spiral app shares.
+spiral-grouping = { path = "../../../libs/grouping" }
 # The library host (Settings › Devices): serves the library to paired devices on the LAN.
 spiral-host-api = { path = "../../../libs/host-api", features = ["bonjour"] }
 # The pairing invite that Add device shows as a QR code.

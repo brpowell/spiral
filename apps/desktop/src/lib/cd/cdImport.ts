@@ -1,9 +1,9 @@
 import {
-  albumKey,
   albumImportMetadata,
+  discMatchTags,
   findMatchingLibraryAlbum,
-  groupTracksIntoAlbums,
 } from "@/lib/albums/albums";
+import { libraryGroups } from "@/store/useLibraryGroupingStore";
 import { resolveCdSharedArtPath } from "./cdArt";
 import { isCdImportCancelRequested } from "./cdImportGuard";
 import {
@@ -31,7 +31,7 @@ import {
 } from "@/lib/import/pendingImportTrack";
 import { logActivity } from "@/lib/activity/activityLog";
 import { yieldForInteraction } from "@/lib/scheduling";
-import { cleanupCdImportTemp, ripCdTrack } from "@/lib/tauri";
+import { cleanupCdImportTemp, getGroupingKeys, ripCdTrack } from "@/lib/tauri";
 import { cdImportFailedSettleOptions } from "@/lib/toast/toastPayloads";
 import { useBackgroundTasksStore } from "@/store/useBackgroundTasksStore";
 import { useCdImportStore } from "@/store/useCdImportStore";
@@ -134,10 +134,13 @@ export function startCdImport(options: {
           },
         });
 
-        const library = usePlayerStore.getState().library;
+        const [albumKeys, artistKeys] = await getGroupingKeys(
+          discMatchTags(disc),
+        );
         const existingAlbum = findMatchingLibraryAlbum(
-          groupTracksIntoAlbums(library),
+          libraryGroups().albums,
           disc,
+          [albumKeys, artistKeys],
         );
         const plans = buildImportPlans(
           disc,
@@ -334,30 +337,8 @@ export function startCdImport(options: {
             .loadLibrary({ preservePlayback: true });
           const firstEntry = entries[0]?.metadata;
           if (firstEntry) {
-            const key = albumKey({
-              id: "",
-              title: firstEntry.title,
-              artist: firstEntry.artist,
-              album: firstEntry.album,
-              albumArtist: firstEntry.albumArtist,
-              trackNumber: firstEntry.trackNumber,
-              totalTracks: firstEntry.totalTracks,
-              discNumber: firstEntry.discNumber,
-              totalDiscs: firstEntry.totalDiscs,
-              year: firstEntry.year,
-              genre: firstEntry.genre,
-              durationSeconds: firstEntry.durationSeconds,
-              sampleRate: null,
-              bitrate: null,
-              codec: null,
-              filePath: firstEntry.filePath,
-              artPath: firstEntry.artPath,
-              dateAdded: "",
-              playCount: 0,
-              lastPlayedAt: null,
-              rating: firstEntry.rating ?? 0,
-            });
-            useNavigationStore.getState().openAlbum(key);
+            const [keys] = await getGroupingKeys([firstEntry]);
+            useNavigationStore.getState().openAlbum(keys.albumKey);
           }
         }
 
@@ -481,8 +462,9 @@ export function buildImportPlans(
 ): CdImportTrackPlan[] {
   const checked = new Set(checkedTrackNumbers);
   const canonical = existingAlbum ? albumImportMetadata(existingAlbum) : null;
-  const album =
-    canonical?.album ?? (disc.album?.trim() || t("common:unknownAlbum"));
+  // No album tag rather than translated "Unknown Album" text, so the tracks
+  // join the unknown album (an existing one's canonical album may be null too).
+  const album = canonical ? canonical.album : disc.album?.trim() || null;
   const albumArtist = canonical?.albumArtist ?? (disc.artist?.trim() || null);
   const importYear = canonical?.year ?? year ?? disc.year ?? null;
   const genre = canonical?.genre ?? disc.genre ?? null;

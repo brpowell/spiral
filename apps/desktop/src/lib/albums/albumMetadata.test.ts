@@ -1,12 +1,18 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { Track } from "@/types/track";
 import {
   albumFormsEqual,
+  albumKeyAfterSave,
   albumMixedFieldPlaceholder,
   albumToForm,
   buildTrackAlbumMetadata,
   type AlbumEditorForm,
 } from "./albumMetadata";
+import { getGroupingKeys } from "@/lib/tauri";
+
+vi.mock("@/lib/tauri", () => ({
+  getGroupingKeys: vi.fn(),
+}));
 
 function track(partial: Partial<Track> & Pick<Track, "id">): Track {
   return {
@@ -360,5 +366,32 @@ describe("buildTrackAlbumMetadata", () => {
     );
 
     expect(metadata.releaseMbid).toBeNull();
+  });
+});
+
+describe("albumKeyAfterSave", () => {
+  it("keys the tags the save will write, before they are written", async () => {
+    vi.mocked(getGroupingKeys).mockResolvedValue([
+      {
+        albumKey: "New\0Them",
+        albumTitle: "New",
+        albumArtistKey: "Them",
+        albumArtist: "Them",
+        performers: [],
+      },
+    ]);
+    const form = {
+      ...albumToForm(album([track({ id: "1" })])),
+      title: "  New ",
+      artist: " Them",
+    };
+    const key = await albumKeyAfterSave(
+      track({ id: "1", title: "Song", artist: "Guest" }),
+      form,
+    );
+    expect(key).toBe("New\0Them");
+    expect(getGroupingKeys).toHaveBeenCalledWith([
+      { title: "Song", artist: "Guest", album: "New", albumArtist: "Them" },
+    ]);
   });
 });

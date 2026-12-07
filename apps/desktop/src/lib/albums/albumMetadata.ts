@@ -2,6 +2,7 @@ import type { TrackMetadataUpdate } from "@/types/metadata";
 import type { MusicBrainzTrackSlot } from "@/types/musicbrainz";
 import { mbidFieldsFrom, type Track } from "@/types/track";
 import { t } from "@/lib/i18n/i18n";
+import { getGroupingKeys } from "@/lib/tauri";
 import { matchRecordingMbid } from "@/lib/musicbrainz/musicBrainzReleaseRecordings";
 import {
   isTrackEditorFieldMixed,
@@ -23,13 +24,17 @@ export type AlbumEditorMixedField =
 
 export function albumToForm(album: {
   title: string;
+  /** False for the unknown album: its translated title is not a tag. */
+  titleKnown?: boolean;
   artist: string;
+  /** False for the unknown artist: its translated name is not a tag. */
+  artistKnown?: boolean;
   year: number | null;
   tracks: Track[];
 }): AlbumEditorForm {
   return {
-    title: album.title,
-    artist: album.artist,
+    title: album.titleKnown === false ? "" : album.title,
+    artist: album.artistKnown === false ? "" : album.artist,
     year: album.year != null ? String(album.year) : "",
     genre: sharedString(album.tracks, (track) => track.genre),
     releaseMbid: sharedString(album.tracks, (track) => track.releaseMbid ?? ""),
@@ -146,4 +151,24 @@ export function buildTrackAlbumMetadata(
       : (track.releaseMbid ?? null),
     ...(nextRecording !== undefined ? { recordingMbid: nextRecording } : {}),
   };
+}
+
+/**
+ * The album key `track` will have once the form's album tags are saved: the
+ * tags {@link buildTrackAlbumMetadata} writes, keyed by Rust.
+ */
+export async function albumKeyAfterSave(
+  track: Track,
+  form: AlbumEditorForm,
+): Promise<string> {
+  const metadata = buildTrackAlbumMetadata(track, form, form, null, false);
+  const [keys] = await getGroupingKeys([
+    {
+      title: metadata.title,
+      artist: metadata.artist,
+      album: metadata.album,
+      albumArtist: metadata.albumArtist,
+    },
+  ]);
+  return keys.albumKey;
 }

@@ -58,6 +58,7 @@ const IGNORE_PACKAGES = [
   "@spiral/*",
   "cargo:Spiral",
   "spk-format",
+  "cargo:spiral-grouping",
   "cargo:spiral-host-api",
   "cargo:spiral-sync",
 ];

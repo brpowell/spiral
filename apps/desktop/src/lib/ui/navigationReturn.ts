@@ -3,6 +3,7 @@ import { cdSidebarDiscLabel } from "@/lib/cd/cdTracks";
 import { t } from "@/lib/i18n/i18n";
 import { getPlaylistById } from "@/lib/playlists/playlists";
 import { useCdStore } from "@/store/useCdStore";
+import { libraryGroups } from "@/store/useLibraryGroupingStore";
 import type { Artist } from "@/types/artist";
 import type { Playlist, PlaylistId } from "@/types/playlist";
 import type { NavView } from "@/store/useNavigationStore";
@@ -15,12 +16,12 @@ export type DetailReturnContext =
   | { kind: "playlist"; playlistId: PlaylistId; title: string }
   | { kind: "cd"; driveId: string; title: string };
 
-/** Album keys are `${title}\0${albumArtist}` — title is enough for back labels. */
+/** The album's title for back labels, from the library grouping. */
 export function albumTitleFromKey(albumKey: string): string {
-  const separator = albumKey.indexOf("\0");
-  if (separator === -1) return t("library:entity.album");
-  const title = albumKey.slice(0, separator).trim();
-  return title || t("library:entity.album");
+  return (
+    libraryGroups().albumsByKey.get(albumKey)?.title ??
+    t("library:entity.album")
+  );
 }
 
 export interface NavigationSnapshot {

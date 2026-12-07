@@ -17,11 +17,8 @@ import {
 } from "@/lib/playback";
 import { buildPlaybackOrder } from "@/lib/playback/playbackOrder";
 import { findPlaybackTrack } from "@/lib/playback/playbackTrack";
-import { groupTracksIntoAlbums } from "@/lib/albums/albums";
-import {
-  groupTracksIntoArtists,
-  type ArtistBrowseMode,
-} from "@/lib/artists/artists";
+import { artistByKey, type ArtistBrowseMode } from "@/lib/artists/artists";
+import { libraryGroups } from "./useLibraryGroupingStore";
 import {
   pickAndImportLibraryPaths,
   startLibraryImport,
@@ -2059,17 +2056,23 @@ export const usePlayerStore = create<PlayerState>((set, get) => {
       }
 
       const library = state.library.filter((t) => !removed.has(t.id));
+      // An editor stays open while its album or artist keeps a track.
+      const groups = libraryGroups();
+      const keepsTrack = (group: { tracks: Track[] } | undefined) =>
+        group?.tracks.some((t) => !removed.has(t.id)) ?? false;
       const editingAlbumKey =
         state.editingAlbumKey != null &&
-        groupTracksIntoAlbums(library).some(
-          (a) => a.key === state.editingAlbumKey,
-        )
+        keepsTrack(groups.albumsByKey.get(state.editingAlbumKey))
           ? state.editingAlbumKey
           : null;
       const editingArtistKey =
         state.editingArtistKey != null &&
-        groupTracksIntoArtists(library, state.editingArtistBrowseMode).some(
-          (a) => a.key === state.editingArtistKey,
+        keepsTrack(
+          artistByKey(
+            groups,
+            state.editingArtistBrowseMode,
+            state.editingArtistKey,
+          ),
         )
           ? state.editingArtistKey
           : null;

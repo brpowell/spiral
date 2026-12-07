@@ -41,6 +41,7 @@ import {
   isAlbumInLibrary,
   linkableArtistKey,
 } from "@/lib/tracks/trackNavigation";
+import { useTagGroupKeys } from "@/hooks/useTagGroupKeys";
 import {
   setAllTracksChecked,
   toggleTrackChecked,
@@ -172,11 +173,6 @@ export function CdDetailView({ driveId, albums, artists }: CdDetailViewProps) {
     [artists],
   );
 
-  const canNavigateAlbum = useCallback(
-    (track: Track) => isAlbumInLibrary(track, libraryAlbumKeys),
-    [libraryAlbumKeys],
-  );
-
   useEffect(() => {
     void loadDisc(driveId);
   }, [driveId, loadDisc]);
@@ -198,10 +194,23 @@ export function CdDetailView({ driveId, albums, artists }: CdDetailViewProps) {
   }, [driveId]);
 
   const tracks = useMemo(() => (disc ? cdTracksForList(disc) : []), [disc]);
+  // The disc's tracks aren't library tracks: Rust keys their tags.
+  const cdGroupKeys = useTagGroupKeys(tracks);
+
+  const canNavigateAlbum = useCallback(
+    (track: Track) =>
+      isAlbumInLibrary(cdGroupKeys.get(track.id), libraryAlbumKeys),
+    [cdGroupKeys, libraryAlbumKeys],
+  );
 
   const heroArtistKey = useMemo(
-    () => linkableArtistKey(tracks[0], libraryArtistKeys, artistBrowseMode),
-    [tracks, libraryArtistKeys, artistBrowseMode],
+    () =>
+      linkableArtistKey(
+        tracks[0] && cdGroupKeys.get(tracks[0].id),
+        libraryArtistKeys,
+        artistBrowseMode,
+      ),
+    [tracks, cdGroupKeys, libraryArtistKeys, artistBrowseMode],
   );
 
   const trackIds = useMemo(() => tracks.map((track) => track.id), [tracks]);
@@ -471,6 +480,7 @@ export function CdDetailView({ driveId, albums, artists }: CdDetailViewProps) {
                 onSelectTrack={handleSelectTrack}
                 onPlayTrack={handlePlayTrack}
                 canNavigateAlbum={canNavigateAlbum}
+                groupKeys={cdGroupKeys}
                 cdDriveId={driveId}
                 checkMode
                 checkedTrackIds={checkedTrackIds}

@@ -83,6 +83,11 @@ const MIGRATIONS: &[Migration] = &[
         name: "artwork_registry",
         up: artwork_registry,
     },
+    Migration {
+        version: 11,
+        name: "artist_artwork_grouping_keys",
+        up: artist_artwork_grouping_keys,
+    },
 ];
 
 fn latest_version() -> i64 {
@@ -1788,6 +1793,159 @@ fn library_sources(conn: &Connection) -> Result<(), rusqlite::Error> {
     )
 }
 
+/// The `spiral-grouping` rules v11 re-keys to. This migration calls the crate
+/// rather than spelling the rules out, so it stops compiling when they change:
+/// then freeze the version 1 rules here and add a migration that re-keys to
+/// the new ones.
+const V11_RULES_VERSION: u32 = 1;
+const _: () = assert!(
+    spiral_grouping::RULES_VERSION == V11_RULES_VERSION,
+    "grouping rules changed: see artist_artwork_grouping_keys"
+);
+
+/// What v10's UI keyed the unknown artist as: its translated text, in every
+/// locale Spiral had shipped.
+const V11_UNKNOWN_ARTIST_TEXT: &[&str] = &["Unknown Artist", "Unbekannter Interpret"];
+
+/// The tags a v11 artist key comes from.
+struct V11Tags {
+    artist: Option<String>,
+    album_artist: Option<String>,
+}
+
+impl spiral_grouping::GroupTrack for V11Tags {
+    fn title(&self) -> &str {
+        ""
+    }
+    fn artist(&self) -> Option<&str> {
+        self.artist.as_deref()
+    }
+    fn album(&self) -> Option<&str> {
+        None
+    }
+    fn album_artist(&self) -> Option<&str> {
+        self.album_artist.as_deref()
+    }
+    fn disc_number(&self) -> Option<i64> {
+        None
+    }
+    fn track_number(&self) -> Option<i64> {
+        None
+    }
+    fn year(&self) -> Option<i64> {
+        None
+    }
+}
+
+/// v11: `artist_artwork` rows are owned by `spiral-grouping` artist keys, not
+/// the keys the old TypeScript grouping made.
+///
+/// An old key was the album artist or a performer name, trimmed but not
+/// normalized, or the translated "Unknown Artist" text. Each becomes:
+/// - [`spiral_grouping::UNKNOWN`] when it is that text and no track is now
+///   an artist by that name (a real artist called "Unknown Artist" keeps it);
+/// - else the key normalized ([`spiral_grouping::normalize_name`]);
+/// - else (nothing left once normalized) nothing: the row is deleted.
+///
+/// A key that is already [`spiral_grouping::UNKNOWN`] stays, so running this
+/// again changes nothing.
+///
+/// Rows that land on one key and kind merge. The most recently set wins: the
+/// one with the highest change-log revision. Rows the log has no entry for
+/// (set before it existed) count as oldest; among those, the row whose key is
+/// already the new key wins, else the one with the lowest old key. A moved
+/// row is a delete and an insert, so the change log tombstones the old key.
+fn artist_artwork_grouping_keys(conn: &Connection) -> Result<(), rusqlite::Error> {
+    use spiral_grouping::{album_artist_key, is_unknown, normalize_name, performer_keys, UNKNOWN};
+    use std::collections::{BTreeMap, HashSet};
+
+    let mut current: HashSet<String> = HashSet::new();
+    {
+        let mut stmt = conn.prepare("SELECT artist, album_artist FROM tracks")?;
+        let rows = stmt.query_map([], |row| {
+            Ok(V11Tags {
+                artist: row.get(0)?,
+                album_artist: row.get(1)?,
+            })
+        })?;
+        for tags in rows {
+            let tags = tags?;
+            current.insert(album_artist_key(&tags));
+            current.extend(performer_keys(&tags));
+        }
+    }
+
+    // Each row with the revision that last set it (0 when the log has none).
+    let rows: Vec<(String, String, String, i64)> = conn
+        .prepare(
+            "SELECT a.artist_key, a.kind, a.artwork_hash, COALESCE(MAX(c.rev), 0)
+             FROM artist_artwork a
+             LEFT JOIN change_log c
+               ON c.entity = 'artist_artwork' AND c.entity_id = a.artist_key || ':' || a.kind
+             GROUP BY a.artist_key, a.kind
+             ORDER BY a.artist_key, a.kind",
+        )?
+        .query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })?
+        .collect::<Result<_, _>>()?;
+
+    let new_key = |old: &str| -> Option<String> {
+        if is_unknown(old) {
+            return Some(old.to_owned());
+        }
+        let normalized = normalize_name(old)?;
+        if !current.contains(&normalized) && V11_UNKNOWN_ARTIST_TEXT.contains(&normalized.as_str())
+        {
+            return Some(UNKNOWN.to_owned());
+        }
+        Some(normalized)
+    };
+
+    // (new key, kind) -> (old key, hash, rev) of the row that keeps it.
+    let mut winners: BTreeMap<(String, String), (String, String, i64)> = BTreeMap::new();
+    for (old, kind, hash, rev) in &rows {
+        let Some(new) = new_key(old) else { continue };
+        let exact = *old == new;
+        winners
+            .entry((new.clone(), kind.clone()))
+            .and_modify(|winner| {
+                // Rows come lowest old key first, so at an equal revision
+                // only an exact key displaces.
+                let newer = *rev > winner.2;
+                let tie_and_exact = *rev == winner.2 && exact && winner.0 != new;
+                if newer || tie_and_exact {
+                    *winner = (old.clone(), hash.clone(), *rev);
+                }
+            })
+            .or_insert_with(|| (old.clone(), hash.clone(), *rev));
+    }
+
+    for (old, kind, _, _) in &rows {
+        let stays = new_key(old).is_some_and(|new| {
+            new == *old
+                && winners
+                    .get(&(new.clone(), kind.clone()))
+                    .is_some_and(|(winner, _, _)| winner == old)
+        });
+        if !stays {
+            conn.execute(
+                "DELETE FROM artist_artwork WHERE artist_key = ?1 AND kind = ?2",
+                params![old, kind],
+            )?;
+        }
+    }
+    for ((new, kind), (old, hash, _)) in &winners {
+        if new != old {
+            conn.execute(
+                "INSERT INTO artist_artwork (artist_key, kind, artwork_hash) VALUES (?1, ?2, ?3)",
+                params![new, kind, hash],
+            )?;
+        }
+    }
+    Ok(())
+}
+
 /// The Spiral folder `db::open` recorded for this connection, if any. Spelled
 /// out here rather than shared with `sources`, so later changes there can't
 /// alter what migration 3 does.
@@ -2355,6 +2513,18 @@ mod tests {
                     "playlist_artwork",
                 ] {
                     expected.push((table.to_string(), 0));
+                }
+            }
+            // v11 re-keys `artist_artwork`. Only the v10 fixture has rows: five
+            // merge into four, and the three moved rows and the merged one log
+            // a delete or an upsert per key (five keys).
+            if from == 10 {
+                for (table, n) in &mut expected {
+                    match table.as_str() {
+                        "artist_artwork" => *n -= 1,
+                        "change_log" => *n += 5,
+                        _ => {}
+                    }
                 }
             }
             expected.sort();
@@ -3025,6 +3195,123 @@ mod tests {
                 (3, Some(-1), Some(-1)),
                 (4, Some(-1), Some(-1)),
                 (5, Some(10), Some(20)),
+            ]
+        );
+    }
+
+    #[test]
+    fn artist_artwork_moves_to_grouping_keys() {
+        use spiral_grouping::UNKNOWN;
+        let conn = mem();
+        migrate_to(&conn, 10);
+        conn.execute_batch(
+            "INSERT INTO sources (id, name, root_path, created_at) VALUES (1, 'M', '/m', 'now');
+             INSERT INTO tracks (id, title, artist, album_artist, source_id, rel_path, date_added)
+               VALUES ('t1', 'a', 'Björk; Unknown Artist', NULL, 1, 'a', 'now'),
+                      ('t2', 'b', 'Sigur Rós', NULL, 1, 'b', 'now');
+             INSERT INTO artwork (hash, mime, byte_size)
+               VALUES ('h1', 'image/jpeg', 1), ('h2', 'image/jpeg', 1), ('h3', 'image/jpeg', 1),
+                      ('h4', 'image/jpeg', 1), ('h5', 'image/jpeg', 1), ('h6', 'image/jpeg', 1);
+             -- NFD, padded and doubled whitespace all become 'Björk'; the exact key wins.
+             INSERT INTO artist_artwork (artist_key, kind, artwork_hash)
+               VALUES ('Bjo' || char(776) || 'rk', 'portrait', 'h1'),
+                      ('Björk', 'portrait', 'h2'),
+                      (' Björk', 'portrait', 'h3'),
+                      -- With no exact key, the lowest old key wins.
+                      ('Sigur  Rós', 'portrait', 'h4'),
+                      ('Sigur' || char(9) || 'Rós', 'portrait', 'h5'),
+                      -- A track credits 'Unknown Artist', so that key is a real artist's.
+                      ('Unknown Artist', 'portrait', 'h6'),
+                      -- German UI text with no such artist: the unknown placeholder.
+                      ('Unbekannter Interpret', 'portrait', 'h1'),
+                      -- Nothing left once normalized: dropped.
+                      (char(1), 'portrait', 'h2');
+             DELETE FROM change_log;",
+        )
+        .unwrap();
+
+        run(&conn, None).unwrap();
+
+        assert_eq!(
+            links(&conn, "artist_artwork", "artist_key"),
+            vec![
+                (UNKNOWN.to_string(), "portrait".into(), "h1".into()),
+                ("Björk".into(), "portrait".into(), "h2".into()),
+                ("Sigur Rós".into(), "portrait".into(), "h5".into()),
+                ("Unknown Artist".into(), "portrait".into(), "h6".into()),
+            ]
+        );
+        let log: Vec<(String, String)> = conn
+            .prepare("SELECT entity_id, op FROM change_log ORDER BY rev")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let mut log_ids: Vec<&str> = log.iter().map(|(id, _)| id.as_str()).collect();
+        log_ids.sort();
+        // Unchanged keys ('Björk', 'Unknown Artist') log nothing.
+        let mut expected = vec![
+            format!("{UNKNOWN}:portrait"),
+            "\u{1}:portrait".to_string(),
+            " Björk:portrait".to_string(),
+            "Bjo\u{308}rk:portrait".to_string(),
+            "Sigur Rós:portrait".to_string(),
+            "Sigur  Rós:portrait".to_string(),
+            "Sigur\tRós:portrait".to_string(),
+            "Unbekannter Interpret:portrait".to_string(),
+        ];
+        expected.sort();
+        assert_eq!(log_ids, expected);
+        for (id, op) in &log {
+            let upsert = id == &format!("{UNKNOWN}:portrait") || id == "Sigur Rós:portrait";
+            assert_eq!(op, if upsert { "upsert" } else { "delete" }, "{id}");
+        }
+
+        // Running the keys through again changes nothing, the UNKNOWN key
+        // included, and logs nothing.
+        let migrated = links(&conn, "artist_artwork", "artist_key");
+        let logged: i64 = conn
+            .query_row("SELECT COUNT(*) FROM change_log", [], |r| r.get(0))
+            .unwrap();
+        artist_artwork_grouping_keys(&conn).unwrap();
+        assert_eq!(links(&conn, "artist_artwork", "artist_key"), migrated);
+        let logged_again: i64 = conn
+            .query_row("SELECT COUNT(*) FROM change_log", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(logged_again, logged);
+    }
+
+    #[test]
+    fn artist_artwork_merge_keeps_the_most_recently_set() {
+        let conn = mem();
+        migrate_to(&conn, 10);
+        // Inserted with the change-log triggers on, so each later row has a
+        // higher revision. The padded key was set last and wins over the exact
+        // key; a row the log lost counts as oldest.
+        conn.execute_batch(
+            "INSERT INTO artwork (hash, mime, byte_size)
+               VALUES ('h1', 'image/jpeg', 1), ('h2', 'image/jpeg', 1), ('h3', 'image/jpeg', 1),
+                      ('h4', 'image/jpeg', 1);
+             INSERT INTO artist_artwork (artist_key, kind, artwork_hash)
+               VALUES ('Tori Amos', 'portrait', 'h1');
+             INSERT INTO artist_artwork (artist_key, kind, artwork_hash)
+               VALUES ('Tori  Amos', 'portrait', 'h2');
+             INSERT INTO artist_artwork (artist_key, kind, artwork_hash)
+               VALUES (' Low', 'portrait', 'h3');
+             INSERT INTO artist_artwork (artist_key, kind, artwork_hash)
+               VALUES ('Low', 'portrait', 'h4');
+             DELETE FROM change_log WHERE entity_id = 'Low:portrait';",
+        )
+        .unwrap();
+
+        run(&conn, None).unwrap();
+
+        assert_eq!(
+            links(&conn, "artist_artwork", "artist_key"),
+            vec![
+                ("Low".into(), "portrait".into(), "h3".into()),
+                ("Tori Amos".into(), "portrait".into(), "h2".into()),
             ]
         );
     }

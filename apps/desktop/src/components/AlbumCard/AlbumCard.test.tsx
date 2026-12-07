@@ -7,7 +7,10 @@ import { AlbumCard } from "./AlbumCard";
 const album: Album = {
   key: "Abbey Road\0The Beatles",
   title: "Abbey Road",
+  titleKnown: true,
   artist: "The Beatles",
+  artistKnown: true,
+  artistKey: "The Beatles",
   year: 1969,
   artPath: null,
   tracks: [],

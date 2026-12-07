@@ -46,6 +46,7 @@ import { TrackPopularityCell } from "./TrackPopularityCell";
 import type { TrackListColumnDef, TrackListColumnId } from "./types";
 import type { Track, TrackId, TrackListId } from "@/types/track";
 import type { CanonicalRating } from "@/lib/tracks/trackRating";
+import type { TrackGroupKeys } from "@/lib/grouping/libraryGroups";
 import type {
   CellControlColumn,
   CellControlLocation,
@@ -219,6 +220,9 @@ export interface TrackListRowProps {
   onOpenAlbum: (track: Track) => void;
   onRatingChange?: (trackId: TrackId, rating: CanonicalRating) => void;
   linkableArtistKeys: ReadonlySet<string>;
+  /** Grouping keys by track id (from Rust). */
+  groupKeys: ReadonlyMap<TrackListId, TrackGroupKeys>;
+  /** Defaults to: the track has an album tag. */
   canNavigateAlbum?: (track: Track) => boolean;
   readOnly?: boolean;
   cdDriveId?: string;
@@ -262,7 +266,8 @@ function TrackListRowComponent({
   onOpenAlbum,
   onRatingChange,
   linkableArtistKeys,
-  canNavigateAlbum = hasNavigableAlbum,
+  groupKeys,
+  canNavigateAlbum,
   readOnly = false,
   cdDriveId,
   cdTracks,
@@ -465,7 +470,10 @@ function TrackListRowComponent({
           .join(" ");
 
         if (col.id === "artist") {
-          const links = artistLinksForTrack(track, linkableArtistKeys);
+          const links = artistLinksForTrack(
+            groupKeys.get(track.id),
+            linkableArtistKeys,
+          );
           return (
             <span key={col.id} className={cellClassName}>
               <TrackListArtistCell links={links} onOpenArtist={onOpenArtist} />
@@ -473,7 +481,12 @@ function TrackListRowComponent({
           );
         }
 
-        if (col.id === "album" && canNavigateAlbum(track)) {
+        if (
+          col.id === "album" &&
+          (canNavigateAlbum
+            ? canNavigateAlbum(track)
+            : hasNavigableAlbum(groupKeys.get(track.id)))
+        ) {
           const label = track.album ?? "—";
           return (
             <span key={col.id} className={cellClassName}>
@@ -609,6 +622,7 @@ function rowPropsEqual(
     prev.onOpenAlbum === next.onOpenAlbum &&
     prev.onRatingChange === next.onRatingChange &&
     prev.linkableArtistKeys === next.linkableArtistKeys &&
+    prev.groupKeys === next.groupKeys &&
     prev.canNavigateAlbum === next.canNavigateAlbum &&
     prev.readOnly === next.readOnly &&
     prev.cdDriveId === next.cdDriveId &&

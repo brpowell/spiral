@@ -2,9 +2,9 @@ import { AnimatePresence, motion } from "framer-motion";
 import { useLayoutEffect, useMemo, useRef } from "react";
 import { isTrackImporting } from "@/lib/import/pendingImportTrack";
 import { applyArtistImages } from "@/lib/artists/artistArt";
-import { groupTracksIntoAlbums } from "@/lib/albums/albums";
 import { groupTracksIntoGenres } from "@/lib/genres/genres";
-import { groupTracksIntoArtists } from "@/lib/artists/artists";
+import { artistsForMode } from "@/lib/artists/artists";
+import { useLibraryGroups } from "@/store/useLibraryGroupingStore";
 import { viewTransition } from "@/lib/ui/motion";
 import { useArtistImageStore } from "@/store/useArtistImageStore";
 import { useNavigationStore } from "@/store/useNavigationStore";
@@ -35,22 +35,21 @@ export function MainContent() {
     () => library.filter((track) => !isTrackImporting(track)),
     [library],
   );
-  const albums = useMemo(
-    () => groupTracksIntoAlbums(liveLibrary),
-    [liveLibrary],
-  );
+  const groups = useLibraryGroups();
+  const albums = groups.albums;
   const genres = useMemo(
     () => groupTracksIntoGenres(liveLibrary),
     [liveLibrary],
   );
-  const artists = useMemo(() => {
-    const grouped = groupTracksIntoArtists(liveLibrary, artistBrowseMode);
-    return applyArtistImages(grouped, imagesByKey);
-  }, [liveLibrary, artistBrowseMode, imagesByKey]);
-  const performerArtists = useMemo(() => {
-    const grouped = groupTracksIntoArtists(liveLibrary, "performers");
-    return applyArtistImages(grouped, imagesByKey);
-  }, [liveLibrary, imagesByKey]);
+  const artists = useMemo(
+    () =>
+      applyArtistImages(artistsForMode(groups, artistBrowseMode), imagesByKey),
+    [groups, artistBrowseMode, imagesByKey],
+  );
+  const performerArtists = useMemo(
+    () => applyArtistImages(groups.performers, imagesByKey),
+    [groups, imagesByKey],
+  );
 
   const contentKey =
     cdDriveId != null

@@ -89,11 +89,30 @@ pub fn ensure_inside_artist_artwork(library_root: &Path, target: &Path) -> Resul
     ensure_inside_artwork_subdir(library_root, ARTISTS_DIR, target)
 }
 
+/// The folder of an artist's art; no two keys share one. The unknown
+/// artist's key, a placeholder, gets [`UNKNOWN_ARTIST_DIR`], which starts
+/// with `~`. A real name that starts with `~` gets one more in front, so no
+/// name can land there. (v10 kept the unknown artist's art in
+/// `Unknown Artist`; those files still resolve by their image.)
 pub fn artist_artwork_dir(library_root: &Path, artist_key: &str) -> PathBuf {
-    artwork_root(library_root)
-        .join(ARTISTS_DIR)
-        .join(sanitize_filename(artist_key.trim()))
+    let name = if spiral_grouping::is_unknown(artist_key) {
+        UNKNOWN_ARTIST_DIR.to_string()
+    } else {
+        let safe = sanitize_filename(artist_key.trim());
+        if safe.starts_with(ARTIST_DIR_ESCAPE) {
+            format!("{ARTIST_DIR_ESCAPE}{safe}")
+        } else {
+            safe
+        }
+    };
+    artwork_root(library_root).join(ARTISTS_DIR).join(name)
 }
+
+const ARTIST_DIR_ESCAPE: char = '~';
+
+/// The folder name of the unknown artist's art. Starts with one
+/// [`ARTIST_DIR_ESCAPE`] then something else, which no real name's folder does.
+const UNKNOWN_ARTIST_DIR: &str = "~Unknown Artist";
 
 pub fn playlist_artwork_filename(playlist_id: &PlaylistId, title: &str) -> String {
     let safe = sanitize_filename(title.trim());
@@ -256,6 +275,31 @@ pub fn hydrate_tracks_art_paths(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unknown_artist_art_has_a_folder_no_name_reaches() {
+        let root = Path::new("/library");
+        let dir = |key: &str| {
+            artist_artwork_dir(root, key)
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+        };
+        assert_eq!(dir(spiral_grouping::UNKNOWN), "~Unknown Artist");
+        for name in [
+            "Unknown Artist",
+            "~Unknown Artist",
+            " ~Unknown Artist ",
+            "~~Unknown Artist",
+        ] {
+            assert_ne!(dir(name), dir(spiral_grouping::UNKNOWN), "{name:?}");
+        }
+        assert_eq!(dir("Unknown Artist"), "Unknown Artist");
+        assert_eq!(dir("~Unknown Artist"), "~~Unknown Artist");
+        assert_eq!(dir("~~Unknown Artist"), "~~~Unknown Artist");
+        assert_eq!(dir("Kesha~"), "Kesha~");
+    }
 
     #[test]
     fn override_filename_includes_type() {

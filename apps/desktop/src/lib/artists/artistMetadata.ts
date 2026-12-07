@@ -5,6 +5,7 @@ import {
 } from "./artistNames";
 import type { ArtistBrowseMode } from "./artists";
 import { t } from "@/lib/i18n/i18n";
+import { getGroupingKeys } from "@/lib/tauri";
 import type { TrackMetadataUpdate } from "@/types/metadata";
 import { mbidFieldsFrom, type Track } from "@/types/track";
 
@@ -126,16 +127,6 @@ function replaceMbidAtMatchingSlot(
   const next = names.map((_, i) => ids[i]?.trim() || "");
   next[index] = trimmed;
   return next;
-}
-
-export function artistKeyAfterRename(
-  name: string,
-  browseMode: ArtistBrowseMode,
-): string {
-  const trimmed = name.trim();
-  if (!trimmed) return t("common:unknownArtist");
-  if (browseMode === "performers") return normalizeArtistName(trimmed);
-  return trimmed;
 }
 
 /** Whole-field or slot match of `matchKey` in a credit tag. */
@@ -348,4 +339,22 @@ export function buildTrackArtistMetadata(
     lyricsChanged: false,
     ...mbids,
   };
+}
+
+/**
+ * The artist's key once the form is saved. A renamed artist is keyed by
+ * Rust from the new name, whole (as either browse mode keys a single name);
+ * otherwise the key stays, which also keeps the unknown artist's key rather
+ * than keying its translated placeholder.
+ */
+export async function artistKeyAfterSave(
+  oldKey: string,
+  form: ArtistEditorForm,
+  originalForm: ArtistEditorForm,
+): Promise<string> {
+  if (form.name === originalForm.name) return oldKey;
+  const [keys] = await getGroupingKeys([
+    { album: null, artist: null, albumArtist: form.name },
+  ]);
+  return keys.albumArtistKey;
 }

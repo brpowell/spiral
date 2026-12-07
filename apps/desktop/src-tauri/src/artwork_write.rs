@@ -369,8 +369,17 @@ pub fn set_artist_portrait(
                 ))
             };
             let hash = keep_at(conn, library_root, path, &dest, &bytes)?;
-            remove_files_with_prefix(conn, library_root, &dir, "", &dest)?;
             artwork_registry::set_artist_art(conn, artist_key, ArtworkKind::Portrait, Some(&hash))?;
+            // The folder's other files go, except one another artist still
+            // shows (the unknown artist's v10 art sat in `Unknown Artist`).
+            let keep_rel = to_library_relative(library_root, &dest);
+            for file in files_in(conn, library_root, &dir)? {
+                if Some(&file.rel_path) != keep_rel.as_ref()
+                    && !artwork_registry::linked_by_other_artist(conn, &file.hash, artist_key)?
+                {
+                    artwork_registry::remove_file(conn, library_root, &file)?;
+                }
+            }
             Some(dest)
         }
     };
@@ -621,6 +630,72 @@ mod tests {
         assert_eq!(lib.rev(), 2);
         assert!(lib.rel_files().is_empty());
         assert!(!Path::new(&picked).exists());
+    }
+
+    #[test]
+    fn the_unknown_artist_and_an_artist_named_unknown_artist_keep_their_own_portraits() {
+        use spiral_grouping::UNKNOWN;
+        let lib = Library::new("unknown-portraits");
+        let portrait = |key: &str| {
+            let hash = artwork_registry::artist_art(&lib.conn, key, ArtworkKind::Portrait)
+                .unwrap()
+                .unwrap();
+            artist_portrait_path(&lib.conn, lib.root(), key, &hash)
+                .unwrap()
+                .unwrap()
+        };
+
+        // v10 kept the unknown artist's portrait in `Unknown Artist`, and v11
+        // moved its link to the UNKNOWN key.
+        let legacy_bytes = png_bytes(2, 2);
+        let legacy =
+            write_artist_portrait(lib.root(), "Unknown Artist", &legacy_bytes, "png").unwrap();
+        let legacy_hash =
+            artwork_registry::register(&lib.conn, lib.root(), Path::new(&legacy), &legacy_bytes)
+                .unwrap();
+        artwork_registry::set_artist_art(
+            &lib.conn,
+            UNKNOWN,
+            ArtworkKind::Portrait,
+            Some(&legacy_hash),
+        )
+        .unwrap();
+
+        // An artist really tagged "Unknown Artist" gets a portrait in that
+        // folder; the unknown artist's still shows.
+        let named =
+            write_artist_portrait(lib.root(), "Unknown Artist", &png_bytes(3, 3), "jpg").unwrap();
+        set_artist_portrait(
+            &lib.conn,
+            lib.root(),
+            "Unknown Artist",
+            Some(Path::new(&named)),
+        )
+        .unwrap();
+        assert_eq!(portrait("Unknown Artist"), Path::new(&named));
+        assert_eq!(portrait(UNKNOWN), Path::new(&legacy));
+        assert!(Path::new(&legacy).exists());
+
+        // A new portrait for the unknown artist goes to its own folder, and
+        // the v10 copy, now unused, goes.
+        let picked = write_artist_portrait(lib.root(), UNKNOWN, &png_bytes(4, 4), "png").unwrap();
+        set_artist_portrait(&lib.conn, lib.root(), UNKNOWN, Some(Path::new(&picked))).unwrap();
+        assert_eq!(
+            lib.rel_files(),
+            vec![
+                "Artwork/artists/Unknown Artist/portrait.jpg",
+                "Artwork/artists/~Unknown Artist/portrait.png",
+            ]
+        );
+        assert_eq!(portrait("Unknown Artist"), Path::new(&named));
+
+        // Removing one leaves the other.
+        set_artist_portrait(&lib.conn, lib.root(), "Unknown Artist", None).unwrap();
+        assert_eq!(
+            lib.rel_files(),
+            vec!["Artwork/artists/~Unknown Artist/portrait.png"]
+        );
+        assert_eq!(portrait(UNKNOWN), Path::new(&picked));
     }
 
     #[test]
