@@ -11,6 +11,8 @@ publish = false
 # Reading snapshots and change sets from a host's SQLite library. Hosts only:
 # clients (iOS links this crate) keep the default, serde-only build.
 host = ["dep:rusqlite", "dep:serde_json"]
+# The client's replica of a host's catalog, in its own SQLite file. Clients only.
+client = ["dep:rusqlite", "dep:serde_json"]
 
 [dependencies]
 # Pairing invites and secrets are unpadded base64url.
@@ -39,3 +41,8 @@ path = "src/lib.rs"
 [[test]]
 name = "host_db"
 required-features = ["host"]
+
+# Feeds the replica real snapshots and change sets read from a fixture host.
+[[test]]
+name = "replica"
+required-features = ["client", "host"]

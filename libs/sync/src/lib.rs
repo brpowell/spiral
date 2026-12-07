@@ -16,7 +16,9 @@
 //! This crate holds plain data and logic only: no transport, UI or runtime.
 //! Requests and responses are serde types, so any transport can carry them.
 //! The `host` feature adds `host_db`, which reads them from a host's SQLite
-//! library; clients leave it off.
+//! library; clients leave it off. The `client` feature adds `replica`, the
+//! client's own SQLite copy of the catalog, which applies them; hosts leave it
+//! off.
 
 pub mod discovery;
 #[cfg(feature = "host")]
@@ -26,6 +28,8 @@ mod pairing;
 mod plan;
 mod protocol;
 mod records;
+#[cfg(feature = "client")]
+pub mod replica;
 
 pub use ids::{LibraryId, Rev};
 pub use pairing::{
