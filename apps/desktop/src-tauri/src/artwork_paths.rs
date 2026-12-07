@@ -89,21 +89,30 @@ pub fn ensure_inside_artist_artwork(library_root: &Path, target: &Path) -> Resul
     ensure_inside_artwork_subdir(library_root, ARTISTS_DIR, target)
 }
 
-/// The folder of an artist's art. The unknown artist's key is a placeholder
-/// that sanitizes to a plain name, so it gets the folder v10 gave it instead.
+/// The folder of an artist's art; no two keys share one. The unknown
+/// artist's key, a placeholder, gets [`UNKNOWN_ARTIST_DIR`], which starts
+/// with `~`. A real name that starts with `~` gets one more in front, so no
+/// name can land there. (v10 kept the unknown artist's art in
+/// `Unknown Artist`; those files still resolve by their image.)
 pub fn artist_artwork_dir(library_root: &Path, artist_key: &str) -> PathBuf {
     let name = if spiral_grouping::is_unknown(artist_key) {
-        UNKNOWN_ARTIST_DIR
+        UNKNOWN_ARTIST_DIR.to_string()
     } else {
-        artist_key.trim()
+        let safe = sanitize_filename(artist_key.trim());
+        if safe.starts_with(ARTIST_DIR_ESCAPE) {
+            format!("{ARTIST_DIR_ESCAPE}{safe}")
+        } else {
+            safe
+        }
     };
-    artwork_root(library_root)
-        .join(ARTISTS_DIR)
-        .join(sanitize_filename(name))
+    artwork_root(library_root).join(ARTISTS_DIR).join(name)
 }
 
-/// The folder name of the unknown artist's art.
-const UNKNOWN_ARTIST_DIR: &str = "Unknown Artist";
+const ARTIST_DIR_ESCAPE: char = '~';
+
+/// The folder name of the unknown artist's art. Starts with one
+/// [`ARTIST_DIR_ESCAPE`] then something else, which no real name's folder does.
+const UNKNOWN_ARTIST_DIR: &str = "~Unknown Artist";
 
 pub fn playlist_artwork_filename(playlist_id: &PlaylistId, title: &str) -> String {
     let safe = sanitize_filename(title.trim());
@@ -268,11 +277,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unknown_artist_art_has_its_own_folder() {
+    fn unknown_artist_art_has_a_folder_no_name_reaches() {
         let root = Path::new("/library");
-        let dir = artist_artwork_dir(root, spiral_grouping::UNKNOWN);
-        assert_eq!(dir.file_name().unwrap(), "Unknown Artist");
-        assert_ne!(dir, artist_artwork_dir(root, "unknown"));
+        let dir = |key: &str| {
+            artist_artwork_dir(root, key)
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+        };
+        assert_eq!(dir(spiral_grouping::UNKNOWN), "~Unknown Artist");
+        for name in [
+            "Unknown Artist",
+            "~Unknown Artist",
+            " ~Unknown Artist ",
+            "~~Unknown Artist",
+        ] {
+            assert_ne!(dir(name), dir(spiral_grouping::UNKNOWN), "{name:?}");
+        }
+        assert_eq!(dir("Unknown Artist"), "Unknown Artist");
+        assert_eq!(dir("~Unknown Artist"), "~~Unknown Artist");
+        assert_eq!(dir("~~Unknown Artist"), "~~~Unknown Artist");
+        assert_eq!(dir("Kesha~"), "Kesha~");
     }
 
     #[test]

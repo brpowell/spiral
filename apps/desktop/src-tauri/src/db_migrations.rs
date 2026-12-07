@@ -1847,11 +1847,16 @@ impl spiral_grouping::GroupTrack for V11Tags {
 /// - else the key normalized ([`spiral_grouping::normalize_name`]);
 /// - else (nothing left once normalized) nothing: the row is deleted.
 ///
-/// Rows that land on one key and kind merge. The row whose key is already
-/// the new key wins, else the one with the lowest old key. A moved row is a
-/// delete and an insert, so the change log tombstones the old key.
+/// A key that is already [`spiral_grouping::UNKNOWN`] stays, so running this
+/// again changes nothing.
+///
+/// Rows that land on one key and kind merge. The most recently set wins: the
+/// one with the highest change-log revision. Rows the log has no entry for
+/// (set before it existed) count as oldest; among those, the row whose key is
+/// already the new key wins, else the one with the lowest old key. A moved
+/// row is a delete and an insert, so the change log tombstones the old key.
 fn artist_artwork_grouping_keys(conn: &Connection) -> Result<(), rusqlite::Error> {
-    use spiral_grouping::{album_artist_key, normalize_name, performer_keys, UNKNOWN};
+    use spiral_grouping::{album_artist_key, is_unknown, normalize_name, performer_keys, UNKNOWN};
     use std::collections::{BTreeMap, HashSet};
 
     let mut current: HashSet<String> = HashSet::new();
@@ -1870,14 +1875,25 @@ fn artist_artwork_grouping_keys(conn: &Connection) -> Result<(), rusqlite::Error
         }
     }
 
-    let rows: Vec<(String, String, String)> = conn
+    // Each row with the revision that last set it (0 when the log has none).
+    let rows: Vec<(String, String, String, i64)> = conn
         .prepare(
-            "SELECT artist_key, kind, artwork_hash FROM artist_artwork ORDER BY artist_key, kind",
+            "SELECT a.artist_key, a.kind, a.artwork_hash, COALESCE(MAX(c.rev), 0)
+             FROM artist_artwork a
+             LEFT JOIN change_log c
+               ON c.entity = 'artist_artwork' AND c.entity_id = a.artist_key || ':' || a.kind
+             GROUP BY a.artist_key, a.kind
+             ORDER BY a.artist_key, a.kind",
         )?
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+        .query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })?
         .collect::<Result<_, _>>()?;
 
     let new_key = |old: &str| -> Option<String> {
+        if is_unknown(old) {
+            return Some(old.to_owned());
+        }
         let normalized = normalize_name(old)?;
         if !current.contains(&normalized) && V11_UNKNOWN_ARTIST_TEXT.contains(&normalized.as_str())
         {
@@ -1886,28 +1902,31 @@ fn artist_artwork_grouping_keys(conn: &Connection) -> Result<(), rusqlite::Error
         Some(normalized)
     };
 
-    // (new key, kind) -> (old key, hash) of the row that keeps it.
-    let mut winners: BTreeMap<(String, String), (String, String)> = BTreeMap::new();
-    for (old, kind, hash) in &rows {
+    // (new key, kind) -> (old key, hash, rev) of the row that keeps it.
+    let mut winners: BTreeMap<(String, String), (String, String, i64)> = BTreeMap::new();
+    for (old, kind, hash, rev) in &rows {
         let Some(new) = new_key(old) else { continue };
         let exact = *old == new;
         winners
-            .entry((new, kind.clone()))
+            .entry((new.clone(), kind.clone()))
             .and_modify(|winner| {
-                // Rows come lowest old key first, so only an exact key displaces.
-                if exact {
-                    *winner = (old.clone(), hash.clone());
+                // Rows come lowest old key first, so at an equal revision
+                // only an exact key displaces.
+                let newer = *rev > winner.2;
+                let tie_and_exact = *rev == winner.2 && exact && winner.0 != new;
+                if newer || tie_and_exact {
+                    *winner = (old.clone(), hash.clone(), *rev);
                 }
             })
-            .or_insert_with(|| (old.clone(), hash.clone()));
+            .or_insert_with(|| (old.clone(), hash.clone(), *rev));
     }
 
-    for (old, kind, _) in &rows {
+    for (old, kind, _, _) in &rows {
         let stays = new_key(old).is_some_and(|new| {
             new == *old
                 && winners
                     .get(&(new.clone(), kind.clone()))
-                    .is_some_and(|(winner, _)| winner == old)
+                    .is_some_and(|(winner, _, _)| winner == old)
         });
         if !stays {
             conn.execute(
@@ -1916,7 +1935,7 @@ fn artist_artwork_grouping_keys(conn: &Connection) -> Result<(), rusqlite::Error
             )?;
         }
     }
-    for ((new, kind), (old, hash)) in &winners {
+    for ((new, kind), (old, hash, _)) in &winners {
         if new != old {
             conn.execute(
                 "INSERT INTO artist_artwork (artist_key, kind, artwork_hash) VALUES (?1, ?2, ?3)",
@@ -3249,9 +3268,52 @@ mod tests {
             assert_eq!(op, if upsert { "upsert" } else { "delete" }, "{id}");
         }
 
-        // Running the keys through again changes nothing.
+        // Running the keys through again changes nothing, the UNKNOWN key
+        // included, and logs nothing.
+        let migrated = links(&conn, "artist_artwork", "artist_key");
+        let logged: i64 = conn
+            .query_row("SELECT COUNT(*) FROM change_log", [], |r| r.get(0))
+            .unwrap();
         artist_artwork_grouping_keys(&conn).unwrap();
-        assert_eq!(links(&conn, "artist_artwork", "artist_key").len(), 4);
+        assert_eq!(links(&conn, "artist_artwork", "artist_key"), migrated);
+        let logged_again: i64 = conn
+            .query_row("SELECT COUNT(*) FROM change_log", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(logged_again, logged);
+    }
+
+    #[test]
+    fn artist_artwork_merge_keeps_the_most_recently_set() {
+        let conn = mem();
+        migrate_to(&conn, 10);
+        // Inserted with the change-log triggers on, so each later row has a
+        // higher revision. The padded key was set last and wins over the exact
+        // key; a row the log lost counts as oldest.
+        conn.execute_batch(
+            "INSERT INTO artwork (hash, mime, byte_size)
+               VALUES ('h1', 'image/jpeg', 1), ('h2', 'image/jpeg', 1), ('h3', 'image/jpeg', 1),
+                      ('h4', 'image/jpeg', 1);
+             INSERT INTO artist_artwork (artist_key, kind, artwork_hash)
+               VALUES ('Tori Amos', 'portrait', 'h1');
+             INSERT INTO artist_artwork (artist_key, kind, artwork_hash)
+               VALUES ('Tori  Amos', 'portrait', 'h2');
+             INSERT INTO artist_artwork (artist_key, kind, artwork_hash)
+               VALUES (' Low', 'portrait', 'h3');
+             INSERT INTO artist_artwork (artist_key, kind, artwork_hash)
+               VALUES ('Low', 'portrait', 'h4');
+             DELETE FROM change_log WHERE entity_id = 'Low:portrait';",
+        )
+        .unwrap();
+
+        run(&conn, None).unwrap();
+
+        assert_eq!(
+            links(&conn, "artist_artwork", "artist_key"),
+            vec![
+                ("Low".into(), "portrait".into(), "h3".into()),
+                ("Tori Amos".into(), "portrait".into(), "h2".into()),
+            ]
+        );
     }
 
     #[test]

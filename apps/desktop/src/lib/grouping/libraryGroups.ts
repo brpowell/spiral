@@ -97,10 +97,36 @@ function resolveTracks(
   return tracks;
 }
 
+/**
+ * An artist's tracks for display and "Play all": album by album (by title,
+ * so same-titled albums stay apart by key), then disc, track number and title.
+ * Rust returns them in library order, which keeps neither discs nor albums
+ * together.
+ */
+function sortArtistTracks(
+  tracks: Track[],
+  albumOf: (track: Track) => Album | undefined,
+): Track[] {
+  const position = (n: number | null | undefined) =>
+    n ?? Number.MAX_SAFE_INTEGER;
+  return [...tracks].sort((a, b) => {
+    const albumA = albumOf(a);
+    const albumB = albumOf(b);
+    return (
+      compareLocalized(albumA?.title ?? "", albumB?.title ?? "") ||
+      (albumA?.key ?? "").localeCompare(albumB?.key ?? "") ||
+      (a.discNumber ?? 1) - (b.discNumber ?? 1) ||
+      position(a.trackNumber) - position(b.trackNumber) ||
+      compareLocalized(a.title, b.title)
+    );
+  });
+}
+
 function buildArtists(
   groups: ArtistGroupPayload[],
   trackIds: TrackId[],
   byId: ReadonlyMap<TrackListId, Track>,
+  albumOf: (track: Track) => Album | undefined,
 ): Artist[] {
   return groups.map((group) => ({
     key: group.key,
@@ -109,7 +135,10 @@ function buildArtists(
     // Artist portraits are applied separately (applyArtistImages); an artist
     // without one shows the placeholder, never album art.
     artPath: null,
-    tracks: resolveTracks(group.tracks, trackIds, byId),
+    tracks: sortArtistTracks(
+      resolveTracks(group.tracks, trackIds, byId),
+      albumOf,
+    ),
   }));
 }
 
@@ -153,8 +182,19 @@ export function buildLibraryGroups(
       tracks,
     };
   });
-  const discography = buildArtists(payload.discography, trackIds, byId);
-  const performers = buildArtists(payload.performers, trackIds, byId);
+  const albumByTrack = new Map<TrackListId, Album>();
+  trackIds.forEach((id, index) => {
+    const album = albums[payload.trackAlbums[index]];
+    if (album) albumByTrack.set(id, album);
+  });
+  const albumOf = (track: Track) => albumByTrack.get(track.id);
+  const discography = buildArtists(
+    payload.discography,
+    trackIds,
+    byId,
+    albumOf,
+  );
+  const performers = buildArtists(payload.performers, trackIds, byId, albumOf);
 
   const trackKeys = new Map<TrackId, TrackGroupKeys>();
   trackIds.forEach((id, index) => {

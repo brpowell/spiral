@@ -123,6 +123,77 @@ describe("buildLibraryGroups", () => {
   });
 });
 
+describe("artist tracks", () => {
+  // Rust hands an artist's tracks back in library order: here discs and
+  // albums interleave.
+  const library = [
+    track("b2-1", { title: "b2-1", discNumber: 2, trackNumber: 1 }),
+    track("a-2", { title: "a-2", trackNumber: 2 }),
+    track("b1-1", { title: "b1-1", discNumber: 1, trackNumber: 1 }),
+    track("a-1", { title: "a-1", trackNumber: 1 }),
+    track("b1-2", { title: "b1-2", discNumber: 1, trackNumber: 2 }),
+    track("c-1", { title: "c-1", trackNumber: 1 }),
+    track("c-x", { title: "c-x", trackNumber: 1 }),
+  ];
+  const ids = library.map((t) => t.id);
+  const album = (
+    key: string,
+    title: string,
+    artistKey: string,
+    tracks: number[],
+  ) => ({
+    key,
+    title,
+    artist: artistKey,
+    artistKey,
+    year: null,
+    artTrack: null,
+    tracks,
+  });
+  const grouping: LibraryGroupingPayload = {
+    rulesVersion: 1,
+    trackIds: ids,
+    albums: [
+      album("B Side\0Z", "B Side", "Z", [2, 4, 0]),
+      album("A Side\0Z", "A Side", "Z", [3, 1]),
+      // Same title as "A Side" by another album artist.
+      album("A Side\0W", "A Side", "W", [5, 6]),
+    ],
+    discography: [
+      { key: "Z", name: "Z", tracks: [0, 1, 2, 3, 4] },
+      { key: "W", name: "W", tracks: [5, 6] },
+    ],
+    performers: [{ key: "P", name: "P", tracks: [0, 5, 1, 2, 6, 3, 4] }],
+    trackAlbums: [0, 1, 0, 1, 0, 2, 2],
+    trackPerformers: [[0], [0], [0], [0], [0], [0], [0]],
+  };
+  const titles = (tracks: Track[]) => tracks.map((t) => t.title);
+
+  it("keeps a discography artist's albums and discs in order", () => {
+    const groups = buildLibraryGroups(grouping, library);
+    expect(titles(groups.discographyByKey.get("Z")!.tracks)).toEqual([
+      "a-1",
+      "a-2",
+      "b1-1",
+      "b1-2",
+      "b2-1",
+    ]);
+  });
+
+  it("keeps same-titled albums apart for a performer", () => {
+    const groups = buildLibraryGroups(grouping, library);
+    expect(titles(groups.performersByKey.get("P")!.tracks)).toEqual([
+      "c-1",
+      "c-x",
+      "a-1",
+      "a-2",
+      "b1-1",
+      "b1-2",
+      "b2-1",
+    ]);
+  });
+});
+
 describe("tracksShareAlbum", () => {
   it("compares the tracks' album keys", () => {
     const groups = buildLibraryGroups(payload(), library);

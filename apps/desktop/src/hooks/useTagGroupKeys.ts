@@ -25,7 +25,9 @@ export function useTagGroupKeys(
       })),
     [tracks],
   );
-  const tagsKey = JSON.stringify(tags);
+  // The tags and the ids they belong to, by value: the same disc in another
+  // drive has the same tags but other ids.
+  const tagsKey = JSON.stringify([tracks.map((track) => track.id), tags]);
   const [keys, setKeys] = useState(EMPTY);
 
   useEffect(() => {

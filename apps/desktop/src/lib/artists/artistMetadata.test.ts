@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { Track } from "@/types/track";
 import { normalizeArtistName } from "./artistNames";
 import {
@@ -8,7 +8,13 @@ import {
   artistToForm,
   buildTrackArtistMetadata,
   type ArtistEditorForm,
+  artistKeyAfterSave,
 } from "./artistMetadata";
+import { getGroupingKeys } from "@/lib/tauri";
+
+vi.mock("@/lib/tauri", () => ({
+  getGroupingKeys: vi.fn(),
+}));
 
 const ARTIST_A = "a74b1b3a-d5ba-4d8a-b656-e59347b6780e";
 const ARTIST_B = "89ad4ac3-39f7-470e-963a-56509c546377";
@@ -532,5 +538,40 @@ describe("artistMetadataSaveTargets", () => {
       { id: "1", scope: "owned" },
       { id: "2", scope: "appearance" },
     ]);
+  });
+});
+
+describe("artistKeyAfterSave", () => {
+  const UNKNOWN = "\u0001unknown";
+  const form = (name: string) => ({ name, artistMbid: "" });
+
+  it("keys a new name whole, from Rust", async () => {
+    vi.mocked(getGroupingKeys).mockResolvedValue([
+      {
+        albumKey: "x",
+        albumTitle: null,
+        albumArtistKey: "A; B",
+        albumArtist: "A; B",
+        performers: [],
+      },
+    ]);
+    await expect(
+      artistKeyAfterSave("Old", form("A;  B"), form("Old")),
+    ).resolves.toBe("A; B");
+    expect(getGroupingKeys).toHaveBeenCalledWith([
+      { album: null, artist: null, albumArtist: "A;  B" },
+    ]);
+  });
+
+  it("keeps the key, the unknown artist's too, when the name is unchanged", async () => {
+    vi.mocked(getGroupingKeys).mockClear();
+    await expect(
+      artistKeyAfterSave(
+        UNKNOWN,
+        form("Unknown Artist"),
+        form("Unknown Artist"),
+      ),
+    ).resolves.toBe(UNKNOWN);
+    expect(getGroupingKeys).not.toHaveBeenCalled();
   });
 });

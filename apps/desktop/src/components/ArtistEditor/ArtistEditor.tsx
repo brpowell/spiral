@@ -17,6 +17,7 @@ import { artistArtCacheKey, applyArtistImages } from "@/lib/artists/artistArt";
 import { refreshArtDisplay } from "@/lib/art/artDisplayCache";
 import {
   artistFormsEqual,
+  artistKeyAfterSave,
   artistMetadataSaveTargets,
   artistMbidPlaceholder,
   artistToForm,
@@ -34,7 +35,6 @@ import {
   cacheArtFromFile,
   cacheArtFromUrl,
   fetchArtistArt,
-  getGroupingKeys,
   pickImageFile,
   writeTrackMetadata,
 } from "@/lib/tauri";
@@ -410,12 +410,7 @@ export function ArtistEditor() {
 
     const oldKey = editingArtistKey;
     const browseMode = editingArtistBrowseMode;
-    // The artist's key once renamed: the name as Rust keys it (whole, not
-    // split into performers), as either browse mode keys a single name.
-    const [renamed] = await getGroupingKeys([
-      { album: null, artist: null, albumArtist: form.name },
-    ]);
-    const newKey = renamed.albumArtistKey;
+    const newKey = await artistKeyAfterSave(oldKey, form, originalForm);
     const nameChanged = form.name !== originalForm.name;
     const mbidChanged = form.artistMbid !== originalForm.artistMbid;
     const metadataChanged = nameChanged || mbidChanged;
@@ -475,6 +470,14 @@ export function ArtistEditor() {
         }
 
         if (updated.length > 0) {
+          // Navigation follows in the same update as the library, so the
+          // page never looks up a key the re-group has already dropped.
+          if (
+            updated.length === saveTargets.length &&
+            useNavigationStore.getState().artistKey === oldKey
+          ) {
+            useNavigationStore.setState({ artistKey: newKey });
+          }
           updateTracksInLibrary(updated);
         }
 
@@ -518,9 +521,6 @@ export function ArtistEditor() {
         }
       }
 
-      if (useNavigationStore.getState().artistKey === oldKey) {
-        useNavigationStore.setState({ artistKey: newKey });
-      }
       closeArtistEditor();
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);

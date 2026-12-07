@@ -15,6 +15,7 @@ import {
 } from "@/hooks/useCancellableBulkSave";
 import {
   albumFormsEqual,
+  albumKeyAfterSave,
   albumMixedFieldPlaceholder,
   albumToForm,
   buildTrackAlbumMetadata,
@@ -33,7 +34,6 @@ import {
 import {
   cacheArtFromFile,
   cacheArtFromUrl,
-  getGroupingKeys,
   getMusicBrainzEntity,
   getOrFetchMusicBrainzEntity,
   pickImageFile,
@@ -487,6 +487,10 @@ export function AlbumEditor() {
     let sharedArtPath: string | null | undefined;
 
     try {
+      // The album's key once its tags are saved, known before they are, so
+      // navigation can follow in the same update as the library (a re-group
+      // that lands first would otherwise close the page).
+      const newKey = await albumKeyAfterSave(tracks[0], form);
       const identityChanged =
         form.title !== originalForm.title ||
         form.artist !== originalForm.artist;
@@ -546,6 +550,12 @@ export function AlbumEditor() {
       }
 
       if (updated.length > 0) {
+        if (
+          updated.length === tracks.length &&
+          useNavigationStore.getState().albumKey === oldKey
+        ) {
+          useNavigationStore.setState({ albumKey: newKey });
+        }
         updateTracksInLibrary(updated);
         if (artChanged) {
           refreshArtDisplay([
@@ -578,11 +588,6 @@ export function AlbumEditor() {
         return;
       }
 
-      const [newKeys] = await getGroupingKeys([updated[0]]);
-      const newKey = newKeys.albumKey;
-      if (useNavigationStore.getState().albumKey === oldKey) {
-        useNavigationStore.setState({ albumKey: newKey });
-      }
       showTagWriteSavedToast(updated.length);
       closeAlbumEditor();
     } catch (err) {
