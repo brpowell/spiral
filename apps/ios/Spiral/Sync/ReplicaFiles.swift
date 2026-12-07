@@ -2,11 +2,12 @@ import CryptoKit
 import Foundation
 import SpiralCore
 
-/// Where replicas live: `Application Support/Replica/library-<device id>.sqlite`,
+/// Where replicas live: `Application Support/Replica/library-<replica id>.sqlite`,
 /// with SQLite's `-wal` and `-shm` beside it. The folder is excluded from
 /// backups, since a snapshot from the host can always rebuild it.
 ///
-/// Each pairing has its own file. A replica can still be applying or reading
+/// Each pairing has its own file, named by `SavedHost.replicaId` (made on the
+/// phone per pairing: the host reuses the device id). A replica can still be applying or reading
 /// when the user forgets the host or pairs again, and SQLite removes its
 /// `-wal` and `-shm` by path when it closes; with one shared path it would
 /// remove the new replica's. Removing another pairing's files only unlinks
@@ -17,20 +18,20 @@ struct ReplicaFiles: Sendable {
     static let standard = ReplicaFiles(
         folder: URL.applicationSupportDirectory.appending(path: "Replica", directoryHint: .isDirectory))
 
-    /// The replica of the pairing that gave this device `deviceId`.
-    func database(for deviceId: String) -> URL {
-        folder.appending(path: "library-\(Self.fileSafe(deviceId)).sqlite")
+    /// The replica of the pairing with this `replicaId`.
+    func database(for replicaId: String) -> URL {
+        folder.appending(path: "library-\(Self.fileSafe(replicaId)).sqlite")
     }
 
-    /// Opens the replica of `deviceId`, creating the folder (excluded from
-    /// backups) and removing other pairings' files first.
-    func open(for deviceId: String) throws -> Replica {
+    /// Opens the replica of the pairing with this `replicaId`, creating the
+    /// folder (excluded from backups) and removing other pairings' files first.
+    func open(for replicaId: String) throws -> Replica {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         var excluded = URLResourceValues()
         excluded.isExcludedFromBackup = true
         var folder = folder
         try folder.setResourceValues(excluded)
-        let database = database(for: deviceId)
+        let database = database(for: replicaId)
         removeAll(except: database.lastPathComponent)
         return try Replica.open(path: database.path(percentEncoded: false))
     }
@@ -47,7 +48,7 @@ struct ReplicaFiles: Sendable {
         }
     }
 
-    /// The id as is when it's a plain one (the host's are UUIDs), else its
+    /// The id as is when it's a plain one (ours are UUIDs), else its
     /// SHA-256, so it can't name another path.
     static func fileSafe(_ id: String) -> String {
         if (1...64).contains(id.count),

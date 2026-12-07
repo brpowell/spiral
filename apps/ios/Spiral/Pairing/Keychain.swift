@@ -8,6 +8,39 @@ struct SavedHost: Codable, Equatable {
     var token: String
     var hostName: String
     var libraryId: String
+    /// Made on this phone for each pairing; it names the replica's file. The
+    /// host gives the same install the same `deviceId` when it pairs again, so
+    /// that can't tell two pairings apart, and a pairing's replica must never
+    /// share a path with an earlier one that may still be closing.
+    var replicaId: String
+
+    init(
+        addresses: HostAddresses, deviceId: String, token: String, hostName: String, libraryId: String,
+        replicaId: String = UUID().uuidString
+    ) {
+        self.addresses = addresses
+        self.deviceId = deviceId
+        self.token = token
+        self.hostName = hostName
+        self.libraryId = libraryId
+        self.replicaId = replicaId
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case addresses, deviceId, token, hostName, libraryId, replicaId
+    }
+
+    init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        addresses = try values.decode(HostAddresses.self, forKey: .addresses)
+        deviceId = try values.decode(String.self, forKey: .deviceId)
+        token = try values.decode(String.self, forKey: .token)
+        hostName = try values.decode(String.self, forKey: .hostName)
+        libraryId = try values.decode(String.self, forKey: .libraryId)
+        // Saved before pairings had their own id: its replica was named by
+        // the device id, so keep using that until the next pairing.
+        replicaId = try values.decodeIfPresent(String.self, forKey: .replicaId) ?? deviceId
+    }
 }
 
 /// The saved host, as one generic password item that stays on this device.

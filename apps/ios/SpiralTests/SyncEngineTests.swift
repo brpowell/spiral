@@ -352,12 +352,20 @@ final class ReplicaFilesTests: XCTestCase {
         }
     }
 
-    /// Pairing again while the old replica is still applying a snapshot: the
-    /// new replica must come out whole, and the old one must finish without
-    /// touching it.
+    /// Pairing the same computer again while the old replica is still
+    /// applying a snapshot. The host keeps the device id, so both pairings
+    /// have it; the new replica must still come out whole, and the old one
+    /// must finish without touching it.
     func testPairingAgainDuringAnApplyLeavesTheNewReplicaWhole() async throws {
+        let addresses = HostAddresses(hosts: ["10.0.0.5"], port: 1, pin: Data(count: 32), localName: nil)
+        let first = SavedHost(addresses: addresses, deviceId: "same", token: "t1", hostName: "Mac", libraryId: "lib-1")
+        let second = SavedHost(addresses: addresses, deviceId: "same", token: "t2", hostName: "Mac", libraryId: "lib-1")
+        XCTAssertEqual(first.deviceId, second.deviceId)
+        XCTAssertNotEqual(first.replicaId, second.replicaId)
+
         let files = ReplicaFiles(folder: folder)
-        var old: Replica? = try files.open(for: "old")
+        XCTAssertNotEqual(files.database(for: first.replicaId), files.database(for: second.replicaId))
+        var old: Replica? = try files.open(for: first.replicaId)
         let oldHost = FakeTransport()
         await oldHost.hold()
         let oldEngine = SyncEngine(replica: old!, transport: oldHost)
@@ -366,7 +374,7 @@ final class ReplicaFilesTests: XCTestCase {
 
         // Forget, then pair again, as AppModel does, while the old sync waits.
         files.delete()
-        let new = try files.open(for: "new")
+        let new = try files.open(for: second.replicaId)
         let newResult = try await SyncEngine(replica: new, transport: FakeTransport()).sync()
         XCTAssertEqual(newResult, .snapshot(
             reason: .neverSynced, cursor: SyncCursor(libraryId: "lib-1", rev: 5), bytes: snapshotFixture.count))
@@ -377,12 +385,23 @@ final class ReplicaFilesTests: XCTestCase {
         old = nil
 
         // The new replica, opened again from disk, still has everything.
-        let reopened = try Replica.open(path: files.database(for: "new").path(percentEncoded: false))
+        let reopened = try Replica.open(path: files.database(for: second.replicaId).path(percentEncoded: false))
         XCTAssertEqual(try reopened.cursor(), SyncCursor(libraryId: "lib-1", rev: 5))
         XCTAssertEqual(try reopened.tracks().count, 5)
         XCTAssertEqual(try new.tracks().count, 5)
         let names = try FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false))
-        XCTAssertFalse(names.contains { $0.hasPrefix("library-old") }, "\(names)")
+        XCTAssertTrue(names.allSatisfy { $0.hasPrefix("library-\(second.replicaId)") }, "\(names)")
+    }
+
+    func testAHostSavedBeforeReplicaIdsKeepsItsFile() throws {
+        let legacy = Data("""
+            {"addresses":{"hosts":["10.0.0.5"],"port":1,"pin":"\(Data(count: 32).base64EncodedString())"},
+             "deviceId":"dev-1","token":"t","hostName":"Mac","libraryId":"l"}
+            """.utf8)
+        let host = try JSONDecoder().decode(SavedHost.self, from: legacy)
+        XCTAssertEqual(host.replicaId, "dev-1")
+        let saved = try JSONDecoder().decode(SavedHost.self, from: JSONEncoder().encode(host))
+        XCTAssertEqual(saved, host)
     }
 
     func testOpeningRemovesOtherPairingsFiles() throws {

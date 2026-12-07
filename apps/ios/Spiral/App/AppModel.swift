@@ -32,7 +32,10 @@ final class AppModel {
             forgetLibrary()
             return
         }
-        if let session, session.host.deviceId == host.deviceId,
+        // The same pairing with new addresses or a new token. Pairing again
+        // (even with the same computer, which keeps the device id) is a new
+        // replica.
+        if let session, session.host.replicaId == host.replicaId,
            session.host.addresses.pin == host.addresses.pin {
             session.update(host)
             return
@@ -40,7 +43,7 @@ final class AppModel {
         // A new pairing: whatever was there belonged to the old one.
         if session != nil { forgetLibrary() }
         do {
-            let replica = try files.open(for: host.deviceId)
+            let replica = try files.open(for: host.replicaId)
             let session = LibrarySession(host: host, replica: replica)
             session.onRemoved = { [weak self] in self?.hostRemoved() }
             self.session = session
