@@ -59,7 +59,9 @@ final class ScannerController: UIViewController, AVCaptureMetadataOutputObjectsD
         preview.videoGravity = .resizeAspectFill
         preview.frame = view.bounds
         view.layer.insertSublayer(preview, at: 0)
-        DispatchQueue.global(qos: .userInitiated).async { self.session.startRunning() }
+        // `startRunning` blocks, so off the main thread. The session is thread-safe.
+        let session = SendableCaptureSession(session)
+        DispatchQueue.global(qos: .userInitiated).async { session.value.startRunning() }
     }
 
     override func viewDidLayoutSubviews() {
@@ -69,22 +71,35 @@ final class ScannerController: UIViewController, AVCaptureMetadataOutputObjectsD
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        DispatchQueue.global(qos: .userInitiated).async { self.session.stopRunning() }
+        let session = SendableCaptureSession(session)
+        DispatchQueue.global(qos: .userInitiated).async { session.value.stopRunning() }
     }
 
     private func show(_ text: String) {
         message.text = text
     }
 
-    func metadataOutput(
+    /// AVFoundation calls this on the queue `configure` gave it, the main one.
+    nonisolated func metadataOutput(
         _ output: AVCaptureMetadataOutput,
         didOutput objects: [AVMetadataObject],
         from connection: AVCaptureConnection
     ) {
-        guard !done,
-              let code = objects.compactMap({ $0 as? AVMetadataMachineReadableCodeObject }).first?.stringValue
+        guard let code = objects.compactMap({ $0 as? AVMetadataMachineReadableCodeObject }).first?.stringValue
         else { return }
+        MainActor.assumeIsolated { found(code) }
+    }
+
+    private func found(_ code: String) {
+        guard !done else { return }
         done = true
         onCode?(code)
     }
+}
+
+/// `AVCaptureSession` is documented as thread-safe (Apple starts and stops it
+/// off the main thread in its own samples) but isn't marked `Sendable`.
+private struct SendableCaptureSession: @unchecked Sendable {
+    let value: AVCaptureSession
+    init(_ value: AVCaptureSession) { self.value = value }
 }

@@ -1,7 +1,11 @@
 import SwiftUI
 
-struct ContentView: View {
-    @StateObject private var model = PairingModel()
+/// Pairing with a computer, and the paired host: its status, connection check,
+/// library and Forget host.
+struct PairingView: View {
+    @ObservedObject var model: PairingModel
+    /// The paired host's library, once there is one.
+    var session: LibrarySession?
     @State private var pasted = ""
     @State private var scanning = false
 
@@ -20,17 +24,30 @@ struct ContentView: View {
                     }
                 }
 
+                if let session {
+                    LibraryStatusSection(session: session)
+                }
+
                 Section("Code") {
                     TextField("Device name", text: $model.deviceName)
                         .accessibilityIdentifier("deviceName")
                     Button("Scan a code") { scanning = true }
                         .disabled(model.isBusy)
+                    // Uses the code without showing it: it holds the pairing secret.
+                    PasteButton(payloadType: String.self) { strings in
+                        if let code = strings.first { Task { @MainActor in use(code) } }
+                    }
+                    .disabled(model.isBusy)
+                    .accessibilityIdentifier("pasteCode")
                     TextField("Or paste spiral://…", text: $pasted, axis: .vertical)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .font(.system(.footnote, design: .monospaced))
                         .accessibilityIdentifier("codeField")
-                    Button("Use pasted code") { use(pasted) }
+                    Button("Use pasted code") {
+                        use(pasted)
+                        pasted = ""
+                    }
                         .disabled(model.isBusy || pasted.isEmpty)
                         .accessibilityIdentifier("useCode")
                 }
@@ -52,7 +69,7 @@ struct ContentView: View {
                     }
                 }
             }
-            .navigationTitle("Spiral")
+            .navigationTitle(model.saved == nil ? "Spiral" : "Computer")
         }
         .sheet(isPresented: $scanning) {
             ScannerView { code in
@@ -67,7 +84,11 @@ struct ContentView: View {
     @ViewBuilder private var status: some View {
         switch model.phase {
         case .idle:
-            Text("Scan the code from Settings › Devices on your computer.")
+            if let saved = model.saved {
+                Text("Paired with \(saved.hostName).")
+            } else {
+                Text("Scan the code from Settings › Devices on your computer.")
+            }
         case .busy(let text):
             HStack { ProgressView(); Text(text) }
         case .waitingForConfirm(let text, let code):
@@ -88,12 +109,5 @@ struct ContentView: View {
 
     private func use(_ code: String) {
         Task { await model.handle(code: code) }
-    }
-}
-
-@main
-struct SpiralApp: App {
-    var body: some Scene {
-        WindowGroup { ContentView() }
     }
 }

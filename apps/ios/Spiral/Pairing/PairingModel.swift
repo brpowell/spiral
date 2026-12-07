@@ -14,7 +14,11 @@ final class PairingModel: ObservableObject {
     }
 
     @Published private(set) var phase = Phase.idle
-    @Published private(set) var saved: SavedHost?
+    @Published private(set) var saved: SavedHost? {
+        didSet { if saved != oldValue { onSavedChange?(saved) } }
+    }
+    /// Hears each change of the saved host: paired, new addresses, forgotten.
+    var onSavedChange: ((SavedHost?) -> Void)?
     @Published private(set) var log: [String] = []
     @Published var deviceName = UIDevice.current.name
 
@@ -322,6 +326,11 @@ final class PairingModel: ObservableObject {
         let hosts = addresses.hosts.joined(separator: ", ")
         let mdns = addresses.localName.map { ", \($0)" } ?? ""
         return "\(hosts) port \(addresses.port)\(mdns), pin \(base64url(addresses.pin).prefix(8))…"
+    }
+
+    /// The host refused the saved token (sync found out).
+    func showRemoved() {
+        failRemoved()
     }
 
     private func failRemoved() {

@@ -1,0 +1,171 @@
+import SpiralCore
+import SwiftUI
+
+/// The library, one tab per list, plus the computer it comes from.
+struct LibraryTabs: View {
+    let session: LibrarySession
+    @ObservedObject var pairing: PairingModel
+
+    var body: some View {
+        // `.tabItem` rather than `Tab`, which needs iOS 18.
+        TabView {
+            LibraryStack(session: session) { AlbumsView(library: session.library) }
+                .tabItem { Label("Albums", systemImage: "square.stack") }
+            LibraryStack(session: session) { ArtistsView(library: session.library) }
+                .tabItem { Label("Artists", systemImage: "music.mic") }
+            LibraryStack(session: session) { PlaylistsView(library: session.library) }
+                .tabItem { Label("Playlists", systemImage: "music.note.list") }
+            LibraryStack(session: session) { SongsView(library: session.library) }
+                .tabItem { Label("Songs", systemImage: "music.note") }
+            PairingView(model: pairing, session: session)
+                .tabItem { Label("Computer", systemImage: "desktopcomputer") }
+        }
+    }
+}
+
+/// A tab's navigation stack: the sync status in the toolbar, pull to refresh,
+/// and a placeholder until the first sync has filled the replica.
+struct LibraryStack<Content: View>: View {
+    let session: LibrarySession
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if session.library.hasLibrary {
+                    content()
+                } else {
+                    FirstSyncView(session: session)
+                }
+            }
+            .refreshable { await session.sync() }
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) { SyncStatusMenu(session: session) }
+            }
+            .navigationDestination(for: AlbumRoute.self) { route in
+                AlbumDetailView(library: session.library, albumKey: route.key)
+            }
+            .navigationDestination(for: ArtistRoute.self) { route in
+                ArtistDetailView(library: session.library, artist: route.artist)
+            }
+            .navigationDestination(for: PlaylistRoute.self) { route in
+                PlaylistDetailView(library: session.library, playlistId: route.id)
+            }
+        }
+    }
+}
+
+struct AlbumRoute: Hashable { let key: String }
+struct ArtistRoute: Hashable { let artist: ArtistInfo }
+struct PlaylistRoute: Hashable { let id: String }
+
+/// Shown before the replica has a library.
+struct FirstSyncView: View {
+    let session: LibrarySession
+
+    var body: some View {
+        switch session.status {
+        case .failed(let failure):
+            ContentUnavailableView {
+                Label("Couldn't Sync", systemImage: "exclamationmark.triangle")
+            } description: {
+                Text(SyncStatusText.failure(failure, host: session.host.hostName))
+            } actions: {
+                Button("Try Again") { Task { await session.sync() } }
+            }
+        default:
+            ContentUnavailableView {
+                Label("Syncing Your Library", systemImage: "arrow.triangle.2.circlepath")
+            } description: {
+                Text("Copying the library from \(session.host.hostName).")
+            } actions: {
+                ProgressView()
+            }
+        }
+    }
+}
+
+enum SyncStatusText {
+    /// `brief` for the toolbar menu, whose lines are short.
+    static func failure(_ failure: SyncFailure, host: String, brief: Bool = false) -> String {
+        switch failure {
+        case .unreachable where brief:
+            String(localized: "Can't reach \(host)")
+        case .unreachable:
+            String(localized: "Can't reach \(host). Check that both are on the same network.")
+        case .busy:
+            String(localized: "\(host) is busy. Trying again shortly.")
+        case .removed:
+            String(localized: "\(host) no longer accepts this phone.")
+        case .other(let message):
+            String(localized: "Sync failed: \(message)")
+        }
+    }
+
+    static func lastSynced(_ date: Date?) -> String {
+        guard let date else { return String(localized: "Not synced yet") }
+        return String(localized: "Synced \(date.formatted(.relative(presentation: .named)))")
+    }
+}
+
+/// The toolbar's sync state: a spinner while syncing, a warning after a
+/// failure, else a quiet icon. Its menu says when it last synced and syncs now.
+struct SyncStatusMenu: View {
+    let session: LibrarySession
+
+    var body: some View {
+        Menu {
+            switch session.status {
+            case .failed(let failure):
+                Text(SyncStatusText.failure(failure, host: session.host.hostName, brief: true))
+            case .syncing:
+                Text("Syncing…")
+            case .idle:
+                EmptyView()
+            }
+            Text(SyncStatusText.lastSynced(session.lastSynced))
+            Button("Sync Now", systemImage: "arrow.clockwise") { Task { await session.sync() } }
+                .disabled(session.status == .syncing)
+        } label: {
+            switch session.status {
+            case .syncing:
+                ProgressView().accessibilityLabel("Syncing")
+            case .failed:
+                Image(systemName: "exclamationmark.arrow.triangle.2.circlepath")
+                    .foregroundStyle(.orange)
+                    .accessibilityLabel("Sync failed")
+            case .idle:
+                Image(systemName: "arrow.triangle.2.circlepath")
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel("Synced")
+            }
+        }
+        .accessibilityIdentifier("syncStatus")
+    }
+}
+
+/// The Computer tab's library summary.
+struct LibraryStatusSection: View {
+    let session: LibrarySession
+
+    var body: some View {
+        Section("Library") {
+            LabeledContent("Songs", value: session.library.songs.count.formatted())
+            LabeledContent("Albums", value: session.library.albums.count.formatted())
+            switch session.status {
+            case .syncing:
+                HStack { ProgressView(); Text("Syncing…") }
+            case .failed(let failure):
+                Label(SyncStatusText.failure(failure, host: session.host.hostName),
+                      systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.orange)
+            case .idle:
+                TimelineView(.periodic(from: .now, by: 30)) { _ in
+                    Text(SyncStatusText.lastSynced(session.lastSynced))
+                }
+            }
+            Button("Sync Now") { Task { await session.sync() } }
+                .disabled(session.status == .syncing)
+        }
+    }
+}

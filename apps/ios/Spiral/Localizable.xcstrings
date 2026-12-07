@@ -1,0 +1,51 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "%lld songs": {
+      "comment": "A song count under an artist or playlist name.",
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld song"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld songs"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Unknown Album": {
+      "comment": "Shown for tracks with no album tag, in place of an album title.",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unknown Album"
+          }
+        }
+      }
+    },
+    "Unknown Artist": {
+      "comment": "Shown for tracks with no artist tag, in place of an artist name.",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unknown Artist"
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}

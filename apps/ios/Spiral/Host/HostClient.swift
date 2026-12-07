@@ -33,11 +33,12 @@ struct PairClaim: Equatable {
     }
 }
 
-/// `HostState` in `libs/sync/src/protocol.rs`.
-struct HostState: Decodable {
+/// `HostState` in `libs/sync/src/protocol.rs`, the body of `GET /v1/sync/state`.
+/// Only this small answer is decoded here; catalog bodies go to the replica as bytes.
+struct SyncStateResponse: Decodable, Equatable {
     let libraryId: String
-    let rev: Int64
-    let oldestRev: Int64
+    let rev: UInt64
+    let oldestRev: UInt64
 
     enum CodingKeys: String, CodingKey {
         case libraryId = "library_id", rev, oldestRev = "oldest_rev"
@@ -84,8 +85,10 @@ enum HostError: Error {
     case pairRefused(PairRefusedReason)
 }
 
-/// Talks to one host, trusting only the key with `pin`.
-final class HostClient {
+/// Talks to one host, trusting only the key with `pin`. Immutable, so tasks
+/// may share it: the delegate locks its own state and `URLSession` is
+/// thread-safe.
+final class HostClient: Sendable {
     let delegate: PinningDelegate
     private let session: URLSession
 
@@ -119,7 +122,25 @@ final class HostClient {
         json: [String: String]? = nil,
         timeout: TimeInterval
     ) async throws -> (Int, Data) {
-        var request = URLRequest(url: base.appending(path: path))
+        let (response, data) = try await request(
+            method, path, to: base, token: token, json: json, timeout: timeout)
+        return (response.statusCode, data)
+    }
+
+    /// One request, with the response's headers. Task cancellation cancels it
+    /// (it then throws `HostError.unreachable` with `URLError.cancelled`).
+    func request(
+        _ method: String,
+        _ path: String,
+        query: [URLQueryItem] = [],
+        to base: URL,
+        token: String? = nil,
+        json: [String: String]? = nil,
+        timeout: TimeInterval
+    ) async throws -> (HTTPURLResponse, Data) {
+        var url = base.appending(path: path)
+        if !query.isEmpty { url.append(queryItems: query) }
+        var request = URLRequest(url: url)
         request.httpMethod = method
         request.timeoutInterval = timeout
         if let token {
@@ -131,7 +152,7 @@ final class HostClient {
         }
         do {
             let (data, response) = try await session.data(for: request)
-            return ((response as! HTTPURLResponse).statusCode, data)
+            return (response as! HTTPURLResponse, data)
         } catch let error as URLError {
             throw HostError.unreachable(error)
         }
@@ -195,10 +216,10 @@ final class HostClient {
         try await send("DELETE", "/v1/devices/self", to: base, token: token, timeout: 10).0
     }
 
-    func syncState(_ base: URL, token: String, timeout: TimeInterval = 10) async throws -> HostState {
+    func syncState(_ base: URL, token: String, timeout: TimeInterval = 10) async throws -> SyncStateResponse {
         let (status, body) = try await send("GET", "/v1/sync/state", to: base, token: token, timeout: timeout)
         guard status == 200 else { throw HostError.status(status, Self.message(body)) }
-        return try JSONDecoder().decode(HostState.self, from: body)
+        return try JSONDecoder().decode(SyncStateResponse.self, from: body)
     }
 
     static func message(_ body: Data) -> String {

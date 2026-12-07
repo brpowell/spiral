@@ -1,0 +1,137 @@
+import Foundation
+import SpiralCore
+
+/// Why a request to the paired host failed, as sync and artwork see it.
+enum TransportError: Error, Equatable {
+    /// No answer at any saved address: no route, refused, timed out, or a key
+    /// other than the pinned one.
+    case unreachable(String)
+    /// 401 or 403: the host no longer accepts this device's token.
+    case unauthorized
+    /// 429, or 503 `busy`: try again after this many seconds.
+    case busy(retryAfter: TimeInterval)
+    /// Any other answer than the one asked for.
+    case status(Int, String)
+    /// The request was cancelled (a cell scrolled away, the host was forgotten).
+    case cancelled
+}
+
+/// What the sync engine needs from the host. Bodies stay bytes: the replica
+/// reads them, Swift never decodes the catalog.
+protocol SyncTransport: Sendable {
+    /// `GET /v1/sync/state`.
+    func syncState() async throws(TransportError) -> HostState
+    /// `GET /v1/sync/snapshot`.
+    func snapshot() async throws(TransportError) -> Data
+    /// `GET /v1/sync/changes?library_id=&since=`.
+    func changes(libraryId: String, since: UInt64) async throws(TransportError) -> Data
+}
+
+/// What artwork needs from the host.
+protocol ArtworkTransport: Sendable {
+    /// `GET /v1/artwork/{hash}?max=N`.
+    func artwork(hash: String, max: Int) async throws(TransportError) -> Data
+}
+
+/// The paired host over pinned TLS with this device's bearer token. Tries the
+/// saved addresses in order and keeps the first that answers, as
+/// `libs/host-api/README.md` › Reconnecting describes. One `URLSession` for
+/// everything, so sync and artwork share connections (HTTP/2) and stay within
+/// the host's per-device connection limit.
+actor HostTransport: SyncTransport, ArtworkTransport {
+    private var host: SavedHost
+    private var client: HostClient
+    /// The address that last answered.
+    private var base: URL?
+
+    init(host: SavedHost) {
+        self.host = host
+        client = HostClient(pin: host.addresses.pin)
+    }
+
+    /// New addresses or a new token for the same host (a reconnect). A new pin
+    /// is a new host: the app makes a new transport for it instead.
+    func update(_ host: SavedHost) {
+        if host.addresses.pin != self.host.addresses.pin {
+            client = HostClient(pin: host.addresses.pin)
+        }
+        if host.addresses != self.host.addresses { base = nil }
+        self.host = host
+    }
+
+    func syncState() async throws(TransportError) -> HostState {
+        let body = try await get("/v1/sync/state", timeout: 10)
+        guard let state = try? JSONDecoder().decode(SyncStateResponse.self, from: body) else {
+            throw .status(200, "unreadable sync state")
+        }
+        return HostState(libraryId: state.libraryId, rev: state.rev, oldestRev: state.oldestRev)
+    }
+
+    func snapshot() async throws(TransportError) -> Data {
+        // The timeout is between packets, not for the whole body.
+        try await get("/v1/sync/snapshot", timeout: 60)
+    }
+
+    func changes(libraryId: String, since: UInt64) async throws(TransportError) -> Data {
+        try await get(
+            "/v1/sync/changes",
+            query: [URLQueryItem(name: "library_id", value: libraryId),
+                    URLQueryItem(name: "since", value: String(since))],
+            timeout: 30)
+    }
+
+    func artwork(hash: String, max: Int) async throws(TransportError) -> Data {
+        try await get("/v1/artwork/\(hash)", query: [URLQueryItem(name: "max", value: String(max))], timeout: 20)
+    }
+
+    /// A GET at the address that last answered, else at each saved address in
+    /// turn. Only a request that never got an answer moves on to the next one.
+    private func get(_ path: String, query: [URLQueryItem] = [], timeout: TimeInterval) async throws(TransportError) -> Data {
+        let saved = host.addresses.hosts.map { HostClient.baseURL(host: $0, port: host.addresses.port) }
+        let candidates = base.map { last in [last] + saved.filter { $0 != last } } ?? saved
+        var lastError = "no addresses"
+        for url in candidates {
+            // A fresh address gets a short timeout so a dead one doesn't hold up the next.
+            let wait = url == base ? timeout : min(timeout, 6)
+            do {
+                let (response, data) = try await client.request(
+                    "GET", path, query: query, to: url, token: host.token, timeout: wait)
+                base = url
+                return try Self.check(response, data)
+            } catch let error as TransportError {
+                throw error
+            } catch HostError.unreachable(let error) {
+                if error.code == .cancelled || Task.isCancelled { throw .cancelled }
+                lastError = error.localizedDescription
+                if url == base { base = nil }
+            } catch {
+                lastError = error.localizedDescription
+            }
+        }
+        if client.delegate.sawOtherKey {
+            throw .unreachable("Something answered with a different key than the paired computer's.")
+        }
+        throw .unreachable(lastError)
+    }
+
+    /// The body of a 200, else the error its status means.
+    static func check(_ response: HTTPURLResponse, _ data: Data) throws(TransportError) -> Data {
+        switch response.statusCode {
+        case 200:
+            return data
+        case 401, 403:
+            throw .unauthorized
+        case 429, 503:
+            throw .busy(retryAfter: retryAfter(response.value(forHTTPHeaderField: "Retry-After")))
+        case let status:
+            throw .status(status, HostClient.message(data))
+        }
+    }
+
+    /// `Retry-After` in seconds (the host sends seconds), kept between 1 s and
+    /// 5 min. A missing or unreadable value waits 5 s.
+    static func retryAfter(_ value: String?) -> TimeInterval {
+        guard let value, let seconds = Int(value.trimmingCharacters(in: .whitespaces)) else { return 5 }
+        return TimeInterval(min(max(seconds, 1), 300))
+    }
+}
