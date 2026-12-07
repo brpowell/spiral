@@ -1,58 +1,69 @@
 import { describe, expect, it } from "vitest";
-import { artistLinksForTrack } from "./trackNavigation";
-import type { Track } from "@/types/track";
+import type { TrackGroupKeys } from "@/lib/grouping/libraryGroups";
+import {
+  artistLinksForTrack,
+  hasNavigableAlbum,
+  isAlbumInLibrary,
+  linkableArtistKey,
+} from "./trackNavigation";
 
-function track(overrides: Partial<Track> & Pick<Track, "id">): Track {
+function keys(overrides: Partial<TrackGroupKeys> = {}): TrackGroupKeys {
   return {
-    id: overrides.id,
-    title: overrides.title ?? "Song",
-    artist: overrides.artist ?? null,
-    album: overrides.album ?? "Album",
-    albumArtist: overrides.albumArtist ?? null,
-    trackNumber: overrides.trackNumber ?? null,
-    totalTracks: null,
-    discNumber: overrides.discNumber ?? null,
-    totalDiscs: null,
-    year: overrides.year ?? null,
-    genre: overrides.genre ?? null,
-    durationSeconds: overrides.durationSeconds ?? 180,
-    sampleRate: overrides.sampleRate ?? null,
-    bitrate: overrides.bitrate ?? null,
-    codec: overrides.codec ?? null,
-    artPath: overrides.artPath ?? null,
-    filePath: overrides.filePath ?? `/music/${overrides.id}.mp3`,
-    dateAdded: overrides.dateAdded ?? "2024-01-01",
-    playCount: overrides.playCount ?? 0,
-    lastPlayedAt: overrides.lastPlayedAt ?? null,
-    rating: overrides.rating ?? 0,
+    albumKey: "Album\0Alice; Bob",
+    albumKnown: true,
+    albumArtistKey: "Alice; Bob",
+    albumArtistKnown: true,
+    performers: [
+      { key: "Alice", name: "Alice", known: true },
+      { key: "Bob", name: "Bob", known: true },
+    ],
+    ...overrides,
   };
 }
 
-describe("artistLinksForTrack", () => {
-  it("links each parsed performer separately", () => {
-    const links = artistLinksForTrack(track({ id: "1", artist: "Alice; Bob" }));
+const unknownArtist = {
+  albumArtistKey: "u",
+  albumArtistKnown: false,
+  performers: [{ key: "u", name: "Unknown Artist", known: false }],
+};
 
-    expect(links).toEqual([
+describe("artistLinksForTrack", () => {
+  it("links each performer Rust credits", () => {
+    expect(artistLinksForTrack(keys())).toEqual([
       { name: "Alice", key: "Alice", linkable: true },
       { name: "Bob", key: "Bob", linkable: true },
     ]);
   });
 
   it("respects library membership", () => {
-    const links = artistLinksForTrack(
-      track({ id: "1", artist: "Alice; Bob" }),
-      new Set(["Alice"]),
-    );
-
-    expect(links).toEqual([
+    expect(artistLinksForTrack(keys(), new Set(["Alice"]))).toEqual([
       { name: "Alice", key: "Alice", linkable: true },
       { name: "Bob", key: "Bob", linkable: false },
     ]);
   });
 
-  it("returns empty when track has no artist metadata", () => {
+  it("does not link the unknown artist or an unkeyed track", () => {
+    expect(artistLinksForTrack(keys(unknownArtist))).toEqual([]);
+    expect(artistLinksForTrack(undefined)).toEqual([]);
+  });
+});
+
+describe("album and artist navigation", () => {
+  it("links a known album only when the library has it", () => {
+    const albumKeys = new Set(["Album\0Alice; Bob"]);
+    expect(isAlbumInLibrary(keys(), albumKeys)).toBe(true);
+    expect(isAlbumInLibrary(keys(), new Set())).toBe(false);
+    expect(hasNavigableAlbum(keys({ albumKnown: false }))).toBe(false);
+  });
+
+  it("picks the artist page for the browse mode", () => {
+    const artistKeys = new Set(["Alice", "Alice; Bob"]);
+    expect(linkableArtistKey(keys(), artistKeys, "performers")).toBe("Alice");
+    expect(linkableArtistKey(keys(), artistKeys, "discography")).toBe(
+      "Alice; Bob",
+    );
     expect(
-      artistLinksForTrack(track({ id: "1", artist: null, albumArtist: null })),
-    ).toEqual([]);
+      linkableArtistKey(keys(unknownArtist), new Set(["u"]), "discography"),
+    ).toBeNull();
   });
 });

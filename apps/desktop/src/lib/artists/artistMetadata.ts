@@ -128,16 +128,6 @@ function replaceMbidAtMatchingSlot(
   return next;
 }
 
-export function artistKeyAfterRename(
-  name: string,
-  browseMode: ArtistBrowseMode,
-): string {
-  const trimmed = name.trim();
-  if (!trimmed) return t("common:unknownArtist");
-  if (browseMode === "performers") return normalizeArtistName(trimmed);
-  return trimmed;
-}
-
 /** Whole-field or slot match of `matchKey` in a credit tag. */
 function directCreditMatch(
   raw: string | null,

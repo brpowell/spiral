@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   albumTotalDurationSeconds,
-  getAlbumByKey,
   groupAlbumTracksByDisc,
 } from "@/lib/albums/albums";
 import { openConvertForTrackIds } from "@/lib/files/convertTracks";
@@ -10,6 +9,10 @@ import { isTrackConvertible } from "@/lib/import/pendingImportTrack";
 import { confirmAndApplyTrackRatings } from "@/lib/tracks/applyTrackRating";
 import { formatDurationNatural } from "@/lib/format/format";
 import { linkableArtistKey } from "@/lib/tracks/trackNavigation";
+import {
+  useLibraryGroupingSettled,
+  useLibraryGroups,
+} from "@/store/useLibraryGroupingStore";
 import type { CanonicalRating } from "@/lib/tracks/trackRating";
 import { DetailArtistLink } from "@/components/DetailArtistLink/DetailArtistLink";
 import { EntityArt } from "@/components/EntityArt/EntityArt";
@@ -76,7 +79,9 @@ export function AlbumDetailView({
   const updateTrackInLibrary = usePlayerStore((s) => s.updateTrackInLibrary);
 
   const playlistSubmenuRef = useRef<HTMLDivElement>(null);
-  const album = getAlbumByKey(albums, albumKey);
+  const album = albums.find((a) => a.key === albumKey);
+  const { trackKeys } = useLibraryGroups();
+  const groupingSettled = useLibraryGroupingSettled();
   const { openRemoveDialog, removeDialog } = useRemoveTracksDialog(
     album?.tracks ?? [],
   );
@@ -87,8 +92,12 @@ export function AlbumDetailView({
   );
   const albumArtistKey = useMemo(
     () =>
-      linkableArtistKey(album?.tracks[0], libraryArtistKeys, artistBrowseMode),
-    [album, libraryArtistKeys, artistBrowseMode],
+      linkableArtistKey(
+        album?.tracks[0] && trackKeys.get(album.tracks[0].id),
+        libraryArtistKeys,
+        artistBrowseMode,
+      ),
+    [album, libraryArtistKeys, artistBrowseMode, trackKeys],
   );
   const discGroups = useMemo(
     () => (album ? groupAlbumTracksByDisc(album.tracks) : []),
@@ -139,11 +148,13 @@ export function AlbumDetailView({
     [updateTrackInLibrary],
   );
 
+  // A key the grouping doesn't have yet may be new (an album just renamed):
+  // only close once the grouping has caught up with the library.
   useEffect(() => {
-    if (!album) {
+    if (!album && groupingSettled) {
       closeAlbum();
     }
-  }, [album, closeAlbum]);
+  }, [album, groupingSettled, closeAlbum]);
 
   if (!album) {
     return null;

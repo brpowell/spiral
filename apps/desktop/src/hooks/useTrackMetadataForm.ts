@@ -7,6 +7,7 @@ import {
   type TrackEditorFormField,
 } from "@/lib/tracks/trackMetadataForm";
 import type { Track } from "@/types/track";
+import { libraryGroups } from "@/store/useLibraryGroupingStore";
 import type { CanonicalRating } from "@/lib/tracks/trackRating";
 
 /**
@@ -33,7 +34,7 @@ export function useTrackMetadataForm(tracks: Track[], resetKey: string) {
       return;
     }
     const initial = tracksToForm(tracks);
-    const initialArt = sharedArtPath(tracks);
+    const initialArt = sharedArtPath(tracks, libraryGroups());
     setForm(initial);
     setOriginalForm(initial);
     setPendingArtPath(initialArt);

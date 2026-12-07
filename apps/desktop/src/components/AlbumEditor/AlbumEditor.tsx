@@ -22,12 +22,8 @@ import {
   type AlbumEditorForm,
   type AlbumReleaseRecordingOptions,
 } from "@/lib/albums/albumMetadata";
-import {
-  albumKey,
-  getAlbumByKey,
-  groupTracksIntoAlbums,
-} from "@/lib/albums/albums";
 import { fetchCoverArtCandidates } from "@/lib/albums/albumArtFetch";
+import { useLibraryGroups } from "@/store/useLibraryGroupingStore";
 import { refreshArtDisplay } from "@/lib/art/artDisplayCache";
 import { isAlbumArtOverride } from "@/lib/artists/artistArt";
 import {
@@ -37,6 +33,7 @@ import {
 import {
   cacheArtFromFile,
   cacheArtFromUrl,
+  getGroupingKeys,
   getMusicBrainzEntity,
   getOrFetchMusicBrainzEntity,
   pickImageFile,
@@ -78,6 +75,7 @@ type AlbumEditorTab = "details" | "art" | "musicbrainz";
 // written to the library when the editor saves.
 const ART_PREVIEW_KEY = "staging:album-editor";
 const ART_DOWNLOAD_KEY = "staging:album-editor-download";
+const NO_TRACKS: Track[] = [];
 
 export function AlbumEditor() {
   const { t } = useTranslation(["library", "common"]);
@@ -93,13 +91,12 @@ export function AlbumEditor() {
   const closeAlbumEditor = usePlayerStore((s) => s.closeAlbumEditor);
   const updateTracksInLibrary = usePlayerStore((s) => s.updateTracksInLibrary);
 
-  const album = useMemo(() => {
-    if (!editingAlbumKey) return null;
-    const albums = groupTracksIntoAlbums(library);
-    return getAlbumByKey(albums, editingAlbumKey) ?? null;
-  }, [editingAlbumKey, library]);
+  const { albumsByKey } = useLibraryGroups();
+  const album = editingAlbumKey
+    ? (albumsByKey.get(editingAlbumKey) ?? null)
+    : null;
 
-  const tracks = album?.tracks ?? [];
+  const tracks = album?.tracks ?? NO_TRACKS;
   const referenceTrack = tracks[0] ?? null;
   const artistSuggestions = useMemo(
     () => collectArtistNameSuggestions(library),
@@ -581,7 +578,8 @@ export function AlbumEditor() {
         return;
       }
 
-      const newKey = albumKey(updated[0]);
+      const [newKeys] = await getGroupingKeys([updated[0]]);
+      const newKey = newKeys.albumKey;
       if (useNavigationStore.getState().albumKey === oldKey) {
         useNavigationStore.setState({ albumKey: newKey });
       }

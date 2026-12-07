@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { toAssetUrl } from "@/lib/art/assetUrl";
+import { useTrackGroupKeys } from "@/hooks/useTrackGroupKeys";
 import { findPlaybackTrack } from "@/lib/playback/playbackTrack";
 import { useArtistImageStore } from "@/store/useArtistImageStore";
 import { usePlayerStore } from "@/store/usePlayerStore";
@@ -105,6 +106,8 @@ export function useVisualizerTrack(): VizFrameTrackBody {
     [library, playbackTracks, currentTrackId],
   );
 
+  const groupKeys = useTrackGroupKeys(track);
+
   const [vizTrack, setVizTrack] = useState<VizFrameTrackBody>({
     id: null,
     title: "",
@@ -115,7 +118,7 @@ export function useVisualizerTrack(): VizFrameTrackBody {
 
   useEffect(() => {
     let cancelled = false;
-    const credits = vizTrackCredits(track?.artist, track?.albumArtist);
+    const credits = vizTrackCredits(groupKeys);
     const artPath = track?.artPath ?? null;
     const portraitPaths = credits.map(
       (credit) => imagesByKey[credit.key] ?? null,
@@ -173,7 +176,7 @@ export function useVisualizerTrack(): VizFrameTrackBody {
     return () => {
       cancelled = true;
     };
-  }, [track, imagesByKey]);
+  }, [track, groupKeys, imagesByKey]);
 
   return vizTrack;
 }

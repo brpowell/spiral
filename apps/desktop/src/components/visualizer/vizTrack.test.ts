@@ -10,6 +10,7 @@ import {
   withPreviewTrackIdentity,
   type VizFrameTrack,
 } from "./vizTrack";
+import type { TrackGroupKeys } from "@/lib/grouping/libraryGroups";
 
 function bitmap(id: string): ImageBitmap {
   const value = { id, close() {} } as unknown as ImageBitmap;
@@ -18,21 +19,38 @@ function bitmap(id: string): ImageBitmap {
 }
 
 describe("vizTrackCredits", () => {
-  it("splits performer credits and keeps listed order", () => {
-    expect(vizTrackCredits("Portishead;  Massive Attack", "Various")).toEqual([
+  const keys = (
+    performers: { key: string; name: string; known: boolean }[],
+  ): TrackGroupKeys => ({
+    albumKey: "a",
+    albumKnown: true,
+    albumArtistKey: "x",
+    albumArtistKnown: true,
+    performers,
+  });
+
+  it("keeps the performers' credit order and keys", () => {
+    expect(
+      vizTrackCredits(
+        keys([
+          { key: "Portishead", name: "Portishead", known: true },
+          { key: "Massive Attack", name: "Massive Attack", known: true },
+        ]),
+      ),
+    ).toEqual([
       { name: "Portishead", key: "Portishead" },
       { name: "Massive Attack", key: "Massive Attack" },
     ]);
   });
 
-  it("falls back to the album artist when the performer field is empty", () => {
-    expect(vizTrackCredits(null, "  Björk ")).toEqual([
-      { name: "Björk", key: "Björk" },
-    ]);
+  it("leaves out the unknown artist", () => {
+    expect(
+      vizTrackCredits(keys([{ key: "?", name: "Unknown", known: false }])),
+    ).toEqual([]);
   });
 
-  it("returns no artists when both credits are empty", () => {
-    expect(vizTrackCredits("  ", null)).toEqual([]);
+  it("returns no artists until the keys are known", () => {
+    expect(vizTrackCredits(undefined)).toEqual([]);
   });
 });
 

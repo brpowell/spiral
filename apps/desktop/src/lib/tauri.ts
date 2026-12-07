@@ -4,6 +4,11 @@ import type {
   PopularityParams,
   TrackPopularityRow,
 } from "@/lib/popularity/popularity";
+import type {
+  GroupingKeys,
+  GroupingTags,
+  LibraryGroupingPayload,
+} from "@/types/grouping";
 import type { ItemSummary, ItemType } from "@/types/item";
 import type { SoundPackSummary } from "@/types/soundPack";
 import type {
@@ -515,6 +520,18 @@ export async function removeTrack(
 export async function getLibrary(): Promise<Track[]> {
   const rows = await invoke<Record<string, unknown>[]>("get_library");
   return rows.map(normalizeTrack);
+}
+
+/** The library's albums and artists, grouped on read in Rust. */
+export async function getLibraryGrouping(): Promise<LibraryGroupingPayload> {
+  return invoke<LibraryGroupingPayload>("get_library_grouping");
+}
+
+/** Grouping keys for tags that are not library tracks (yet), in order. */
+export async function getGroupingKeys(
+  tags: GroupingTags[],
+): Promise<GroupingKeys[]> {
+  return invoke<GroupingKeys[]>("get_grouping_keys", { tags });
 }
 
 export interface RefreshLibraryMetadataResult {

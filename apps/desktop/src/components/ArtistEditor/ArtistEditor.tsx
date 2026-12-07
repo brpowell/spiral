@@ -17,7 +17,6 @@ import { artistArtCacheKey, applyArtistImages } from "@/lib/artists/artistArt";
 import { refreshArtDisplay } from "@/lib/art/artDisplayCache";
 import {
   artistFormsEqual,
-  artistKeyAfterRename,
   artistMetadataSaveTargets,
   artistMbidPlaceholder,
   artistToForm,
@@ -25,7 +24,8 @@ import {
   isArtistMbidMixed,
   type ArtistEditorForm,
 } from "@/lib/artists/artistMetadata";
-import { getArtistByKey, groupTracksIntoArtists } from "@/lib/artists/artists";
+import { artistByKey } from "@/lib/artists/artists";
+import { useLibraryGroups } from "@/store/useLibraryGroupingStore";
 import {
   preloadCoverArtThumbs,
   previewSrcForFetchedCover,
@@ -34,6 +34,7 @@ import {
   cacheArtFromFile,
   cacheArtFromUrl,
   fetchArtistArt,
+  getGroupingKeys,
   pickImageFile,
   writeTrackMetadata,
 } from "@/lib/tauri";
@@ -86,12 +87,16 @@ export function ArtistEditor() {
     (s) => s.renameArtistImageKey,
   );
 
+  const groups = useLibraryGroups();
   const artist = useMemo(() => {
     if (!editingArtistKey) return null;
-    const artists = groupTracksIntoArtists(library, editingArtistBrowseMode);
-    const withImages = applyArtistImages(artists, imagesByKey);
-    return getArtistByKey(withImages, editingArtistKey) ?? null;
-  }, [editingArtistKey, editingArtistBrowseMode, library, imagesByKey]);
+    const found = artistByKey(
+      groups,
+      editingArtistBrowseMode,
+      editingArtistKey,
+    );
+    return found ? (applyArtistImages([found], imagesByKey)[0] ?? null) : null;
+  }, [editingArtistKey, editingArtistBrowseMode, groups, imagesByKey]);
 
   const tracks = artist?.tracks ?? [];
 
@@ -405,7 +410,12 @@ export function ArtistEditor() {
 
     const oldKey = editingArtistKey;
     const browseMode = editingArtistBrowseMode;
-    const newKey = artistKeyAfterRename(form.name, browseMode);
+    // The artist's key once renamed: the name as Rust keys it (whole, not
+    // split into performers), as either browse mode keys a single name.
+    const [renamed] = await getGroupingKeys([
+      { album: null, artist: null, albumArtist: form.name },
+    ]);
+    const newKey = renamed.albumArtistKey;
     const nameChanged = form.name !== originalForm.name;
     const mbidChanged = form.artistMbid !== originalForm.artistMbid;
     const metadataChanged = nameChanged || mbidChanged;

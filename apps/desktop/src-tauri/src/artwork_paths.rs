@@ -89,11 +89,21 @@ pub fn ensure_inside_artist_artwork(library_root: &Path, target: &Path) -> Resul
     ensure_inside_artwork_subdir(library_root, ARTISTS_DIR, target)
 }
 
+/// The folder of an artist's art. The unknown artist's key is a placeholder
+/// that sanitizes to a plain name, so it gets the folder v10 gave it instead.
 pub fn artist_artwork_dir(library_root: &Path, artist_key: &str) -> PathBuf {
+    let name = if spiral_grouping::is_unknown(artist_key) {
+        UNKNOWN_ARTIST_DIR
+    } else {
+        artist_key.trim()
+    };
     artwork_root(library_root)
         .join(ARTISTS_DIR)
-        .join(sanitize_filename(artist_key.trim()))
+        .join(sanitize_filename(name))
 }
+
+/// The folder name of the unknown artist's art.
+const UNKNOWN_ARTIST_DIR: &str = "Unknown Artist";
 
 pub fn playlist_artwork_filename(playlist_id: &PlaylistId, title: &str) -> String {
     let safe = sanitize_filename(title.trim());
@@ -256,6 +266,14 @@ pub fn hydrate_tracks_art_paths(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unknown_artist_art_has_its_own_folder() {
+        let root = Path::new("/library");
+        let dir = artist_artwork_dir(root, spiral_grouping::UNKNOWN);
+        assert_eq!(dir.file_name().unwrap(), "Unknown Artist");
+        assert_ne!(dir, artist_artwork_dir(root, "unknown"));
+    }
 
     #[test]
     fn override_filename_includes_type() {

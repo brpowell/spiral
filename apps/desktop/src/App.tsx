@@ -69,6 +69,7 @@ import { usePlayerStore } from "./store/usePlayerStore";
 import { useUpdaterStore } from "./store/useUpdaterStore";
 import { useItemUpdatesStore } from "./store/useItemUpdatesStore";
 import type { ItemUpdate } from "./types/itemRegistry";
+import { startLibraryGroupingSync } from "./lib/grouping/libraryGroupingSync";
 import "./App.css";
 
 const showCustomWindowChrome = usesCustomWindowChrome();
@@ -190,6 +191,7 @@ function App() {
       stopAutomaticPackChecks = startAutomaticItemUpdateChecks();
     });
     void loadTrackListPreferences();
+    const stopLibraryGrouping = startLibraryGroupingSync();
     loadLibrary();
     void loadPlaylists();
     void loadArtistImages();
@@ -199,6 +201,7 @@ function App() {
       cancelled = true;
       stopAutomaticChecks?.();
       stopAutomaticPackChecks?.();
+      stopLibraryGrouping();
     };
   }, [
     loadLibrary,

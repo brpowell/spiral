@@ -73,7 +73,8 @@ import {
   rematchRecordingFromCachedRelease,
   deriveRecordingFromCachedRelease,
 } from "@/lib/musicbrainz/musicBrainzReleaseRecordings";
-import { albumKey } from "@/lib/albums/albums";
+import { albumForTrack, albumKeyForTrack } from "@/lib/grouping/libraryGroups";
+import { useLibraryGroups } from "@/store/useLibraryGroupingStore";
 import { usePlayerStore, type TrackEditorTab } from "@/store/usePlayerStore";
 import { useLyricsFetchStore } from "@/store/useLyricsFetchStore";
 import type { CoverArtCandidate } from "@/types/coverArt";
@@ -201,13 +202,13 @@ export function TrackEditor() {
   const referenceTrack = tracks[0] ?? null;
   const editingKey = editingTrackIds.join(",");
   /** Shared release MBID across the whole album grouping (not just the selection). */
+  const groups = useLibraryGroups();
   const albumReleaseMbid = useMemo(() => {
     const anchor = referenceTrack;
     if (anchor == null) return "";
-    const key = albumKey(anchor);
-    const albumTracks = library.filter((t) => albumKey(t) === key);
+    const albumTracks = albumForTrack(groups, anchor.id)?.tracks ?? [anchor];
     return sharedString(albumTracks, (t) => t.releaseMbid ?? "").trim();
-  }, [library, referenceTrack]);
+  }, [groups, referenceTrack]);
   const albumHasRelease = albumReleaseMbid !== "";
   const artistSuggestions = useMemo(
     () => collectArtistNameSuggestions(library),
@@ -315,7 +316,7 @@ export function TrackEditor() {
     if (tracks.length === 0) return;
 
     const initial = tracksToForm(tracks);
-    const initialArt = sharedArtPath(tracks);
+    const initialArt = sharedArtPath(tracks, groups);
     setActiveTab(trackEditorInitialTab);
     setForm(initial);
     setOriginalForm(initial);
@@ -1312,7 +1313,9 @@ export function TrackEditor() {
                         onSearchAlbumRelease={() => {
                           const track = referenceTrack ?? tracks[0];
                           if (track == null || !form.album.trim()) return;
-                          openAlbumEditor(albumKey(track), {
+                          const key = albumKeyForTrack(groups, track.id);
+                          if (key == null) return;
+                          openAlbumEditor(key, {
                             tab: "musicbrainz",
                             autoOpenMbSearch:
                               derivedEmptyKind !== "releaseCacheMiss",

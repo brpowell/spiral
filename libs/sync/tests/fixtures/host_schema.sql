@@ -1,6 +1,6 @@
--- Generated from the desktop app's fresh schema (version 10). Do not edit;
+-- Generated from the desktop app's fresh schema (version 11). Do not edit;
 -- regenerate with: cargo test --lib generate_host_schema_fixture -- --ignored (from apps/desktop/src-tauri)
-PRAGMA user_version = 10;
+PRAGMA user_version = 11;
 CREATE TABLE musicbrainz_entities (
   kind TEXT NOT NULL,
   mbid TEXT NOT NULL,

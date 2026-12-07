@@ -37,6 +37,7 @@ mod ids;
 mod image_crop;
 mod import_files;
 mod itunes_smpb;
+mod library_grouping;
 mod library_host;
 mod library_organize;
 mod library_paths;
@@ -246,6 +247,8 @@ pub fn run() {
             commands::files::file_exists,
             commands::library::save_track,
             commands::library::get_library,
+            commands::grouping::get_library_grouping,
+            commands::grouping::get_grouping_keys,
             commands::library::refresh_library_metadata,
             commands::library::replace_track_from_import,
             commands::library::convert_track,

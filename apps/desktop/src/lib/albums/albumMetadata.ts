@@ -23,13 +23,17 @@ export type AlbumEditorMixedField =
 
 export function albumToForm(album: {
   title: string;
+  /** False for the unknown album: its translated title is not a tag. */
+  titleKnown?: boolean;
   artist: string;
+  /** False for the unknown artist: its translated name is not a tag. */
+  artistKnown?: boolean;
   year: number | null;
   tracks: Track[];
 }): AlbumEditorForm {
   return {
-    title: album.title,
-    artist: album.artist,
+    title: album.titleKnown === false ? "" : album.title,
+    artist: album.artistKnown === false ? "" : album.artist,
     year: album.year != null ? String(album.year) : "",
     genre: sharedString(album.tracks, (track) => track.genre),
     releaseMbid: sharedString(album.tracks, (track) => track.releaseMbid ?? ""),
