@@ -1,0 +1,313 @@
+{
+  "about": [
+    "The Spiral grouping rules as test cases. Every implementation and binding of spiral-grouping runs this file.",
+    "rules_version must equal the crate's RULES_VERSION; change both when a rule changes any output.",
+    "unknown is the placeholder key part for a missing or blank tag. UIs show translated text for it.",
+    "An album key is the album title key, album_key_separator, then the album-artist key.",
+    "normalize: tag value -> key part (null when blank). split: artist field -> names (split_artist_field).",
+    "cases: tracks in input order (missing fields are null). Each case's expect lists:",
+    "  albums: every album, in any order. tracks are ids in album order (disc, track number, title by code point).",
+    "  front is the album front pick over the tracks' art links in album order (null with no art).",
+    "  discography and performers: artist key -> the ids of its tracks, in any order.",
+    "  track_keys (optional): id -> the track's album key, album-artist key and performer keys.",
+    "Text uses \\u escapes where the exact code points matter (NFD vs NFC, odd whitespace)."
+  ],
+  "rules_version": 1,
+  "unknown": "\u0001unknown",
+  "album_key_separator": "\u0000",
+  "normalize": [
+    { "input": "  Bj\u00f6rk  ", "output": "Bj\u00f6rk", "why": "ends trimmed" },
+    { "input": "Bjo\u0308rk", "output": "Bj\u00f6rk", "why": "NFD composed to NFC" },
+    { "input": "Sigur\t\tR\u00f3s", "output": "Sigur R\u00f3s", "why": "a whitespace run is one space" },
+    { "input": "Daft\u00a0Punk", "output": "Daft Punk", "why": "no-break space is whitespace" },
+    { "input": "\ufeffAir", "output": "Air", "why": "byte-order mark counts as whitespace" },
+    { "input": "A\u0000B", "output": "A B", "why": "control characters count as whitespace" },
+    { "input": "\u3000\uff2d\u3000", "output": "\uff2d", "why": "NFC, not NFKC: fullwidth letters stay" },
+    { "input": "   ", "output": null, "why": "blank" },
+    { "input": "\u0001unknown", "output": "unknown", "why": "no tag can produce the unknown placeholder" }
+  ],
+  "split": [
+    { "input": "A; B ;A", "output": ["A", "B", "A"], "why": "split on ;, each part normalized, duplicates kept" },
+    { "input": " ; ", "output": [], "why": "blank parts dropped" },
+    { "input": "Simon & Garfunkel", "output": ["Simon & Garfunkel"], "why": "only ; splits" },
+    { "input": "AC/DC", "output": ["AC/DC"], "why": "only ; splits" },
+    { "input": null, "output": [], "why": "missing field" }
+  ],
+  "cases": [
+    {
+      "name": "album_order",
+      "about": "Disc then track number; a missing disc is disc 1 and a missing track number goes last. The year is the first one in album order.",
+      "tracks": [
+        { "id": "t1", "title": "Something", "artist": "The Beatles", "album": "Abbey Road", "disc_number": 1, "track_number": 2, "year": 1969 },
+        { "id": "t2", "title": "Come Together", "artist": "The Beatles", "album": "Abbey Road", "disc_number": 1, "track_number": 1 },
+        { "id": "t3", "title": "Her Majesty", "artist": "The Beatles", "album": "Abbey Road", "disc_number": 1, "year": 1970 },
+        { "id": "t4", "title": "Sun King", "artist": "The Beatles", "album": "Abbey Road", "track_number": 3 }
+      ],
+      "expect": {
+        "albums": [
+          { "key": "Abbey Road\u0000The Beatles", "title": "Abbey Road", "artist": "The Beatles", "year": 1969, "front": null, "tracks": ["t2", "t1", "t4", "t3"] }
+        ],
+        "discography": { "The Beatles": ["t1", "t2", "t3", "t4"] },
+        "performers": { "The Beatles": ["t1", "t2", "t3", "t4"] }
+      }
+    },
+    {
+      "name": "discs",
+      "about": "Discs sort numerically; a missing disc sorts as disc 1, after disc 0.",
+      "tracks": [
+        { "id": "t1", "title": "Two-One", "artist": "X", "album": "Box", "disc_number": 2, "track_number": 1 },
+        { "id": "t2", "title": "One-Two", "artist": "X", "album": "Box", "track_number": 2 },
+        { "id": "t3", "title": "One-One", "artist": "X", "album": "Box", "disc_number": 1, "track_number": 1 },
+        { "id": "t4", "title": "Zero-One", "artist": "X", "album": "Box", "disc_number": 0, "track_number": 1 }
+      ],
+      "expect": {
+        "albums": [
+          { "key": "Box\u0000X", "title": "Box", "artist": "X", "year": null, "front": null, "tracks": ["t4", "t3", "t2", "t1"] }
+        ],
+        "discography": { "X": ["t1", "t2", "t3", "t4"] },
+        "performers": { "X": ["t1", "t2", "t3", "t4"] }
+      }
+    },
+    {
+      "name": "title_tiebreak_by_code_point",
+      "about": "Tracks with the same disc and track number fall back to title by Unicode code point. This only makes the order total: to show the album, re-sort each such run by the platform's localized title comparison (the Rust crate does not collate).",
+      "tracks": [
+        { "id": "t1", "title": "b", "artist": "X", "album": "Tie" },
+        { "id": "t2", "title": "B", "artist": "X", "album": "Tie" },
+        { "id": "t3", "title": "a", "artist": "X", "album": "Tie" },
+        { "id": "t4", "title": "\u00c1", "artist": "X", "album": "Tie" }
+      ],
+      "expect": {
+        "albums": [
+          { "key": "Tie\u0000X", "title": "Tie", "artist": "X", "year": null, "front": null, "tracks": ["t2", "t3", "t1", "t4"] }
+        ],
+        "discography": { "X": ["t1", "t2", "t3", "t4"] },
+        "performers": { "X": ["t1", "t2", "t3", "t4"] }
+      }
+    },
+    {
+      "name": "unknown_album_and_artist",
+      "about": "A missing or blank album or artist is the unknown placeholder, never translated text.",
+      "tracks": [
+        { "id": "t1", "title": "No tags" },
+        { "id": "t2", "title": "Blank tags", "album": "   ", "artist": "\t", "album_artist": "" },
+        { "id": "t3", "title": "Porcelain", "artist": "Moby" },
+        { "id": "t4", "title": "Natural Blues", "album": "Play" }
+      ],
+      "expect": {
+        "albums": [
+          { "key": "\u0001unknown\u0000\u0001unknown", "title": "\u0001unknown", "artist": "\u0001unknown", "year": null, "front": null, "tracks": ["t2", "t1"] },
+          { "key": "\u0001unknown\u0000Moby", "title": "\u0001unknown", "artist": "Moby", "year": null, "front": null, "tracks": ["t3"] },
+          { "key": "Play\u0000\u0001unknown", "title": "Play", "artist": "\u0001unknown", "year": null, "front": null, "tracks": ["t4"] }
+        ],
+        "discography": { "\u0001unknown": ["t1", "t2", "t4"], "Moby": ["t3"] },
+        "performers": { "\u0001unknown": ["t1", "t2", "t4"], "Moby": ["t3"] },
+        "track_keys": {
+          "t1": { "album": "\u0001unknown\u0000\u0001unknown", "album_artist": "\u0001unknown", "performers": ["\u0001unknown"] },
+          "t3": { "album": "\u0001unknown\u0000Moby", "album_artist": "Moby", "performers": ["Moby"] },
+          "t4": { "album": "Play\u0000\u0001unknown", "album_artist": "\u0001unknown", "performers": ["\u0001unknown"] }
+        }
+      }
+    },
+    {
+      "name": "literal_unknown_text_is_a_real_name",
+      "about": "Tags that spell \"Unknown Album\" or even the placeholder's own text are real names, apart from tracks with no tags.",
+      "tracks": [
+        { "id": "t1", "title": "One", "album": "Unknown Album", "artist": "Unknown Artist" },
+        { "id": "t2", "title": "Two" },
+        { "id": "t3", "title": "Three", "album": "\u0001unknown", "artist": "\u0001unknown" }
+      ],
+      "expect": {
+        "albums": [
+          { "key": "Unknown Album\u0000Unknown Artist", "title": "Unknown Album", "artist": "Unknown Artist", "year": null, "front": null, "tracks": ["t1"] },
+          { "key": "\u0001unknown\u0000\u0001unknown", "title": "\u0001unknown", "artist": "\u0001unknown", "year": null, "front": null, "tracks": ["t2"] },
+          { "key": "unknown\u0000unknown", "title": "unknown", "artist": "unknown", "year": null, "front": null, "tracks": ["t3"] }
+        ],
+        "discography": { "Unknown Artist": ["t1"], "\u0001unknown": ["t2"], "unknown": ["t3"] },
+        "performers": { "Unknown Artist": ["t1"], "\u0001unknown": ["t2"], "unknown": ["t3"] }
+      }
+    },
+    {
+      "name": "album_artist_falls_back_to_track_artist",
+      "about": "The album artist is the album_artist tag, else the artist tag, so these three tracks are one album and one discography artist.",
+      "tracks": [
+        { "id": "t1", "title": "Hunter", "album": "Homogenic", "album_artist": "Bj\u00f6rk", "artist": "Bj\u00f6rk", "track_number": 1 },
+        { "id": "t2", "title": "Joga", "album": "Homogenic", "artist": "Bj\u00f6rk", "track_number": 2 },
+        { "id": "t3", "title": "Alarm Call", "album": "Homogenic", "album_artist": "Bj\u00f6rk", "artist": "Bj\u00f6rk; Mark Bell", "track_number": 3 }
+      ],
+      "expect": {
+        "albums": [
+          { "key": "Homogenic\u0000Bj\u00f6rk", "title": "Homogenic", "artist": "Bj\u00f6rk", "year": null, "front": null, "tracks": ["t1", "t2", "t3"] }
+        ],
+        "discography": { "Bj\u00f6rk": ["t1", "t2", "t3"] },
+        "performers": { "Bj\u00f6rk": ["t1", "t2", "t3"], "Mark Bell": ["t3"] }
+      }
+    },
+    {
+      "name": "whitespace_and_nfc",
+      "about": "Album titles and artists are compared after normalization: NFD vs NFC, doubled, odd and edge whitespace all group together.",
+      "tracks": [
+        { "id": "t1", "title": "Ingrata", "album": "Cafe\u0301 Tacvba", "artist": "Cafe\u0301  Tacvba ", "track_number": 1 },
+        { "id": "t2", "title": "Las Flores", "album": " Caf\u00e9 Tacvba", "artist": "Caf\u00e9\tTacvba", "track_number": 2 },
+        { "id": "t3", "title": "Chilanga Banda", "album": "Caf\u00e9\u00a0Tacvba", "album_artist": "\ufeffCaf\u00e9 Tacvba", "artist": "Caf\u00e9 Tacvba", "track_number": 3 }
+      ],
+      "expect": {
+        "albums": [
+          { "key": "Caf\u00e9 Tacvba\u0000Caf\u00e9 Tacvba", "title": "Caf\u00e9 Tacvba", "artist": "Caf\u00e9 Tacvba", "year": null, "front": null, "tracks": ["t1", "t2", "t3"] }
+        ],
+        "discography": { "Caf\u00e9 Tacvba": ["t1", "t2", "t3"] },
+        "performers": { "Caf\u00e9 Tacvba": ["t1", "t2", "t3"] }
+      }
+    },
+    {
+      "name": "multi_performer_fields",
+      "about": "Performers split the artist field on ; and drop duplicates. The album key and the discography artist use the whole field, unsplit.",
+      "tracks": [
+        { "id": "t1", "title": "Duet One", "album": "Duets", "artist": "A; B ;A" },
+        { "id": "t2", "title": "Duet Two", "album": "Duets", "artist": " B;  C;" }
+      ],
+      "expect": {
+        "albums": [
+          { "key": "Duets\u0000A; B ;A", "title": "Duets", "artist": "A; B ;A", "year": null, "front": null, "tracks": ["t1"] },
+          { "key": "Duets\u0000B; C;", "title": "Duets", "artist": "B; C;", "year": null, "front": null, "tracks": ["t2"] }
+        ],
+        "discography": { "A; B ;A": ["t1"], "B; C;": ["t2"] },
+        "performers": { "A": ["t1"], "B": ["t1", "t2"], "C": ["t2"] },
+        "track_keys": {
+          "t1": { "album": "Duets\u0000A; B ;A", "album_artist": "A; B ;A", "performers": ["A", "B"] },
+          "t2": { "album": "Duets\u0000B; C;", "album_artist": "B; C;", "performers": ["B", "C"] }
+        }
+      }
+    },
+    {
+      "name": "blank_performer_parts",
+      "about": "When splitting leaves no names, the performer is the album-artist key (album_artist, else the whole artist field).",
+      "tracks": [
+        { "id": "t1", "title": "Semicolon", "album": "Odd", "artist": ";" },
+        { "id": "t2", "title": "Spaced", "album": "Odd", "album_artist": "D", "artist": " ; " }
+      ],
+      "expect": {
+        "albums": [
+          { "key": "Odd\u0000;", "title": "Odd", "artist": ";", "year": null, "front": null, "tracks": ["t1"] },
+          { "key": "Odd\u0000D", "title": "Odd", "artist": "D", "year": null, "front": null, "tracks": ["t2"] }
+        ],
+        "discography": { ";": ["t1"], "D": ["t2"] },
+        "performers": { ";": ["t1"], "D": ["t2"] },
+        "track_keys": {
+          "t1": { "album": "Odd\u0000;", "album_artist": ";", "performers": [";"] },
+          "t2": { "album": "Odd\u0000D", "album_artist": "D", "performers": ["D"] }
+        }
+      }
+    },
+    {
+      "name": "compilation",
+      "about": "A set album artist keeps a compilation together while the track artists vary. Performers credit each track artist; a track with no artist falls back to the album artist.",
+      "tracks": [
+        { "id": "t1", "title": "Song A", "album": "Now 1", "album_artist": "Various Artists", "artist": "A", "track_number": 1 },
+        { "id": "t2", "title": "Song BC", "album": "Now 1", "album_artist": "Various Artists", "artist": "B; C", "track_number": 2 },
+        { "id": "t3", "title": "Song ?", "album": "Now 1", "album_artist": "Various Artists", "track_number": 3 }
+      ],
+      "expect": {
+        "albums": [
+          { "key": "Now 1\u0000Various Artists", "title": "Now 1", "artist": "Various Artists", "year": null, "front": null, "tracks": ["t1", "t2", "t3"] }
+        ],
+        "discography": { "Various Artists": ["t1", "t2", "t3"] },
+        "performers": { "A": ["t1"], "B": ["t2"], "C": ["t2"], "Various Artists": ["t3"] }
+      }
+    },
+    {
+      "name": "same_title_different_artists",
+      "about": "The album artist is part of the key, so two albums with one title stay apart.",
+      "tracks": [
+        { "id": "t1", "title": "Bohemian Rhapsody", "album": "Greatest Hits", "artist": "Queen" },
+        { "id": "t2", "title": "Dancing Queen", "album": "Greatest Hits", "artist": "ABBA" }
+      ],
+      "expect": {
+        "albums": [
+          { "key": "Greatest Hits\u0000Queen", "title": "Greatest Hits", "artist": "Queen", "year": null, "front": null, "tracks": ["t1"] },
+          { "key": "Greatest Hits\u0000ABBA", "title": "Greatest Hits", "artist": "ABBA", "year": null, "front": null, "tracks": ["t2"] }
+        ],
+        "discography": { "Queen": ["t1"], "ABBA": ["t2"] },
+        "performers": { "Queen": ["t1"], "ABBA": ["t2"] }
+      }
+    },
+    {
+      "name": "year_is_first_in_album_order",
+      "about": "The year is the first track's in album order that has one: not the earliest, latest or first in input.",
+      "tracks": [
+        { "id": "t1", "title": "Later", "album": "Reissue", "artist": "X", "track_number": 2, "year": 1999 },
+        { "id": "t2", "title": "Opener", "album": "Reissue", "artist": "X", "track_number": 1, "year": 2005 }
+      ],
+      "expect": {
+        "albums": [
+          { "key": "Reissue\u0000X", "title": "Reissue", "artist": "X", "year": 2005, "front": null, "tracks": ["t2", "t1"] }
+        ],
+        "discography": { "X": ["t1", "t2"] },
+        "performers": { "X": ["t1", "t2"] }
+      }
+    },
+    {
+      "name": "front_shared_cover_beats_a_track_override",
+      "about": "The host stores both an album's shared cover and one track's own cover as kind front. The pick is the front image the most tracks link.",
+      "tracks": [
+        { "id": "t1", "title": "One", "album": "Cover", "artist": "X", "track_number": 1, "art": [{ "kind": "front", "artwork": "h-track-override" }] },
+        { "id": "t2", "title": "Two", "album": "Cover", "artist": "X", "track_number": 2, "art": [{ "kind": "front", "artwork": "h-album" }] },
+        { "id": "t3", "title": "Three", "album": "Cover", "artist": "X", "track_number": 3, "art": [{ "kind": "front", "artwork": "h-album" }] }
+      ],
+      "expect": {
+        "albums": [
+          { "key": "Cover\u0000X", "title": "Cover", "artist": "X", "year": null, "front": "h-album", "tracks": ["t1", "t2", "t3"] }
+        ],
+        "discography": { "X": ["t1", "t2", "t3"] },
+        "performers": { "X": ["t1", "t2", "t3"] }
+      }
+    },
+    {
+      "name": "front_tie_goes_to_album_order",
+      "about": "Front images linked by equally many tracks: the one first in album order wins, whatever the input order.",
+      "tracks": [
+        { "id": "t1", "title": "Second", "album": "Tied", "artist": "X", "track_number": 2, "art": [{ "kind": "front", "artwork": "h-b" }] },
+        { "id": "t2", "title": "First", "album": "Tied", "artist": "X", "track_number": 1, "art": [{ "kind": "front", "artwork": "h-a" }] },
+        { "id": "t3", "title": "Third", "album": "Tied", "artist": "X", "track_number": 3 }
+      ],
+      "expect": {
+        "albums": [
+          { "key": "Tied\u0000X", "title": "Tied", "artist": "X", "year": null, "front": "h-a", "tracks": ["t2", "t1", "t3"] }
+        ],
+        "discography": { "X": ["t1", "t2", "t3"] },
+        "performers": { "X": ["t1", "t2", "t3"] }
+      }
+    },
+    {
+      "name": "front_beats_other_kinds",
+      "about": "Any front link beats every other kind, even one earlier in album order.",
+      "tracks": [
+        { "id": "t1", "title": "One", "album": "Kinds", "artist": "X", "track_number": 1, "art": [{ "kind": "back", "artwork": "h-back" }] },
+        { "id": "t2", "title": "Two", "album": "Kinds", "artist": "X", "track_number": 2, "art": [{ "kind": "front", "artwork": "h-front" }] }
+      ],
+      "expect": {
+        "albums": [
+          { "key": "Kinds\u0000X", "title": "Kinds", "artist": "X", "year": null, "front": "h-front", "tracks": ["t1", "t2"] }
+        ],
+        "discography": { "X": ["t1", "t2"] },
+        "performers": { "X": ["t1", "t2"] }
+      }
+    },
+    {
+      "name": "no_front_uses_any_art",
+      "about": "With no front link, the first track in album order with any art gives its link with the lowest (kind, artwork).",
+      "tracks": [
+        { "id": "t1", "title": "One", "album": "Other", "artist": "X", "track_number": 1 },
+        { "id": "t2", "title": "Two", "album": "Other", "artist": "X", "track_number": 2, "art": [{ "kind": "booklet", "artwork": "h-a" }, { "kind": "back", "artwork": "h-b" }] },
+        { "id": "t3", "title": "Three", "album": "Other", "artist": "X", "track_number": 3, "art": [{ "kind": "back", "artwork": "h-c" }] }
+      ],
+      "expect": {
+        "albums": [
+          { "key": "Other\u0000X", "title": "Other", "artist": "X", "year": null, "front": "h-b", "tracks": ["t1", "t2", "t3"] }
+        ],
+        "discography": { "X": ["t1", "t2", "t3"] },
+        "performers": { "X": ["t1", "t2", "t3"] }
+      }
+    }
+  ]
+}
