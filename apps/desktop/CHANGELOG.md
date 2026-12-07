@@ -1,5 +1,23 @@
 # Changelog
 
+## [1.3.0](https://github.com/brpowell/spiral/compare/desktop-v1.2.0...desktop-v1.3.0) (2026-12-07)
+
+
+### Features
+
+* **desktop:** add artwork registry and sync genre settings ([#192](https://github.com/brpowell/spiral/issues/192)) ([419ad83](https://github.com/brpowell/spiral/commit/419ad839797443917bc5f4340e705594f2aa8500))
+* **desktop:** add library id and change log ([#190](https://github.com/brpowell/spiral/issues/190)) ([97d483a](https://github.com/brpowell/spiral/commit/97d483a47d1302914861ffecedbd64ee41beb1f6))
+* **sync:** add sync protocol and host HTTP API libraries ([#199](https://github.com/brpowell/spiral/issues/199)) ([f4abfb6](https://github.com/brpowell/spiral/commit/f4abfb638b5d4d2eac2bcec95aff1f4167474f2f))
+
+
+### Bug Fixes
+
+* **desktop:** make tsc --noEmit pass and run typecheck in CI ([#218](https://github.com/brpowell/spiral/issues/218)) ([f1f14e0](https://github.com/brpowell/spiral/commit/f1f14e0de0f8a597284d44023bfb328e0f3ecb5f))
+* **desktop:** make white skin map colors clickable and import more WMS sliders ([#201](https://github.com/brpowell/spiral/issues/201)) ([d769be4](https://github.com/brpowell/spiral/commit/d769be446d791fda8f5f020079fa047111ee00cb))
+* **desktop:** stage NOTICE from the right folder in git worktrees ([#196](https://github.com/brpowell/spiral/issues/196)) ([028f48e](https://github.com/brpowell/spiral/commit/028f48e58f49c17983b013be17ccc85fbd4ed0c0))
+* **desktop:** update skin view toggle tooltips when a view closes ([#200](https://github.com/brpowell/spiral/issues/200)) ([ef134ae](https://github.com/brpowell/spiral/commit/ef134ae0df42bdabc6cd3fc89c90a41c1f609218))
+* patch npm and Rust security advisories ([#219](https://github.com/brpowell/spiral/issues/219)) ([1078c0b](https://github.com/brpowell/spiral/commit/1078c0bc5c9b6aa6b1f7f52cce9d9ec28059f67a))
+
 ## [1.2.0](https://github.com/brpowell/spiral/compare/desktop-v1.1.0...desktop-v1.2.0) (2026-11-20)
 
 
