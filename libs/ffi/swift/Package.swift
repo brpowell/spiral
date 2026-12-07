@@ -1,4 +1,4 @@
-// swift-tools-version:5.9
+// swift-tools-version:6.0
 // Spiral's shared Rust (libs/ffi) for the iOS app. Run ../build-xcframework.sh first: it builds
 // SpiralCoreFFI.xcframework and generates Sources/SpiralCore/spiral_core.swift.
 import PackageDescription
