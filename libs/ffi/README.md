@@ -64,7 +64,7 @@ cd libs/ffi/swift && xcodebuild test -scheme SpiralCore \
 
 The Swift smoke test runs after the script. It opens a replica, applies
 `tests/fixtures/snapshot.json` (the same fixture the Rust tests use) and reads groups. Sync CI runs
-both.
+the Rust tests only; run the smoke test by hand after changing the bindings.
 
 ## Versions
 
