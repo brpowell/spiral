@@ -3,6 +3,7 @@ name: Sync CI
 on:
   pull_request:
     paths: &paths
+      - "libs/grouping/**"
       - "libs/sync/**"
       - "libs/host-api/**"
       # The host_db tests run against a fixture of this schema. Desktop CI checks the fixture
@@ -29,11 +30,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: sync
-      - run: cargo fmt -p spiral-sync -p spiral-host-api -- --check
-      - run: cargo clippy -p spiral-sync -p spiral-host-api --all-targets -- -D warnings
-      - run: cargo clippy -p spiral-sync -p spiral-host-api --all-targets --all-features -- -D warnings
-      - run: cargo test -p spiral-sync -p spiral-host-api
-      - run: cargo test -p spiral-sync -p spiral-host-api --all-features
+      - run: cargo fmt -p spiral-grouping -p spiral-sync -p spiral-host-api -- --check
+      - run: cargo clippy -p spiral-grouping -p spiral-sync -p spiral-host-api --all-targets -- -D warnings
+      - run: cargo clippy -p spiral-grouping -p spiral-sync -p spiral-host-api --all-targets --all-features -- -D warnings
+      - run: cargo test -p spiral-grouping -p spiral-sync -p spiral-host-api
+      - run: cargo test -p spiral-grouping -p spiral-sync -p spiral-host-api --all-features
       # Advertising goes through the OS's mDNS responder; no in-process responder may come back.
       - name: No in-process mDNS responder
         run: |
