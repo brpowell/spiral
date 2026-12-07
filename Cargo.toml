@@ -4,6 +4,7 @@ members = [
   "libs/spk-format",
   "libs/grouping",
   "libs/sync",
+  "libs/ffi",
   "libs/host-api",
   "apps/registry",
   "apps/desktop/src-tauri",
@@ -11,12 +12,22 @@ members = [
 
 [workspace.dependencies]
 spk-format = { path = "libs/spk-format" }
+# Pinned exactly: the generated Swift sources and the Rust scaffolding must come from the same
+# version, and a minor bump changes the ABI between them.
+uniffi = "=0.33.0"
 
 # On-machine sampling (samply / Instruments). `tauri build` still uses [profile.release].
 # See apps/desktop/docs/contributing/profiling.md.
 [profile.profiling]
 inherits = "release"
 debug = true
+
+# The libraries thin clients link (`libs/ffi/build-xcframework.sh`): smaller and faster than a
+# plain release build, at the cost of a slower build.
+[profile.ffi]
+inherits = "release"
+lto = true
+codegen-units = 1
 
 # Smaller dev builds: keep file:line in panic backtraces, drop full debug info
 # (and all debug info for third-party crates). Re-enable `debug = true` here if

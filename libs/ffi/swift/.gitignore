@@ -1,0 +1,6 @@
+# Built by ../build-xcframework.sh.
+/SpiralCoreFFI.xcframework
+/Sources/SpiralCore/spiral_core.swift
+/.build
+/.swiftpm
+/Tests/SpiralCoreTests/Fixtures

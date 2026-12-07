@@ -504,6 +504,27 @@ impl Replica {
         Ok(Some(snapshot))
     }
 
+    /// Every track, by id. For callers that need one table, not
+    /// [`Replica::read_snapshot`]'s copy of everything.
+    pub fn read_tracks(&self) -> Result<Vec<Track>> {
+        read_all(&self.conn, &TRACKS, track)
+    }
+
+    /// Every playlist, by id.
+    pub fn read_playlists(&self) -> Result<Vec<Playlist>> {
+        read_all(&self.conn, &PLAYLISTS, playlist)
+    }
+
+    /// Every playlist entry, by playlist id then track id.
+    pub fn read_playlist_tracks(&self) -> Result<Vec<PlaylistTrack>> {
+        read_all(&self.conn, &PLAYLIST_TRACKS, playlist_track)
+    }
+
+    /// Every track art link, by track id then kind.
+    pub fn read_track_artwork(&self) -> Result<Vec<ArtLink>> {
+        read_all(&self.conn, &TRACK_ARTWORK, art_link)
+    }
+
     fn notify(&self, update: ReplicaUpdate) -> ReplicaUpdate {
         if let Some(listener) = &self.listener {
             listener.replica_changed(&update);
