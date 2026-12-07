@@ -645,6 +645,14 @@ fn a_replica_reopens_with_its_cursor_and_rows() {
     drop(replica);
 
     let reopened = Replica::open(&path).unwrap();
+    // The one-table readers read what the whole-replica one does.
+    assert_eq!(reopened.read_tracks().unwrap(), held.tracks);
+    assert_eq!(reopened.read_playlists().unwrap(), held.playlists);
+    assert_eq!(
+        reopened.read_playlist_tracks().unwrap(),
+        held.playlist_tracks
+    );
+    assert_eq!(reopened.read_track_artwork().unwrap(), held.track_artwork);
     assert_eq!(reopened.read_snapshot().unwrap(), Some(held));
     drop(reopened);
 

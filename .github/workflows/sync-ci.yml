@@ -4,6 +4,7 @@ on:
   pull_request:
     paths: &paths
       - "libs/grouping/**"
+      - "libs/ffi/**"
       - "libs/sync/**"
       - "libs/host-api/**"
       # The host_db tests run against a fixture of this schema. Desktop CI checks the fixture
@@ -30,13 +31,13 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: sync
-      - run: cargo fmt -p spiral-grouping -p spiral-sync -p spiral-host-api -- --check
-      - run: cargo clippy -p spiral-grouping -p spiral-sync -p spiral-host-api --all-targets -- -D warnings
-      - run: cargo clippy -p spiral-grouping -p spiral-sync -p spiral-host-api --all-targets --all-features -- -D warnings
+      - run: cargo fmt -p spiral-grouping -p spiral-sync -p spiral-host-api -p spiral-ffi -- --check
+      - run: cargo clippy -p spiral-grouping -p spiral-sync -p spiral-host-api -p spiral-ffi --all-targets -- -D warnings
+      - run: cargo clippy -p spiral-grouping -p spiral-sync -p spiral-host-api -p spiral-ffi --all-targets --all-features -- -D warnings
       # What a client links: the replica without the host readers.
       - run: cargo clippy -p spiral-sync --all-targets --features client -- -D warnings
-      - run: cargo test -p spiral-grouping -p spiral-sync -p spiral-host-api
-      - run: cargo test -p spiral-grouping -p spiral-sync -p spiral-host-api --all-features
+      - run: cargo test -p spiral-grouping -p spiral-sync -p spiral-host-api -p spiral-ffi
+      - run: cargo test -p spiral-grouping -p spiral-sync -p spiral-host-api -p spiral-ffi --all-features
       - run: cargo test -p spiral-sync --features client
       # Advertising goes through the OS's mDNS responder; no in-process responder may come back.
       - name: No in-process mDNS responder
@@ -45,3 +46,33 @@ jobs:
             echo "mdns-sd is back in spiral-host-api's dependency tree" >&2
             exit 1
           fi
+      # Clients link the replica only: the host readers stay out of the bindings.
+      - name: No host code in spiral-ffi
+        run: |
+          if cargo tree -p spiral-ffi -e features --target all | grep -q 'spiral-sync feature "host"'; then
+            echo "spiral-ffi pulls in spiral-sync's host feature" >&2
+            exit 1
+          fi
+
+  # The iOS XCFramework and Swift bindings build, link and pass the smoke test on a simulator.
+  xcframework:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios, aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ffi-ios
+      - run: libs/ffi/build-xcframework.sh
+      - name: Swift smoke test
+        working-directory: libs/ffi/swift
+        run: |
+          # Runner images change their simulators: take the first available iPhone.
+          udid="$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          print(next(d["udid"] for runtime, ds in sorted(devices.items(), reverse=True)
+                     if "iOS" in runtime for d in ds if d["name"].startswith("iPhone")))')"
+          xcodebuild test -scheme SpiralCore -destination "id=$udid" -derivedDataPath build

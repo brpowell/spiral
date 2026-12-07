@@ -1,0 +1,190 @@
+{
+  "library_id": "lib-1",
+  "rev": 5,
+  "tracks": [
+    {
+      "id": "t1",
+      "title": "Intro",
+      "artist": "Björk",
+      "album": "Homogenic",
+      "album_artist": null,
+      "track_number": 1,
+      "total_tracks": null,
+      "disc_number": null,
+      "total_discs": null,
+      "year": 1997,
+      "genre": null,
+      "duration_seconds": 200.5,
+      "sample_rate": 44100,
+      "bitrate": 320,
+      "codec": "mp3",
+      "date_added": "2024-01-01T00:00:00Z",
+      "recording_mbid": null,
+      "release_mbid": null,
+      "artist_mbids": [],
+      "album_artist_mbids": [],
+      "file_size": 1000,
+      "file_mtime_ms": 1
+    },
+    {
+      "id": "t2",
+      "title": "Jóga",
+      "artist": "Björk",
+      "album": "Homogenic",
+      "album_artist": null,
+      "track_number": 2,
+      "total_tracks": null,
+      "disc_number": null,
+      "total_discs": null,
+      "year": 1997,
+      "genre": null,
+      "duration_seconds": 200.5,
+      "sample_rate": 44100,
+      "bitrate": 320,
+      "codec": "mp3",
+      "date_added": "2024-01-01T00:00:00Z",
+      "recording_mbid": null,
+      "release_mbid": null,
+      "artist_mbids": [],
+      "album_artist_mbids": [],
+      "file_size": 1000,
+      "file_mtime_ms": 1
+    },
+    {
+      "id": "t3",
+      "title": "Bonus",
+      "artist": "Björk",
+      "album": "Homogenic",
+      "album_artist": null,
+      "track_number": 1,
+      "total_tracks": null,
+      "disc_number": 2,
+      "total_discs": null,
+      "year": null,
+      "genre": null,
+      "duration_seconds": 200.5,
+      "sample_rate": 44100,
+      "bitrate": 320,
+      "codec": "mp3",
+      "date_added": "2024-01-01T00:00:00Z",
+      "recording_mbid": null,
+      "release_mbid": null,
+      "artist_mbids": [],
+      "album_artist_mbids": [],
+      "file_size": 1000,
+      "file_mtime_ms": 1
+    },
+    {
+      "id": "t4",
+      "title": "Duet",
+      "artist": "Björk; Thom Yorke",
+      "album": "Selmasongs",
+      "album_artist": "Björk",
+      "track_number": 3,
+      "total_tracks": null,
+      "disc_number": null,
+      "total_discs": null,
+      "year": 2000,
+      "genre": null,
+      "duration_seconds": 200.5,
+      "sample_rate": 44100,
+      "bitrate": 320,
+      "codec": "mp3",
+      "date_added": "2024-01-01T00:00:00Z",
+      "recording_mbid": null,
+      "release_mbid": null,
+      "artist_mbids": [],
+      "album_artist_mbids": [],
+      "file_size": 1000,
+      "file_mtime_ms": 1
+    },
+    {
+      "id": "t5",
+      "title": "Mystery",
+      "artist": null,
+      "album": null,
+      "album_artist": null,
+      "track_number": null,
+      "total_tracks": null,
+      "disc_number": null,
+      "total_discs": null,
+      "year": null,
+      "genre": null,
+      "duration_seconds": 200.5,
+      "sample_rate": 44100,
+      "bitrate": 320,
+      "codec": "mp3",
+      "date_added": "2024-01-01T00:00:00Z",
+      "recording_mbid": null,
+      "release_mbid": null,
+      "artist_mbids": [],
+      "album_artist_mbids": [],
+      "file_size": 1000,
+      "file_mtime_ms": 1
+    }
+  ],
+  "playlists": [
+    {
+      "id": "p1",
+      "title": "Mix",
+      "description": null,
+      "date_created": "2024-02-01T00:00:00Z",
+      "position": "a0",
+      "image_mode": "auto",
+      "cover_background": null,
+      "cover_background_end": null,
+      "cover_icon": null
+    }
+  ],
+  "playlist_tracks": [
+    {
+      "playlist_id": "p1",
+      "track_id": "t1",
+      "position": "a1"
+    },
+    {
+      "playlist_id": "p1",
+      "track_id": "t4",
+      "position": "a0"
+    }
+  ],
+  "track_lyrics": [],
+  "track_artwork": [
+    {
+      "owner": "t1",
+      "kind": "front",
+      "artwork": {
+        "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "mime": "image/jpeg",
+        "width": 600,
+        "height": 600,
+        "byte_size": 1
+      }
+    },
+    {
+      "owner": "t2",
+      "kind": "front",
+      "artwork": {
+        "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "mime": "image/jpeg",
+        "width": 600,
+        "height": 600,
+        "byte_size": 1
+      }
+    },
+    {
+      "owner": "t3",
+      "kind": "front",
+      "artwork": {
+        "hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "mime": "image/jpeg",
+        "width": 600,
+        "height": 600,
+        "byte_size": 2
+      }
+    }
+  ],
+  "artist_artwork": [],
+  "playlist_artwork": [],
+  "genre_settings": []
+}
