@@ -432,6 +432,50 @@ pub fn set_playlist_cover(
     Ok(())
 }
 
+/// Largest edge accepted for a rendered design cover.
+const MAX_DESIGN_COVER_EDGE: u32 = 2048;
+
+/// Save the image of a design-mode cover, rendered by the webview, as the
+/// playlist's cover link, so sync clients can show it without the desktop's
+/// icon library. Kept as `Artwork/playlists/<id>-<title>.png` like a custom
+/// cover: the playlist's other cover files go, and the image it replaces goes
+/// in [`artwork_registry::prune`]. Identical designs render to identical
+/// bytes, so they share one image (hash).
+pub fn set_playlist_design_cover(
+    conn: &Connection,
+    library_root: &Path,
+    playlist_id: &PlaylistId,
+    title: &str,
+    png: &[u8],
+) -> Result<(), String> {
+    if artwork_registry::mime_for(png) != "image/png" {
+        return Err("design cover is not a PNG".into());
+    }
+    match image::load_from_memory_with_format(png, image::ImageFormat::Png)
+        .map(|img| (img.width(), img.height()))
+    {
+        Ok((w, h)) if w == h && w > 0 && w <= MAX_DESIGN_COVER_EDGE => {}
+        Ok((w, h)) => return Err(format!("design cover must be square, got {w}x{h}")),
+        Err(e) => return Err(format!("design cover is not a readable PNG: {e}")),
+    }
+    let stem = playlist_artwork_path_stem(library_root, playlist_id, title);
+    let dest = PathBuf::from(format!("{}.png", stem.to_string_lossy()));
+    let hash = sha256_hex(png);
+    let kept = to_library_relative(library_root, &dest)
+        .map(|rel| artwork_registry::file_at(conn, &rel))
+        .transpose()?
+        .flatten()
+        .is_some_and(|f| f.hash == hash && f.is_intact(library_root));
+    if !kept {
+        artwork_registry::store(conn, library_root, &dest, png)?;
+    }
+    let dir = stem.parent().map(Path::to_path_buf).unwrap_or_default();
+    remove_files_with_prefix(conn, library_root, &dir, &format!("{playlist_id}-"), &dest)?;
+    artwork_registry::set_playlist_art(conn, playlist_id, ArtworkKind::Cover, Some(&hash))?;
+    artwork_registry::prune(conn, library_root)?;
+    Ok(())
+}
+
 /// The file to show for a playlist's custom cover, if it has an intact one.
 pub fn playlist_cover_path(
     conn: &Connection,

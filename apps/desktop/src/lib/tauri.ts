@@ -722,10 +722,14 @@ export interface PlaylistImageUpdate {
   coverIcon: string | null;
 }
 
+/** A design cover rendered as base64 PNG, saved as the playlist's cover image. */
+export type DesignCoverPng = string | null;
+
 export async function createPlaylist(
   title: string,
   description: string | null,
   image: PlaylistImageUpdate,
+  designCoverPng: DesignCoverPng = null,
 ): Promise<PlaylistId> {
   return invoke<PlaylistId>("create_playlist", {
     title,
@@ -735,6 +739,7 @@ export async function createPlaylist(
     coverBackground: image.coverBackground,
     coverBackgroundEnd: image.coverBackgroundEnd,
     coverIcon: image.coverIcon,
+    designCoverPng,
   });
 }
 
@@ -743,6 +748,7 @@ export async function updatePlaylist(
   title: string,
   description: string | null,
   image: PlaylistImageUpdate,
+  designCoverPng: DesignCoverPng = null,
 ): Promise<void> {
   return invoke<void>("update_playlist", {
     id,
@@ -753,6 +759,35 @@ export async function updatePlaylist(
     coverBackground: image.coverBackground,
     coverBackgroundEnd: image.coverBackgroundEnd,
     coverIcon: image.coverIcon,
+    designCoverPng,
+  });
+}
+
+/** Design-mode playlists with no cover image yet. */
+export async function getPlaylistsMissingDesignCover(): Promise<Playlist[]> {
+  const rows = await invoke<Record<string, unknown>[]>(
+    "get_playlists_missing_design_cover",
+  );
+  return rows.map(normalizePlaylist);
+}
+
+/**
+ * Save a backfill render drawn from `drawn`. Returns false when the playlist
+ * left design mode or its design changed since it was read.
+ */
+export async function storePlaylistDesignCover(
+  id: PlaylistId,
+  drawn: {
+    coverBackground: string | null;
+    coverBackgroundEnd: string | null;
+    coverIcon: string | null;
+  },
+  pngBase64: string,
+): Promise<boolean> {
+  return invoke<boolean>("store_playlist_design_cover", {
+    id,
+    drawn,
+    pngBase64,
   });
 }
 

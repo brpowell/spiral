@@ -70,6 +70,7 @@ import { useUpdaterStore } from "./store/useUpdaterStore";
 import { useItemUpdatesStore } from "./store/useItemUpdatesStore";
 import type { ItemUpdate } from "./types/itemRegistry";
 import { startLibraryGroupingSync } from "./lib/grouping/libraryGroupingSync";
+import { scheduleDesignCoverBackfill } from "./lib/playlists/designCoverBackfill";
 import "./App.css";
 
 const showCustomWindowChrome = usesCustomWindowChrome();
@@ -194,6 +195,7 @@ function App() {
     const stopLibraryGrouping = startLibraryGroupingSync();
     loadLibrary();
     void loadPlaylists();
+    const stopDesignCoverBackfill = scheduleDesignCoverBackfill();
     void loadArtistImages();
     void useGenreBackgroundStore.getState().load();
 
@@ -202,6 +204,7 @@ function App() {
       stopAutomaticChecks?.();
       stopAutomaticPackChecks?.();
       stopLibraryGrouping();
+      stopDesignCoverBackfill();
     };
   }, [
     loadLibrary,
