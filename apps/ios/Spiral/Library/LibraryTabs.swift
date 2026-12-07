@@ -46,7 +46,7 @@ struct LibraryStack<Content: View>: View {
                 AlbumDetailView(library: session.library, albumKey: route.key)
             }
             .navigationDestination(for: ArtistRoute.self) { route in
-                ArtistDetailView(library: session.library, artist: route.artist)
+                ArtistDetailView(library: session.library, artistKey: route.key)
             }
             .navigationDestination(for: PlaylistRoute.self) { route in
                 PlaylistDetailView(library: session.library, playlistId: route.id)
@@ -56,7 +56,7 @@ struct LibraryStack<Content: View>: View {
 }
 
 struct AlbumRoute: Hashable { let key: String }
-struct ArtistRoute: Hashable { let artist: ArtistInfo }
+struct ArtistRoute: Hashable { let key: String }
 struct PlaylistRoute: Hashable { let id: String }
 
 /// Shown before the replica has a library.
@@ -64,6 +64,20 @@ struct FirstSyncView: View {
     let session: LibrarySession
 
     var body: some View {
+        if let readError = session.library.readError {
+            ContentUnavailableView {
+                Label("Couldn't Read the Library", systemImage: "exclamationmark.triangle")
+            } description: {
+                Text(readError)
+            } actions: {
+                Button("Try Again") { session.library.reload(.all) }
+            }
+        } else {
+            syncState
+        }
+    }
+
+    @ViewBuilder private var syncState: some View {
         switch session.status {
         case .failed(let failure):
             ContentUnavailableView {
@@ -91,8 +105,8 @@ enum SyncStatusText {
         switch failure {
         case .unreachable where brief:
             String(localized: "Can't reach \(host)")
-        case .unreachable:
-            String(localized: "Can't reach \(host). Check that both are on the same network.")
+        case .unreachable(let reason):
+            String(localized: "Can't reach \(host). \(reason)")
         case .busy:
             String(localized: "\(host) is busy. Trying again shortly.")
         case .removed:
@@ -127,6 +141,9 @@ struct SyncStatusMenu: View {
             case .idle:
                 EmptyView()
             }
+            if let readError = session.library.readError {
+                Text(readError)
+            }
             Text(SyncStatusText.lastSynced(session.lastSynced))
             if let progress = session.artworkProgress {
                 Text(SyncStatusText.artwork(progress))
@@ -141,6 +158,10 @@ struct SyncStatusMenu: View {
                 Image(systemName: "exclamationmark.arrow.triangle.2.circlepath")
                     .foregroundStyle(.orange)
                     .accessibilityLabel("Sync failed")
+            case .idle where session.library.readError != nil:
+                Image(systemName: "exclamationmark.triangle")
+                    .foregroundStyle(.orange)
+                    .accessibilityLabel("Couldn't read the library")
             case .idle:
                 Image(systemName: "arrow.triangle.2.circlepath")
                     .foregroundStyle(.secondary)
@@ -159,6 +180,10 @@ struct LibraryStatusSection: View {
         Section("Library") {
             LabeledContent("Songs", value: session.library.songs.count.formatted())
             LabeledContent("Albums", value: session.library.albums.count.formatted())
+            if let readError = session.library.readError {
+                Label(readError, systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.orange)
+            }
             switch session.status {
             case .syncing:
                 HStack { ProgressView(); Text("Syncing…") }

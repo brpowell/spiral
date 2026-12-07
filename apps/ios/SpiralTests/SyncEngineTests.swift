@@ -77,7 +77,7 @@ final class SyncEngineTests: XCTestCase {
 
     override func setUpWithError() throws {
         folder = URL.temporaryDirectory.appending(path: "replica-\(UUID().uuidString)")
-        replica = try ReplicaFiles(folder: folder).open()
+        replica = try ReplicaFiles(folder: folder).open(for: "device")
     }
 
     override func tearDown() {
@@ -264,6 +264,40 @@ final class LibraryListsTests: XCTestCase {
 }
 
 final class HostTransportTests: XCTestCase {
+    /// A refused key comes back as `URLError.cancelled` (the pinning delegate
+    /// cancels the challenge). It must show as a failure, not as a cancelled
+    /// sync, which the app would show as synced.
+    @MainActor
+    func testAPinMismatchSurfacesAsAnErrorNotIdle() {
+        let refused = URLError(.cancelled)
+        let attempt = HostTransport.classify(refused, otherKey: true, cancelled: false)
+        XCTAssertEqual(attempt, .tryNext(.otherKey))
+
+        let transport = TransportError.unreachable(HostTransport.Failure.otherKey.message)
+        let status = LibrarySession.status(after: SyncError(transport))
+        guard case .failed(.unreachable(let reason)) = status else {
+            return XCTFail("\(status)")
+        }
+        XCTAssertEqual(reason, HostTransport.Failure.otherKey.message)
+        XCTAssertNotEqual(LibrarySession.status(after: SyncError(transport)), .idle)
+    }
+
+    func testOnlyATaskCancelIsACancel() {
+        XCTAssertEqual(HostTransport.classify(URLError(.cancelled), otherKey: false, cancelled: true), .cancelled)
+        XCTAssertEqual(HostTransport.classify(URLError(.cancelled), otherKey: true, cancelled: true), .cancelled)
+        guard case .tryNext(.noAnswer) = HostTransport.classify(URLError(.cancelled), otherKey: false, cancelled: false)
+        else { return XCTFail("a cancel the task didn't ask for moves on to the next address") }
+        guard case .tryNext(.noAnswer) = HostTransport.classify(URLError(.timedOut), otherKey: false, cancelled: false)
+        else { return XCTFail("a timeout moves on to the next address") }
+    }
+
+    @MainActor
+    func testOnlyACancelledSyncShowsIdle() {
+        XCTAssertEqual(LibrarySession.status(after: .cancelled), .idle)
+        XCTAssertEqual(LibrarySession.status(after: .unauthorized), .failed(.removed))
+        XCTAssertEqual(LibrarySession.status(after: .unreachable("x")), .failed(.unreachable("x")))
+    }
+
     private func response(_ status: Int, _ headers: [String: String] = [:]) -> HTTPURLResponse {
         HTTPURLResponse(url: URL(string: "https://10.0.0.5:1")!, statusCode: status,
                         httpVersion: "HTTP/2", headerFields: headers)!
@@ -293,5 +327,70 @@ final class HostTransportTests: XCTestCase {
         XCTAssertEqual(HostTransport.retryAfter("0"), 1)
         XCTAssertEqual(HostTransport.retryAfter(" 12 "), 12)
         XCTAssertEqual(HostTransport.retryAfter("86400"), 300)
+    }
+}
+
+final class ReplicaFilesTests: XCTestCase {
+    private var folder: URL!
+
+    override func setUp() {
+        folder = URL.temporaryDirectory.appending(path: "replica-\(UUID().uuidString)")
+    }
+
+    override func tearDown() {
+        try? FileManager.default.removeItem(at: folder)
+    }
+
+    func testEachPairingHasItsOwnFile() {
+        let files = ReplicaFiles(folder: folder)
+        XCTAssertNotEqual(files.database(for: "a"), files.database(for: "b"))
+        XCTAssertEqual(files.database(for: "01a25286-36b1").lastPathComponent, "library-01a25286-36b1.sqlite")
+        for odd in ["../x", "a/b", "", String(repeating: "a", count: 65)] {
+            let name = ReplicaFiles.fileSafe(odd)
+            XCTAssertEqual(name.count, 64, odd)
+            XCTAssertTrue(name.allSatisfy(\.isHexDigit), odd)
+        }
+    }
+
+    /// Pairing again while the old replica is still applying a snapshot: the
+    /// new replica must come out whole, and the old one must finish without
+    /// touching it.
+    func testPairingAgainDuringAnApplyLeavesTheNewReplicaWhole() async throws {
+        let files = ReplicaFiles(folder: folder)
+        var old: Replica? = try files.open(for: "old")
+        let oldHost = FakeTransport()
+        await oldHost.hold()
+        let oldEngine = SyncEngine(replica: old!, transport: oldHost)
+        let oldSync = Task { try await oldEngine.sync() }
+        while await oldHost.snapshotCalls == 0 { await Task.yield() }
+
+        // Forget, then pair again, as AppModel does, while the old sync waits.
+        files.delete()
+        let new = try files.open(for: "new")
+        let newResult = try await SyncEngine(replica: new, transport: FakeTransport()).sync()
+        XCTAssertEqual(newResult, .snapshot(
+            reason: .neverSynced, cursor: SyncCursor(libraryId: "lib-1", rev: 5), bytes: snapshotFixture.count))
+
+        // The old replica applies into its unlinked file and closes.
+        await oldHost.release()
+        _ = try await oldSync.value
+        old = nil
+
+        // The new replica, opened again from disk, still has everything.
+        let reopened = try Replica.open(path: files.database(for: "new").path(percentEncoded: false))
+        XCTAssertEqual(try reopened.cursor(), SyncCursor(libraryId: "lib-1", rev: 5))
+        XCTAssertEqual(try reopened.tracks().count, 5)
+        XCTAssertEqual(try new.tracks().count, 5)
+        let names = try FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false))
+        XCTAssertFalse(names.contains { $0.hasPrefix("library-old") }, "\(names)")
+    }
+
+    func testOpeningRemovesOtherPairingsFiles() throws {
+        let files = ReplicaFiles(folder: folder)
+        _ = try files.open(for: "old")
+        _ = try files.open(for: "new")
+        let names = try FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false))
+        XCTAssertFalse(names.isEmpty)
+        XCTAssertTrue(names.allSatisfy { $0.hasPrefix("library-new.sqlite") }, "\(names)")
     }
 }

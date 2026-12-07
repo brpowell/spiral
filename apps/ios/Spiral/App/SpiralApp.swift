@@ -27,6 +27,14 @@ struct RootView: View {
                 .environment(\.artworkStore, session.artwork)
         } else {
             PairingView(model: app.pairing, session: app.session)
+                .alert(
+                    "Couldn't Open the Library",
+                    isPresented: Binding(get: { app.openError != nil }, set: { if !$0 { app.dismissOpenError() } })
+                ) {
+                    Button("OK", role: .cancel) {}
+                } message: {
+                    Text(app.openError ?? "")
+                }
         }
     }
 }

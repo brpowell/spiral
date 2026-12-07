@@ -17,7 +17,8 @@ struct ArtworkProgress: Equatable {
 }
 
 enum SyncFailure: Equatable {
-    case unreachable
+    /// With why: no answer, or a different key at the saved address.
+    case unreachable(String)
     case busy
     case removed
     case other(String)
@@ -46,6 +47,10 @@ final class LibrarySession {
     private let engine: SyncEngine
     private let replica: Replica
     private var retry: Task<Void, Never>?
+    /// The sync under way: launch and becoming active both ask for one, and
+    /// the second waits for the first rather than starting (and prefetching)
+    /// again.
+    private var running: Task<Void, Never>?
     private var prefetch: Task<Void, Never>?
     /// Every cover the replica names is on disk. Cleared when a sync brings
     /// changes; while it's unset, each sync tries again.
@@ -75,6 +80,17 @@ final class LibrarySession {
     /// for pull to refresh.
     func sync() async {
         guard !closed else { return }
+        if let running {
+            await running.value
+            return
+        }
+        let task = Task { await runSync() }
+        running = task
+        await task.value
+        running = nil
+    }
+
+    private func runSync() async {
         retry?.cancel()
         retry = nil
         status = .syncing
@@ -86,22 +102,25 @@ final class LibrarySession {
             if case .upToDate = result, artworkComplete {} else { prefetchArtwork() }
         } catch {
             guard !closed else { return }
+            status = Self.status(after: error)
             switch error {
-            case .unauthorized:
-                status = .failed(.removed)
-                onRemoved?()
-            case .busy(let seconds):
-                status = .failed(.busy)
-                scheduleRetry(after: seconds)
-            case .unreachable:
-                status = .failed(.unreachable)
-            case .cancelled:
-                status = .idle
-            case .host(let code, let message):
-                status = .failed(.other("\(code): \(message)"))
-            case .replica(let message):
-                status = .failed(.other(message))
+            case .unauthorized: onRemoved?()
+            case .busy(let seconds): scheduleRetry(after: seconds)
+            default: break
             }
+        }
+    }
+
+    /// What a failed sync shows. Only a sync that was cancelled (the session
+    /// closing) goes back to idle; anything the host or network did is shown.
+    static func status(after error: SyncError) -> SyncStatus {
+        switch error {
+        case .unauthorized: .failed(.removed)
+        case .busy: .failed(.busy)
+        case .unreachable(let message): .failed(.unreachable(message))
+        case .cancelled: .idle
+        case .host(let code, let message): .failed(.other("\(code): \(message)"))
+        case .replica(let message): .failed(.other(message))
         }
     }
 
@@ -115,9 +134,10 @@ final class LibrarySession {
         let artwork = artwork
         prefetch = Task { [weak self] in
             let started = ContinuousClock.now
-            guard let hashes = try? await ReplicaWorker.background.run({ try replica.artworkHashes() }) else {
-                return
-            }
+            guard let hashes = try? await ReplicaWorker.background.run({ try replica.artworkHashes() }),
+                  !Task.isCancelled
+            else { return }
+            await artwork.prune(keeping: Set(hashes))
             let complete = await artwork.prefetch(hashes) { done, total in
                 self?.artworkProgress = ArtworkProgress(done: done, total: total)
             }
@@ -131,6 +151,7 @@ final class LibrarySession {
     private static let log = Logger(subsystem: "com.spiralpowered.music", category: "artwork")
 
     private func scheduleRetry(after seconds: TimeInterval) {
+        retry?.cancel()
         retry = Task { [weak self] in
             try? await Task.sleep(for: .seconds(seconds))
             guard !Task.isCancelled else { return }

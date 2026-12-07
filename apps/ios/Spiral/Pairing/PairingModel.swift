@@ -311,15 +311,15 @@ final class PairingModel: ObservableObject {
     }
 
     private func unreachableMessage(_ addresses: HostAddresses, client: HostClient) -> String {
-        "Couldn't reach the computer at \(addresses.hosts.joined(separator: ", ")). " + unreachableHint(client)
+        String(localized: "Couldn't reach the computer at \(addresses.hosts.joined(separator: ", ")).")
+            + " " + unreachableHint(client)
     }
 
     private func unreachableHint(_ client: HostClient) -> String {
-        if client.delegate.sawOtherKey {
-            return "Something answered, but with a different key than the code's, so it isn't that computer."
+        if client.delegate.otherKeys > 0 {
+            return String(localized: "Something answered, but with a different key than the code's, so it isn't that computer.")
         }
-        return "Check that both are on the same Wi-Fi and that Local Network access is on for "
-            + "Spiral in Settings › Privacy & Security."
+        return String(localized: "Check that both are on the same Wi-Fi and that Local Network access is on for Spiral in Settings › Privacy & Security.")
     }
 
     private func describe(_ addresses: HostAddresses) -> String {

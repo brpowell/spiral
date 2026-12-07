@@ -33,15 +33,17 @@ enum SPKI {
 final class PinningDelegate: NSObject, URLSessionDelegate, @unchecked Sendable {
     let pin: Data
     private let lock = NSLock()
-    private var _sawOtherKey = false
+    private var _otherKeys = 0
 
     init(pin: Data) {
         self.pin = pin
     }
 
-    /// Whether a server presented a key other than the pinned one.
-    var sawOtherKey: Bool {
-        lock.withLock { _sawOtherKey }
+    /// How many times a server presented a key other than the pinned one.
+    /// A request compares it before and after to learn whether its own
+    /// connection was refused for the key.
+    var otherKeys: Int {
+        lock.withLock { _otherKeys }
     }
 
     func urlSession(
@@ -59,7 +61,7 @@ final class PinningDelegate: NSObject, URLSessionDelegate, @unchecked Sendable {
               let presented = SPKI.sha256(of: leaf),
               constantTimeEqual(presented, pin)
         else {
-            lock.withLock { _sawOtherKey = true }
+            lock.withLock { _otherKeys += 1 }
             return (.cancelAuthenticationChallenge, nil)
         }
         return (.useCredential, URLCredential(trust: trust))

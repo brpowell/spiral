@@ -62,7 +62,7 @@ actor HostTransport: SyncTransport, ArtworkTransport {
     func syncState() async throws(TransportError) -> HostState {
         let body = try await get("/v1/sync/state", timeout: 10)
         guard let state = try? JSONDecoder().decode(SyncStateResponse.self, from: body) else {
-            throw .status(200, "unreadable sync state")
+            throw .status(200, String(localized: "The computer sent a sync state this app can't read."))
         }
         return HostState(libraryId: state.libraryId, rev: state.rev, oldestRev: state.oldestRev)
     }
@@ -89,10 +89,11 @@ actor HostTransport: SyncTransport, ArtworkTransport {
     private func get(_ path: String, query: [URLQueryItem] = [], timeout: TimeInterval) async throws(TransportError) -> Data {
         let saved = host.addresses.hosts.map { HostClient.baseURL(host: $0, port: host.addresses.port) }
         let candidates = base.map { last in [last] + saved.filter { $0 != last } } ?? saved
-        var lastError = "no addresses"
+        var failure = Failure.noAddresses
         for url in candidates {
             // A fresh address gets a short timeout so a dead one doesn't hold up the next.
             let wait = url == base ? timeout : min(timeout, 6)
+            let otherKeysBefore = client.delegate.otherKeys
             do {
                 let (response, data) = try await client.request(
                     "GET", path, query: query, to: url, token: host.token, timeout: wait)
@@ -101,17 +102,51 @@ actor HostTransport: SyncTransport, ArtworkTransport {
             } catch let error as TransportError {
                 throw error
             } catch HostError.unreachable(let error) {
-                if error.code == .cancelled || Task.isCancelled { throw .cancelled }
-                lastError = error.localizedDescription
                 if url == base { base = nil }
+                switch Self.classify(
+                    error, otherKey: client.delegate.otherKeys > otherKeysBefore, cancelled: Task.isCancelled) {
+                case .cancelled:
+                    throw .cancelled
+                case .tryNext(let reason):
+                    // A different key outranks "no answer" from another address.
+                    if case .otherKey = failure {} else { failure = reason }
+                }
             } catch {
-                lastError = error.localizedDescription
+                if case .otherKey = failure {} else { failure = .noAnswer(error.localizedDescription) }
             }
         }
-        if client.delegate.sawOtherKey {
-            throw .unreachable("Something answered with a different key than the paired computer's.")
+        throw .unreachable(failure.message)
+    }
+
+    /// Why no saved address answered.
+    enum Failure: Equatable {
+        case noAddresses
+        case noAnswer(String)
+        /// Something answered with a key other than the pinned one: another
+        /// device on an old address, or someone in the middle.
+        case otherKey
+
+        var message: String {
+            switch self {
+            case .noAddresses: String(localized: "There are no saved addresses for this computer.")
+            case .noAnswer(let message): String(localized: "\(message) Check that both are on the same network.")
+            case .otherKey: String(localized: "Something answered with a different key than the paired computer's.")
+            }
         }
-        throw .unreachable(lastError)
+    }
+
+    enum Attempt: Equatable {
+        case cancelled
+        case tryNext(Failure)
+    }
+
+    /// What a failed request means. A refused key also surfaces as
+    /// `URLError.cancelled` (the pinning delegate cancels the challenge), so
+    /// that code means a cancel only when the task itself was cancelled.
+    static func classify(_ error: URLError, otherKey: Bool, cancelled: Bool) -> Attempt {
+        if cancelled { return .cancelled }
+        if otherKey { return .tryNext(.otherKey) }
+        return .tryNext(.noAnswer(error.localizedDescription))
     }
 
     /// The body of a 200, else the error its status means.

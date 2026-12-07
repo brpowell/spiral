@@ -90,7 +90,7 @@ struct ArtistsView: View {
         List {
             Section {
                 ForEach(library.artists, id: \.key) { artist in
-                    NavigationLink(value: ArtistRoute(artist: artist)) {
+                    NavigationLink(value: ArtistRoute(key: artist.key)) {
                         HStack(spacing: 12) {
                             ArtistPortrait(hash: artist.portrait, size: .small)
                                 .frame(width: 44, height: 44)
@@ -129,7 +129,24 @@ struct ArtistPortrait: View {
     }
 }
 
+/// An artist by key, looked up in the current list so it follows syncs. One
+/// that a sync took away (or that the other mode lacks) shows as gone.
 struct ArtistDetailView: View {
+    let library: LibraryModel
+    let artistKey: String
+
+    var body: some View {
+        if let artist = library.artists.first(where: { $0.key == artistKey }) {
+            ArtistPage(library: library, artist: artist)
+        } else {
+            ContentUnavailableView(
+                "Artist Not Found", systemImage: "music.mic",
+                description: Text("This artist is no longer in the library."))
+        }
+    }
+}
+
+private struct ArtistPage: View {
     let library: LibraryModel
     let artist: ArtistInfo
     @Environment(\.play) private var play

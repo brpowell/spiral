@@ -99,6 +99,9 @@ final class HostClient: Sendable {
         config.httpCookieStorage = nil
         config.httpShouldSetCookies = false
         config.waitsForConnectivity = false
+        // TLS 1.3 only: the host speaks nothing older, and there's no fallback.
+        config.tlsMinimumSupportedProtocolVersion = .TLSv13
+        config.tlsMaximumSupportedProtocolVersion = .TLSv13
         // The pairing request waits for the user: 60 s on the host, plus slack.
         config.timeoutIntervalForRequest = 100
         session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)

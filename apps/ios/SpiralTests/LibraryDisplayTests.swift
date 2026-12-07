@@ -15,7 +15,7 @@ final class DisplayNameTests: XCTestCase {
     func testTheReplicaGivesNilForUnknownAlbumsAndArtists() throws {
         let folder = URL.temporaryDirectory.appending(path: "replica-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }
-        let replica = try ReplicaFiles(folder: folder).open()
+        let replica = try ReplicaFiles(folder: folder).open(for: "device")
         _ = try replica.applySnapshotJson(json: snapshotFixture)
 
         // The fixture has a track with neither album nor artist.
@@ -55,7 +55,7 @@ final class LibrarySortTests: XCTestCase {
     func testAnArtistsAlbumsSortByTitleAndKeepTrackOrder() throws {
         let folder = URL.temporaryDirectory.appending(path: "replica-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }
-        let replica = try ReplicaFiles(folder: folder).open()
+        let replica = try ReplicaFiles(folder: folder).open(for: "device")
         _ = try replica.applySnapshotJson(json: snapshotFixture)
         let tracks = Dictionary(uniqueKeysWithValues: try replica.tracks().map { ($0.id, $0) })
         let albums = Dictionary(uniqueKeysWithValues: try replica.albums().map { ($0.key, $0) })
@@ -195,6 +195,39 @@ final class ArtworkTests: XCTestCase {
         XCTAssertTrue(complete)
     }
 
+    func testRowsShrinkTheSavedCopyInsteadOfAskingTheHost() async throws {
+        let folder = URL.temporaryDirectory.appending(path: "artwork-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let host = FakeArtworkHost(size: 300)
+        let store = ArtworkStore(transport: host, folder: folder)
+        let saved = await store.prefetch(["abc"])
+        XCTAssertTrue(saved)
+        let before = await host.requests.count
+
+        let small = await store.image(try XCTUnwrap(ArtworkKey(hash: "abc", size: .small)))
+        let image = try XCTUnwrap(small)
+        XCTAssertLessThanOrEqual(max(image.size.width, image.size.height) * image.scale, 120)
+        let after = await host.requests.count
+        XCTAssertEqual(after, before, "no request for the smaller size")
+        XCTAssertFalse(store.isSaved(try XCTUnwrap(ArtworkKey(hash: "abc", size: .small))))
+    }
+
+    func testPruningKeepsOnlyTheHashesTheLibraryNames() async throws {
+        let folder = URL.temporaryDirectory.appending(path: "artwork-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = ArtworkStore(transport: FakeArtworkHost(), folder: folder)
+        let saved = await store.prefetch(["keep", "gone", "with-dash"])
+        XCTAssertTrue(saved)
+        _ = await store.image(try XCTUnwrap(ArtworkKey(hash: "gone", size: .large)))
+
+        await store.prune(keeping: ["keep", "with-dash"])
+
+        for (hash, kept) in [("keep", true), ("with-dash", true), ("gone", false)] {
+            XCTAssertEqual(store.isSaved(try XCTUnwrap(ArtworkKey(hash: hash, size: .offline))), kept, hash)
+        }
+        XCTAssertFalse(store.isSaved(try XCTUnwrap(ArtworkKey(hash: "gone", size: .large))))
+    }
+
     func testAnotherSavedSizeStandsInWithoutAskingTheHost() async throws {
         let folder = URL.temporaryDirectory.appending(path: "artwork-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -221,8 +254,11 @@ actor FakeArtworkHost: ArtworkTransport {
     private var failingHashes: [String: TransportError] = [:]
     private(set) var requests: [(String, Int)] = []
 
-    init(failing: TransportError? = nil) {
+    private let size: Int
+
+    init(failing: TransportError? = nil, size: Int = 4) {
         self.failing = failing
+        self.size = size
     }
 
     func fail(_ hash: String, with error: TransportError) {
@@ -239,9 +275,10 @@ actor FakeArtworkHost: ArtworkTransport {
         if let failing = failingHashes[hash] ?? failing { throw failing }
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
-        return UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4), format: format).pngData { context in
+        let side = CGFloat(size)
+        return UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format).pngData { context in
             UIColor.systemPink.setFill()
-            context.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
+            context.fill(CGRect(x: 0, y: 0, width: side, height: side))
         }
     }
 }

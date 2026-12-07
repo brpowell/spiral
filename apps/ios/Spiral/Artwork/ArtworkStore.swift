@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 import UIKit
 
 /// Image sizes asked of the host, by the longer side in pixels.
@@ -90,6 +91,14 @@ final class ArtworkStore: Sendable {
         let data: Data
         if let saved = try? Data(contentsOf: file) {
             data = saved
+        } else if let larger = ArtworkSize.allCases.first(where: { $0.rawValue > key.size.rawValue && isSaved(key.resized(to: $0)) }) {
+            // A larger copy is on disk (after a sync, the offline size always
+            // is): shrink it here rather than ask the host for this size.
+            guard let image = Self.downscaled(self.file(for: key.resized(to: larger)), to: key.size), !Task.isCancelled else {
+                return nil
+            }
+            memory[key] = image
+            return image
         } else {
             guard let fetched = try? await transport.artwork(hash: key.hash, max: key.size.rawValue) else {
                 return nil
@@ -179,6 +188,34 @@ final class ArtworkStore: Sendable {
         }
     }
 
+    /// The image in `file`, decoded at no more than `size` pixels on its longer
+    /// side, without decoding it whole first.
+    static func downscaled(_ file: URL, to size: ArtworkSize) -> UIImage? {
+        guard let source = CGImageSourceCreateWithURL(file as CFURL, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: size.rawValue,
+        ]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        return UIImage(cgImage: image)
+    }
+
+    /// Deletes saved images whose hash the library no longer names, after a
+    /// sync, so the folder doesn't keep covers of removed albums.
+    func prune(keeping hashes: Set<String>) async {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false))) ?? []
+        for name in names {
+            // Files are "hash-size", and a hash may hold a "-" too, so split
+            // at the last one.
+            guard let dash = name.lastIndex(of: "-") else { continue }
+            if !hashes.contains(String(name[..<dash])) {
+                try? FileManager.default.removeItem(at: folder.appending(path: name))
+            }
+        }
+    }
+
     /// Deletes every cached image: the user forgot the host.
     static func deleteAll(folder: URL = standardFolder) {
         try? FileManager.default.removeItem(at: folder)
@@ -190,13 +227,23 @@ private final class ImageMemory: @unchecked Sendable {
     private let cache: NSCache<NSString, UIImage> = {
         let cache = NSCache<NSString, UIImage>()
         cache.countLimit = 400
+        // Decoded bytes: a 600 px cover is about 1.4 MB, a 120 px one 57 KB.
+        cache.totalCostLimit = 64 * 1024 * 1024
         return cache
     }()
 
     subscript(key: ArtworkKey) -> UIImage? {
         get { cache.object(forKey: key.fileName as NSString) }
         set {
-            if let newValue { cache.setObject(newValue, forKey: key.fileName as NSString) }
+            if let newValue {
+                cache.setObject(newValue, forKey: key.fileName as NSString, cost: Self.cost(of: newValue))
+            }
         }
+    }
+
+    /// The decoded size in bytes.
+    static func cost(of image: UIImage) -> Int {
+        if let cgImage = image.cgImage { return cgImage.bytesPerRow * cgImage.height }
+        return Int(image.size.width * image.scale * image.size.height * image.scale * 4)
     }
 }

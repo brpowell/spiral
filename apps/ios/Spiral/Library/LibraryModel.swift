@@ -157,8 +157,16 @@ final class LibraryModel {
                 Self.log.info("library: read and sorted list \(key) in \(ContinuousClock.now - started, privacy: .public)")
                 readError = nil
             } catch {
-                readError = String(describing: error)
+                readError = Self.readMessage(error)
             }
         }
+    }
+
+    /// What the user sees when a list can't be read.
+    nonisolated static func readMessage(_ error: any Error) -> String {
+        if case .replica(let message)? = error as? SyncError {
+            return String(localized: "The library on this phone couldn't be read: \(message)")
+        }
+        return String(localized: "The library on this phone couldn't be read.")
     }
 }

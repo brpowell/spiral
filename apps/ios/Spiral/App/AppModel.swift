@@ -40,7 +40,7 @@ final class AppModel {
         // A new pairing: whatever was there belonged to the old one.
         if session != nil { forgetLibrary() }
         do {
-            let replica = try files.open()
+            let replica = try files.open(for: host.deviceId)
             let session = LibrarySession(host: host, replica: replica)
             session.onRemoved = { [weak self] in self?.hostRemoved() }
             self.session = session
@@ -48,8 +48,12 @@ final class AppModel {
             openError = nil
             Task { await session.sync() }
         } catch {
-            openError = String(describing: error)
+            openError = String(localized: "The library on this phone couldn't be opened: \(String(describing: error))")
         }
+    }
+
+    func dismissOpenError() {
+        openError = nil
     }
 
     private func hostRemoved() {
