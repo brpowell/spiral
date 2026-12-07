@@ -20,6 +20,11 @@ on:
 permissions:
   contents: read
 
+# A newer push to a PR replaces its running checks. Branch pushes all finish.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -54,8 +59,42 @@ jobs:
             exit 1
           fi
 
+  # Whether the XCFramework could build or behave differently: its sources, the workspace
+  # manifest or this workflow changed, or Cargo.lock changed a package spiral-ffi depends on
+  # (libs/ffi/ci/lock-closure.py). Desktop-only dependency bumps don't start a macOS runner.
+  ffi-changes:
+    runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.check.outputs.run }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: check
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          run=false
+          if [ -z "$BASE" ] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            run=true  # A new branch, or history we can't compare against.
+          elif git diff --name-only "$BASE" HEAD > "$RUNNER_TEMP/changed" &&
+              grep -qE '^(libs/(ffi|sync|grouping)/|Cargo\.toml$|\.github/workflows/sync-ci\.yml$)' \
+                "$RUNNER_TEMP/changed"; then
+            run=true
+          elif ! git diff --quiet "$BASE" HEAD -- Cargo.lock; then
+            git show "$BASE:Cargo.lock" > "$RUNNER_TEMP/base.lock"
+            if ! diff -q <(python3 libs/ffi/ci/lock-closure.py "$RUNNER_TEMP/base.lock") \
+                <(python3 libs/ffi/ci/lock-closure.py Cargo.lock) >/dev/null; then
+              run=true
+            fi
+          fi
+          echo "XCFramework job runs: $run"
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
   # The iOS XCFramework and Swift bindings build, link and pass the smoke test on a simulator.
   xcframework:
+    needs: ffi-changes
+    if: needs.ffi-changes.outputs.run == 'true'
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
