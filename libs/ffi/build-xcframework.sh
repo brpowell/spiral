@@ -71,6 +71,8 @@ xcodebuild -create-xcframework \
   -library "$work/sim/$lib" -headers "$work/headers" \
   -output "$package/SpiralCoreFFI.xcframework" >/dev/null
 
+# Git keeps no empty folders: on a fresh checkout Sources/SpiralCore doesn't exist yet.
+mkdir -p "$package/Sources/SpiralCore"
 cp "$work/gen/spiral_core.swift" "$package/Sources/SpiralCore/spiral_core.swift"
 # The smoke test reads the same snapshot as the Rust tests.
 mkdir -p "$package/Tests/SpiralCoreTests/Fixtures"
