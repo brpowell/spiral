@@ -20,7 +20,8 @@ pub struct ArtRef<'a> {
 /// A track links at most one `front`, and the host stores both the album's
 /// shared cover and a single track's own cover as `front`. So the pick is
 /// the `front` image the most tracks link (the album's cover rather than one
-/// track's), ties going to the one that comes first in album order. With no
+/// track's), ties going to the one that comes first in album order, then to
+/// the lowest hash (one track linking two fronts). With no
 /// `front` link at all, the first track in album order with any art gives
 /// its link with the lowest `(kind, artwork)`. `None` when no track has art.
 pub fn pick_album_front<'a, I, L>(tracks_in_album_order: I) -> Option<&'a str>
@@ -52,11 +53,18 @@ where
             fallback = track_other;
         }
     }
+    // Most tracks, then first in album order, then the lowest hash, so the
+    // pick never depends on the map's iteration order.
     fronts
         .into_iter()
-        .max_by(|(_, (count_a, first_a)), (_, (count_b, first_b))| {
-            count_a.cmp(count_b).then(first_b.cmp(first_a))
-        })
+        .max_by(
+            |(hash_a, (count_a, first_a)), (hash_b, (count_b, first_b))| {
+                count_a
+                    .cmp(count_b)
+                    .then(first_b.cmp(first_a))
+                    .then(hash_b.cmp(hash_a))
+            },
+        )
         .map(|(artwork, _)| artwork)
         .or(fallback.map(|link| link.artwork))
 }
@@ -77,6 +85,16 @@ mod tests {
         // Not possible in the host schema, but the pick must not double-count.
         let tracks = vec![vec![front("a"), front("a")], vec![front("b")]];
         assert_eq!(pick_album_front(tracks), Some("a"));
+    }
+
+    #[test]
+    fn two_fronts_on_the_same_track_go_to_the_lowest_hash() {
+        // Equal count and first position: the hash decides, in either link order.
+        for links in [vec![front("b"), front("a")], vec![front("a"), front("b")]] {
+            assert_eq!(pick_album_front(vec![links]), Some("a"));
+        }
+        let tracks = vec![vec![front("c"), front("b")], vec![front("c"), front("b")]];
+        assert_eq!(pick_album_front(tracks), Some("b"));
     }
 
     #[test]

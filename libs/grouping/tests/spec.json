@@ -16,13 +16,13 @@
   "unknown": "\u0001unknown",
   "album_key_separator": "\u0000",
   "normalize": [
-    { "input": "  Björk  ", "output": "Björk", "why": "ends trimmed" },
-    { "input": "Björk", "output": "Björk", "why": "NFD composed to NFC" },
-    { "input": "Sigur\t\tRós", "output": "Sigur Rós", "why": "a whitespace run is one space" },
-    { "input": "Daft Punk", "output": "Daft Punk", "why": "no-break space is whitespace" },
-    { "input": "﻿Air", "output": "Air", "why": "byte-order mark counts as whitespace" },
+    { "input": "  Bj\u00f6rk  ", "output": "Bj\u00f6rk", "why": "ends trimmed" },
+    { "input": "Bjo\u0308rk", "output": "Bj\u00f6rk", "why": "NFD composed to NFC" },
+    { "input": "Sigur\t\tR\u00f3s", "output": "Sigur R\u00f3s", "why": "a whitespace run is one space" },
+    { "input": "Daft\u00a0Punk", "output": "Daft Punk", "why": "no-break space is whitespace" },
+    { "input": "\ufeffAir", "output": "Air", "why": "byte-order mark counts as whitespace" },
     { "input": "A\u0000B", "output": "A B", "why": "control characters count as whitespace" },
-    { "input": "　Ｍ　", "output": "Ｍ", "why": "NFC, not NFKC: fullwidth letters stay" },
+    { "input": "\u3000\uff2d\u3000", "output": "\uff2d", "why": "NFC, not NFKC: fullwidth letters stay" },
     { "input": "   ", "output": null, "why": "blank" },
     { "input": "\u0001unknown", "output": "unknown", "why": "no tag can produce the unknown placeholder" }
   ],
@@ -75,7 +75,7 @@
         { "id": "t1", "title": "b", "artist": "X", "album": "Tie" },
         { "id": "t2", "title": "B", "artist": "X", "album": "Tie" },
         { "id": "t3", "title": "a", "artist": "X", "album": "Tie" },
-        { "id": "t4", "title": "Á", "artist": "X", "album": "Tie" }
+        { "id": "t4", "title": "\u00c1", "artist": "X", "album": "Tie" }
       ],
       "expect": {
         "albums": [
@@ -131,32 +131,32 @@
       "name": "album_artist_falls_back_to_track_artist",
       "about": "The album artist is the album_artist tag, else the artist tag, so these three tracks are one album and one discography artist.",
       "tracks": [
-        { "id": "t1", "title": "Hunter", "album": "Homogenic", "album_artist": "Björk", "artist": "Björk", "track_number": 1 },
-        { "id": "t2", "title": "Joga", "album": "Homogenic", "artist": "Björk", "track_number": 2 },
-        { "id": "t3", "title": "Alarm Call", "album": "Homogenic", "album_artist": "Björk", "artist": "Björk; Mark Bell", "track_number": 3 }
+        { "id": "t1", "title": "Hunter", "album": "Homogenic", "album_artist": "Bj\u00f6rk", "artist": "Bj\u00f6rk", "track_number": 1 },
+        { "id": "t2", "title": "Joga", "album": "Homogenic", "artist": "Bj\u00f6rk", "track_number": 2 },
+        { "id": "t3", "title": "Alarm Call", "album": "Homogenic", "album_artist": "Bj\u00f6rk", "artist": "Bj\u00f6rk; Mark Bell", "track_number": 3 }
       ],
       "expect": {
         "albums": [
-          { "key": "Homogenic\u0000Björk", "title": "Homogenic", "artist": "Björk", "year": null, "front": null, "tracks": ["t1", "t2", "t3"] }
+          { "key": "Homogenic\u0000Bj\u00f6rk", "title": "Homogenic", "artist": "Bj\u00f6rk", "year": null, "front": null, "tracks": ["t1", "t2", "t3"] }
         ],
-        "discography": { "Björk": ["t1", "t2", "t3"] },
-        "performers": { "Björk": ["t1", "t2", "t3"], "Mark Bell": ["t3"] }
+        "discography": { "Bj\u00f6rk": ["t1", "t2", "t3"] },
+        "performers": { "Bj\u00f6rk": ["t1", "t2", "t3"], "Mark Bell": ["t3"] }
       }
     },
     {
       "name": "whitespace_and_nfc",
       "about": "Album titles and artists are compared after normalization: NFD vs NFC, doubled, odd and edge whitespace all group together.",
       "tracks": [
-        { "id": "t1", "title": "Ingrata", "album": "Café Tacvba", "artist": "Café  Tacvba ", "track_number": 1 },
-        { "id": "t2", "title": "Las Flores", "album": " Café Tacvba", "artist": "Café\tTacvba", "track_number": 2 },
-        { "id": "t3", "title": "Chilanga Banda", "album": "Café Tacvba", "album_artist": "﻿Café Tacvba", "artist": "Café Tacvba", "track_number": 3 }
+        { "id": "t1", "title": "Ingrata", "album": "Cafe\u0301 Tacvba", "artist": "Cafe\u0301  Tacvba ", "track_number": 1 },
+        { "id": "t2", "title": "Las Flores", "album": " Caf\u00e9 Tacvba", "artist": "Caf\u00e9\tTacvba", "track_number": 2 },
+        { "id": "t3", "title": "Chilanga Banda", "album": "Caf\u00e9\u00a0Tacvba", "album_artist": "\ufeffCaf\u00e9 Tacvba", "artist": "Caf\u00e9 Tacvba", "track_number": 3 }
       ],
       "expect": {
         "albums": [
-          { "key": "Café Tacvba\u0000Café Tacvba", "title": "Café Tacvba", "artist": "Café Tacvba", "year": null, "front": null, "tracks": ["t1", "t2", "t3"] }
+          { "key": "Caf\u00e9 Tacvba\u0000Caf\u00e9 Tacvba", "title": "Caf\u00e9 Tacvba", "artist": "Caf\u00e9 Tacvba", "year": null, "front": null, "tracks": ["t1", "t2", "t3"] }
         ],
-        "discography": { "Café Tacvba": ["t1", "t2", "t3"] },
-        "performers": { "Café Tacvba": ["t1", "t2", "t3"] }
+        "discography": { "Caf\u00e9 Tacvba": ["t1", "t2", "t3"] },
+        "performers": { "Caf\u00e9 Tacvba": ["t1", "t2", "t3"] }
       }
     },
     {
