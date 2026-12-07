@@ -495,6 +495,7 @@ fn artwork_hashes_name_each_shown_image_once() {
     };
     let hash_c = "c".repeat(64);
     let hash_d = "d".repeat(64);
+    let hash_e = "e".repeat(64);
     replica
         .apply_changes_json(changes(
             5,
@@ -503,12 +504,41 @@ fn artwork_hashes_name_each_shown_image_once() {
                 link("artist_artwork", "Björk", "portrait", &hash_c),
                 link("artist_artwork", "Björk", "banner", &hash_d),
                 link("track_artwork", "t2", "back", &hash_d),
+                link("playlist_artwork", "p1", "cover", &hash_e),
             ]),
         ))
         .unwrap();
     assert_eq!(
         replica.artwork_hashes().unwrap(),
-        [HASH_A.to_owned(), HASH_B.to_owned(), hash_c],
-        "only fronts and portraits"
+        [HASH_A.to_owned(), HASH_B.to_owned(), hash_c, hash_e],
+        "only fronts, portraits and playlist covers"
+    );
+}
+
+#[test]
+fn playlists_carry_their_cover() {
+    let (_dir, replica) = synced();
+    assert_eq!(replica.playlists().unwrap()[0].cover, None);
+    let cover = |kind: &str, hash: &str, rev: u64| {
+        json!({ "op": "upsert", "rev": rev, "record": {
+            "entity": "playlist_artwork", "owner": "p1", "kind": kind,
+            "artwork": { "hash": hash, "mime": "image/png", "byte_size": 1 }
+        }})
+    };
+    let outcome = replica
+        .apply_changes_json(changes(
+            5,
+            7,
+            json!([cover("cover", HASH_B, 6), cover("thumbnail", HASH_A, 7)]),
+        ))
+        .unwrap();
+    let ChangesOutcome::Applied { update } = outcome else {
+        panic!("{outcome:?}");
+    };
+    assert_eq!(update.entities, [SyncEntity::PlaylistArtwork]);
+    assert_eq!(
+        replica.playlists().unwrap()[0].cover.as_deref(),
+        Some(HASH_B),
+        "only the cover kind"
     );
 }

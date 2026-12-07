@@ -81,6 +81,9 @@ pub struct PlaylistInfo {
     pub cover_background: Option<String>,
     pub cover_background_end: Option<String>,
     pub cover_icon: Option<String>,
+    /// The hash of the playlist's own image (its "cover" art link), shown
+    /// when `image_mode` is `custom`.
+    pub cover: Option<String>,
     /// In playlist order.
     pub track_ids: Vec<String>,
 }
@@ -193,6 +196,8 @@ fn albums(tracks: &[Track], links: &[ArtLink]) -> Vec<AlbumInfo> {
 
 /// The art kind an artist's picture is stored under.
 const PORTRAIT_KIND: &str = "portrait";
+/// The art kind a playlist's own image is stored under.
+const COVER_KIND: &str = "cover";
 
 fn artists(tracks: &[Track], mode: ArtistMode, links: &[ArtLink]) -> Vec<ArtistInfo> {
     let portraits: HashMap<&str, &str> = links
@@ -280,8 +285,18 @@ impl Replica {
 
     /// Every playlist, by position then id, each with its tracks in order.
     pub fn playlists(&self) -> Result<Vec<PlaylistInfo>, SpiralError> {
-        let (playlists, mut entries) =
-            self.with(|r| Ok((r.read_playlists()?, r.read_playlist_tracks()?)))?;
+        let (playlists, mut entries, links) = self.with(|r| {
+            Ok((
+                r.read_playlists()?,
+                r.read_playlist_tracks()?,
+                r.read_playlist_artwork()?,
+            ))
+        })?;
+        let mut covers: HashMap<String, String> = links
+            .into_iter()
+            .filter(|l| l.kind == COVER_KIND)
+            .map(|l| (l.owner, l.artwork.hash))
+            .collect();
         entries.sort_by(|a, b| {
             (&a.playlist_id, &a.position, &a.track_id).cmp(&(
                 &b.playlist_id,
@@ -300,6 +315,7 @@ impl Replica {
             .into_iter()
             .map(|p| PlaylistInfo {
                 track_ids: track_ids.remove(&p.id).unwrap_or_default(),
+                cover: covers.remove(&p.id),
                 id: p.id,
                 title: p.title,
                 description: p.description,
@@ -322,14 +338,25 @@ impl Replica {
     }
 
     /// Every image the library shows, by hash, once each and sorted: track
-    /// fronts (album covers are picked from these) and artist portraits. For
-    /// saving them ahead of time; it reads the art links only, no grouping.
+    /// fronts (album covers are picked from these), artist portraits and
+    /// playlist covers. For saving them ahead of time; it reads the art links
+    /// only, no grouping.
     pub fn artwork_hashes(&self) -> Result<Vec<String>, SpiralError> {
-        let (tracks, artists) =
-            self.with(|r| Ok((r.read_track_artwork()?, r.read_artist_artwork()?)))?;
+        let (tracks, artists, playlists) = self.with(|r| {
+            Ok((
+                r.read_track_artwork()?,
+                r.read_artist_artwork()?,
+                r.read_playlist_artwork()?,
+            ))
+        })?;
         let fronts = tracks.into_iter().filter(|l| l.kind == FRONT_KIND);
         let portraits = artists.into_iter().filter(|l| l.kind == PORTRAIT_KIND);
-        let hashes: BTreeSet<String> = fronts.chain(portraits).map(|l| l.artwork.hash).collect();
+        let covers = playlists.into_iter().filter(|l| l.kind == COVER_KIND);
+        let hashes: BTreeSet<String> = fronts
+            .chain(portraits)
+            .chain(covers)
+            .map(|l| l.artwork.hash)
+            .collect();
         Ok(hashes.into_iter().collect())
     }
 

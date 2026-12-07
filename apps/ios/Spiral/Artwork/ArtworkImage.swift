@@ -7,6 +7,8 @@ struct ArtworkImage: View {
     let hash: String?
     let size: ArtworkSize
     var placeholder = "music.note"
+    /// Off when the caller clips it, such as a mosaic tile.
+    var rounded = true
     @Environment(\.artworkStore) private var store
     @State private var image: UIImage?
 
@@ -20,7 +22,7 @@ struct ArtworkImage: View {
                     ArtworkPlaceholder(systemImage: placeholder)
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: size == .small ? 4 : 8))
+            .clipShape(RoundedRectangle(cornerRadius: rounded ? (size == .small ? 4 : 8) : 0))
             .task(id: key) {
                 image = nil
                 guard let key, let store else { return }

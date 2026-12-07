@@ -187,8 +187,7 @@ struct PlaylistsView: View {
         List(library.playlists, id: \.id) { playlist in
             NavigationLink(value: PlaylistRoute(id: playlist.id)) {
                 HStack(spacing: 12) {
-                    // Playlist art isn't in the replica's records yet.
-                    ArtworkPlaceholder(systemImage: "music.note.list")
+                    PlaylistArt(playlist: playlist, library: library, size: .small)
                         .frame(width: 44, height: 44)
                     VStack(alignment: .leading) {
                         Text(playlist.title)
@@ -218,8 +217,20 @@ struct PlaylistDetailView: View {
         let playlist = library.playlists.first { $0.id == playlistId }
         let tracks = library.tracks(playlist?.trackIds ?? [])
         List {
-            if let description = playlist?.description, !description.isEmpty {
-                Text(description).foregroundStyle(.secondary)
+            if let playlist {
+                Section {
+                    VStack(spacing: 8) {
+                        PlaylistArt(playlist: playlist, library: library, size: .large)
+                            .frame(width: 240, height: 240)
+                        if let description = playlist.description, !description.isEmpty {
+                            Text(description).foregroundStyle(.secondary)
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .multilineTextAlignment(.center)
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                }
             }
             ForEach(Array(tracks.enumerated()), id: \.offset) { index, track in
                 Button { play(tracks, startingAt: index) } label: {

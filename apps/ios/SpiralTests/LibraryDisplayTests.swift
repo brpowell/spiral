@@ -245,3 +245,42 @@ actor FakeArtworkHost: ArtworkTransport {
         }
     }
 }
+
+final class PlaylistCoversTests: XCTestCase {
+    private func track(_ id: String, album: String, art: String?) -> TrackInfo {
+        TrackInfo(
+            id: id, title: id, artist: nil, album: nil, albumArtist: nil, trackNumber: nil, totalTracks: nil,
+            discNumber: nil, totalDiscs: nil, year: nil, genre: nil, durationSeconds: nil, sampleRate: nil,
+            bitrate: nil, codec: nil, dateAdded: "2024-01-01T00:00:00Z", albumKey: album, albumArtistKey: "",
+            performerKeys: [], frontArtwork: art)
+    }
+
+    func testTheMosaicTakesOneCoverPerAlbumInPlaylistOrder() {
+        let tracks = [
+            track("1", album: "A", art: "a1"),
+            track("2", album: "A", art: "a2"),
+            track("3", album: "B", art: nil),
+            track("4", album: "C", art: "c"),
+            track("5", album: "D", art: "d"),
+            track("6", album: "E", art: "e"),
+            track("7", album: "F", art: "f"),
+        ]
+        let byId = Dictionary(uniqueKeysWithValues: tracks.map { ($0.id, $0) })
+        let order = ["4", "1", "2", "3", "missing", "5", "6", "7"]
+        XCTAssertEqual(
+            PlaylistCovers.mosaic(trackIds: order, tracksById: byId, artwork: \.frontArtwork),
+            ["c", "a1", "d", "e"])
+        XCTAssertEqual(
+            PlaylistCovers.mosaic(trackIds: ["2", "1"], tracksById: byId, artwork: \.frontArtwork), ["a2"])
+        XCTAssertEqual(PlaylistCovers.mosaic(trackIds: ["3"], tracksById: byId, artwork: \.frontArtwork), [])
+    }
+
+    func testDesignColorsParseAsTheDesktopStoresThem() {
+        XCTAssertNotNil(PlaylistCovers.color(hex: "#d58400"))
+        XCTAssertNotNil(PlaylistCovers.color(hex: " #FFF "))
+        XCTAssertEqual(PlaylistCovers.color(hex: "#fff"), PlaylistCovers.color(hex: "#ffffff"))
+        for bad in [nil, "", "d58400", "#12345", "#gggggg", "red"] {
+            XCTAssertNil(PlaylistCovers.color(hex: bad), String(describing: bad))
+        }
+    }
+}
