@@ -48,6 +48,9 @@ function trackInput(overrides: Partial<TrackInput> = {}): TrackInput {
     year: overrides.year ?? 1997,
     genre: overrides.genre ?? null,
     durationSeconds: overrides.durationSeconds ?? 240,
+    sampleRate: overrides.sampleRate ?? null,
+    bitrate: overrides.bitrate ?? null,
+    codec: overrides.codec ?? null,
     filePath: overrides.filePath ?? "",
     artPath: overrides.artPath ?? null,
     lyrics: overrides.lyrics,
@@ -76,7 +79,6 @@ function libraryLyrics(trackId: TrackId, plainText: string): TrackLyrics {
 
 function libraryTrack(overrides: Partial<Track> & Pick<Track, "id">): Track {
   return {
-    id: overrides.id,
     title: overrides.title ?? "Airbag",
     artist: overrides.artist ?? "Radiohead",
     album: overrides.album ?? "OK Computer",
@@ -88,6 +90,9 @@ function libraryTrack(overrides: Partial<Track> & Pick<Track, "id">): Track {
     year: overrides.year ?? 1997,
     genre: overrides.genre ?? null,
     durationSeconds: overrides.durationSeconds ?? 240,
+    sampleRate: overrides.sampleRate ?? null,
+    bitrate: overrides.bitrate ?? null,
+    codec: overrides.codec ?? null,
     filePath: overrides.filePath ?? "/library/airbag.mp3",
     artPath: overrides.artPath ?? null,
     dateAdded: overrides.dateAdded ?? "2024-01-01",

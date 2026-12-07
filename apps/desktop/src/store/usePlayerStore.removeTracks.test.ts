@@ -1,4 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  type Mock,
+} from "vitest";
 import type { RemovedFile } from "@/lib/tauri";
 
 const { mockInvoke } = vi.hoisted(() => ({
@@ -18,15 +26,18 @@ function removeTrackAnswers(result: (trackId: TrackId) => RemovedFile) {
   });
 }
 
-import { useBackgroundTasksStore } from "./useBackgroundTasksStore";
+import {
+  useBackgroundTasksStore,
+  type ShowToastOptions,
+} from "./useBackgroundTasksStore";
 import { usePlayerStore } from "./usePlayerStore";
 import type { TrackId } from "@/types/track";
 
 describe("removeTracksFromLibrary", () => {
-  let showToast: ReturnType<typeof vi.fn>;
+  let showToast: Mock<(options: ShowToastOptions) => string>;
 
   beforeEach(() => {
-    showToast = vi.fn(() => "toast");
+    showToast = vi.fn<(options: ShowToastOptions) => string>(() => "toast");
     useBackgroundTasksStore.setState({ showToast });
   });
 

@@ -80,13 +80,13 @@ export function AlbumArtLightbox({
 
     let pressedOutsidePanel = false;
 
-    const onMouseDown = (e: MouseEvent) => {
+    const onMouseDown = (e: globalThis.MouseEvent) => {
       const panel = panelRef.current;
       if (!panel) return;
       pressedOutsidePanel = !panel.contains(e.target as Node);
     };
 
-    const onMouseUp = (e: MouseEvent) => {
+    const onMouseUp = (e: globalThis.MouseEvent) => {
       if (e.button !== 0) return;
 
       const backdrop = backdropRef.current;

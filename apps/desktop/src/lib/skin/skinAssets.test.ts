@@ -15,7 +15,7 @@ import {
   resolveThumbAssetFile,
   skinAssetFileUrl,
 } from "./skinAssets";
-import type { SkinBindState } from "./skinBinds";
+import { minimalBindState } from "@/test/skinBindFixtures";
 
 const baseAssets = {
   default: "buttons/play.png",
@@ -23,39 +23,15 @@ const baseAssets = {
   pressed: "buttons/play-pressed.png",
 };
 
-const bindState = {
-  currentTrack: null,
-  artUrl: null,
+const bindState = minimalBindState({
   playbackState: "playing",
-  positionSeconds: 0,
-  repeatMode: "off",
-  shuffle: false,
-  volume: 1,
-  balance: 0,
-  muted: false,
   canGoPrevious: true,
   canGoNext: true,
   activeQueueLength: 1,
   currentTrackId: "1",
-  alwaysOnTop: false,
-  currentPlayable: null,
   visualizerName: "Bars",
   canCycleVisualizer: true,
-  playlistSourceId: "all",
-  playlists: [],
-  library: [],
-  playbackTracks: [],
-  eqEnabled: false,
-  eqPresetId: "flat",
-  eqBands: {},
-  eqCustomPresets: [],
-  soundEffectsEnabled: true,
-  viewState: {},
-  slideshowPresentations: {},
-  slideshowState: {},
-  scrollStripPresentations: {},
-  scrollStripState: {},
-} as SkinBindState;
+});
 
 describe("skinAssetFileUrl", () => {
   it("joins pack dir, assets folder, and relative file path", () => {

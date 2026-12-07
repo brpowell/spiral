@@ -4,7 +4,9 @@ import {
   defaultTrackListPreferences,
   hiddenColumnIdsForPreset,
   reorderColumnIds,
+  type TrackListPreferences,
 } from "./trackListPreferences";
+import type { TrackListColumnId } from "./types";
 
 describe("columnIdsForPreset", () => {
   it("returns preset defaults when no saved order exists", () => {
@@ -56,7 +58,7 @@ describe("columnIdsForPreset", () => {
   });
 
   it("keeps hidden columns separate per preset", () => {
-    const prefs = {
+    const prefs: TrackListPreferences = {
       ...defaultTrackListPreferences(),
       hiddenColumnsByPreset: {
         library: ["album", "year"],
@@ -84,7 +86,7 @@ describe("columnIdsForPreset", () => {
   });
 
   it("applies saved order and appends new columns", () => {
-    const prefs = {
+    const prefs: TrackListPreferences = {
       ...defaultTrackListPreferences(),
       columnOrderByPreset: {
         library: ["index", "duration", "title", "artist"],
@@ -116,7 +118,13 @@ describe("columnIdsForPreset", () => {
 });
 
 describe("reorderColumnIds", () => {
-  const order = ["index", "title", "artist", "album", "duration"];
+  const order: TrackListColumnId[] = [
+    "index",
+    "title",
+    "artist",
+    "album",
+    "duration",
+  ];
 
   it("moves a column without changing the locked index column position", () => {
     expect(reorderColumnIds(order, "artist", "duration", "index")).toEqual([
