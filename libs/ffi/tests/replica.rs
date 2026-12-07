@@ -148,6 +148,46 @@ fn artist_tracks_sort_by_album_then_album_order() {
 }
 
 #[test]
+fn same_titled_albums_of_one_performer_stay_apart() {
+    let (_dir, replica) = synced();
+    let track = |id: &str, album: &str, album_artist: &str, number: i64| {
+        json!({
+            "op": "upsert", "rev": 6,
+            "record": {
+                "entity": "track", "id": id, "title": id, "artist": "Guest",
+                "album": album, "album_artist": album_artist, "track_number": number,
+                "date_added": "2024-01-01T00:00:00Z",
+                "artist_mbids": [], "album_artist_mbids": []
+            }
+        })
+    };
+    replica
+        .apply_changes_json(changes(
+            5,
+            6,
+            json!([
+                track("g1", "Hits", "B", 1),
+                track("g2", "Hits", "A", 2),
+                track("g3", "Hits", "A", 1),
+                track("g4", "Alpha", "Z", 1),
+                track("g5", "Hits", "B", 2),
+            ]),
+        ))
+        .unwrap();
+    let performers = replica.artists(ArtistMode::Performers).unwrap();
+    let guest = performers.iter().find(|a| a.key == "Guest").unwrap();
+    assert_eq!(guest.track_ids, ids(&["g4", "g3", "g2", "g1", "g5"]));
+    assert_eq!(
+        guest.album_keys,
+        [
+            album_key("Alpha", "Z"),
+            album_key("Hits", "A"),
+            album_key("Hits", "B")
+        ]
+    );
+}
+
+#[test]
 fn changes_move_the_cursor_and_regroup() {
     let (_dir, replica) = synced();
     let at = |rev| SyncCursor {
@@ -315,6 +355,62 @@ fn the_observer_hears_committed_writes_and_may_read() {
         .apply_changes_json(changes(6, 7, json!([])))
         .unwrap();
     assert_eq!(counts.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn concurrent_applies_with_a_reading_observer_finish() {
+    // One apply's observer reads while another apply is waiting its turn: the
+    // read must not wait behind that apply.
+    struct Reader(std::sync::Weak<Replica>);
+    impl ReplicaObserver for Reader {
+        fn replica_changed(&self, _: ReplicaUpdate) {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            if let Some(replica) = self.0.upgrade() {
+                replica.albums().unwrap();
+            }
+        }
+    }
+
+    let (_dir, replica) = synced();
+    replica.set_observer(Some(Box::new(Reader(Arc::downgrade(&replica)))));
+    let (done, finished) = std::sync::mpsc::channel();
+    let snapshots = {
+        let replica = replica.clone();
+        let done = done.clone();
+        std::thread::spawn(move || {
+            for _ in 0..30 {
+                replica
+                    .apply_snapshot_json(SNAPSHOT.as_bytes().to_vec())
+                    .unwrap();
+            }
+            done.send(()).unwrap();
+        })
+    };
+    let changes = {
+        let replica = replica.clone();
+        std::thread::spawn(move || {
+            for i in 0..30 {
+                let rev = replica.cursor().unwrap().unwrap().rev;
+                // A snapshot may land in between: then it needs a snapshot.
+                replica
+                    .apply_changes_json(changes(
+                        rev,
+                        rev + 1,
+                        json!([{ "op": "delete", "rev": rev + 1,
+                                 "key": { "entity": "track", "id": format!("t{}", i % 5 + 1) } }]),
+                    ))
+                    .unwrap();
+            }
+            done.send(()).unwrap();
+        })
+    };
+    for _ in 0..2 {
+        finished
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .expect("applies deadlocked");
+    }
+    snapshots.join().unwrap();
+    changes.join().unwrap();
 }
 
 #[test]

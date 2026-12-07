@@ -21,8 +21,10 @@ Android can use it through Kotlin bindings later.
   - `tracks()` returns each track with its album key, album-artist key and performer keys.
   - `playlists()` returns each playlist with its track ids in order.
   - `albums()` returns albums with their track ids in album order and the front image.
-  - `artists(mode:)` returns artists with their track ids sorted by album, then disc, track
-    number and title, plus their album keys.
+  - `artists(mode:)` returns artists with their track ids, plus their album keys. Tracks go
+    album by album, as on the desktop: by album title (code point order, unknown first), then
+    album key so same-titled albums stay apart, then disc, track number and title. Re-sort the
+    titles with localized comparison if the UI needs it.
 
   Display fields are `nil` for the unknown placeholder. Show translated text instead.
   `isUnknown(part:)` tests a key part.

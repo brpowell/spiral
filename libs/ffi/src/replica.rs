@@ -157,8 +157,9 @@ pub enum ChangesOutcome {
 ///
 /// Called on the thread that applied, after the transaction commits and
 /// after the replica is unlocked, so it may read the replica. Calls come in
-/// apply order. Don't apply from inside it: that waits for this call to
-/// return and never does. Hop to another queue or task to apply.
+/// apply order: the next apply waits for this call to return, reads don't.
+/// Don't apply from inside it: that waits for this call to return and never
+/// does. Hop to another queue or task to apply.
 #[uniffi::export(callback_interface)]
 pub trait ReplicaObserver: Send + Sync {
     fn replica_changed(&self, update: ReplicaUpdate);
@@ -173,9 +174,11 @@ pub trait ReplicaObserver: Send + Sync {
 pub struct Replica {
     inner: Mutex<sync_replica::Replica>,
     observer: Mutex<Option<Arc<dyn ReplicaObserver>>>,
-    /// Held from the end of an apply until its observer call returns, so
-    /// observers hear applies in order without holding the replica.
-    notifying: Mutex<()>,
+    /// Held for a whole apply, observer call included, so applies and their
+    /// observer calls take turns in order. Taken before `inner` and never
+    /// while holding it: a read (which takes only `inner`) never waits behind
+    /// an apply that waits on an observer.
+    applying: Mutex<()>,
 }
 
 /// A poisoned lock only means an earlier call panicked. The replica's state
@@ -200,11 +203,8 @@ impl Replica {
         f: impl FnOnce(&mut sync_replica::Replica) -> Result<T, ReplicaError>,
         update_of: impl FnOnce(&T) -> Option<&ReplicaUpdate>,
     ) -> Result<T, SpiralError> {
-        let mut replica = lock(&self.inner);
-        let result = f(&mut replica);
-        let notifying = lock(&self.notifying);
-        drop(replica);
-        let result = result?;
+        let applying = lock(&self.applying);
+        let result = f(&mut lock(&self.inner))?;
         if let Some(update) = update_of(&result) {
             let wrote = update.replaced || !update.entities.is_empty();
             let observer = lock(&self.observer).clone();
@@ -212,7 +212,7 @@ impl Replica {
                 observer.replica_changed(update.clone());
             }
         }
-        drop(notifying);
+        drop(applying);
         Ok(result)
     }
 }
@@ -225,7 +225,7 @@ impl Replica {
         Ok(Arc::new(Replica {
             inner: Mutex::new(sync_replica::Replica::open(path)?),
             observer: Mutex::new(None),
-            notifying: Mutex::new(()),
+            applying: Mutex::new(()),
         }))
     }
 

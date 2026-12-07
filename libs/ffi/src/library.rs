@@ -11,8 +11,8 @@
 
 use crate::{Replica, SpiralError};
 use spiral_grouping::{
-    album_artist_key, album_key, compare_album_order, group_albums, group_artists, is_unknown,
-    performer_keys, pick_album_front, ArtRef, GroupTrack, FRONT_KIND,
+    album_artist_key, album_key, album_title_key, compare_album_order, group_albums, group_artists,
+    is_unknown, performer_keys, pick_album_front, ArtRef, GroupTrack, FRONT_KIND,
 };
 use spiral_sync::{ArtLink, Track};
 use std::cmp::Ordering;
@@ -109,7 +109,10 @@ pub struct ArtistInfo {
     pub key: String,
     /// The name to show; `None` when unknown.
     pub name: Option<String>,
-    /// Sorted by album key, then album order.
+    /// Album by album: by album title by code point (unknown first, as its
+    /// placeholder sorts before any title), then album key (so same-titled
+    /// albums stay apart), then album order (disc, track number, title).
+    /// Re-sort the titles with the platform's localized comparison if needed.
     pub track_ids: Vec<String>,
     /// The albums those tracks are in, sorted by key.
     pub album_keys: Vec<String>,
@@ -188,9 +191,14 @@ fn albums(tracks: &[Track], links: &[ArtLink]) -> Vec<AlbumInfo> {
 fn artists(tracks: &[Track], mode: ArtistMode) -> Vec<ArtistInfo> {
     let tags: Vec<Tags> = tracks.iter().map(Tags).collect();
     let album_keys: Vec<String> = tags.iter().map(album_key).collect();
+    let album_titles: Vec<String> = tags.iter().map(album_title_key).collect();
+    // As the desktop shows an artist: album by album, by title so albums of
+    // other artists (performers mode) don't come first, then by key so
+    // same-titled albums stay apart, then album order.
     let by_album = |&a: &usize, &b: &usize| -> Ordering {
-        album_keys[a]
-            .cmp(&album_keys[b])
+        album_titles[a]
+            .cmp(&album_titles[b])
+            .then_with(|| album_keys[a].cmp(&album_keys[b]))
             .then_with(|| compare_album_order(&tags[a], &tags[b]))
             .then_with(|| tracks[a].id.cmp(&tracks[b].id))
     };
