@@ -323,7 +323,7 @@ export function SkinButtonGroup({
     return positionMap.regions.filter((region) => {
       if (!effectiveValidKeys.has(region.colorKey)) return false;
       const element = keyToElement.get(region.colorKey);
-      return Boolean(element) && !isElementDisabled(element);
+      return element !== undefined && !isElementDisabled(element);
     });
   }, [positionMap, effectiveValidKeys, keyToElement, isElementDisabled]);
 

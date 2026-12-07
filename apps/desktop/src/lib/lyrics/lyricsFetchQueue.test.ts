@@ -134,6 +134,7 @@ function createCtx(): BackgroundTaskRunContext & {
     dismissSilently: () => {
       dismissedSilently = true;
     },
+    isCancelRequested: () => false,
     settleAs: (options) => {
       settleCalls.push({
         status: options.status,

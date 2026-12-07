@@ -13,7 +13,7 @@ function pack(id: string, previewPath: string | null = null): VizSummary {
     isBuiltin: false,
     publisherId: "test",
     version: "1.0.0",
-    zone: "managed",
+    zone: "installed",
     previewPath,
   };
 }
@@ -24,9 +24,11 @@ describe("useVizCardSnapshotPrewarm", () => {
   });
 
   it("loads every pack without an authored preview, one after another", async () => {
-    const getVisualizer = vi.fn(async () => {
-      throw new Error("not snapshotable");
-    });
+    const getVisualizer = vi.fn<(visualizerId: string) => Promise<never>>(
+      async () => {
+        throw new Error("not snapshotable");
+      },
+    );
     useVisualizerStore.setState({
       visualizers: [pack("a"), pack("b", "preview.png"), pack("c")],
       getVisualizer,

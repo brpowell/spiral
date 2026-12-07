@@ -212,7 +212,7 @@ export function useFitModalHeight(
     let opening = true;
     let openFrame = 0;
     let maxAnchorHeight = 0;
-    const observed = new Set<Element>();
+    const observed = new Set<HTMLElement>();
 
     const resizeObserver =
       typeof ResizeObserver === "undefined"

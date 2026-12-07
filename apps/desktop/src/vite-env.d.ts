@@ -10,3 +10,11 @@ interface ImportMetaEnv {
 interface ImportMeta {
   readonly env: ImportMetaEnv;
 }
+
+/**
+ * `focusVisible` is supported by the app's webviews but missing from the
+ * TypeScript DOM lib this project uses.
+ */
+interface FocusOptions {
+  focusVisible?: boolean;
+}

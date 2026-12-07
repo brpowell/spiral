@@ -2,7 +2,7 @@ import { act, fireEvent, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SKIN_HOVER_RESIZE_QUIET_MS } from "./skinHover";
 import type { SkinClickEffect } from "@/types/skin";
-import type { SkinBindState } from "./skinBinds";
+import { minimalBindState } from "@/test/skinBindFixtures";
 import {
   SkinHoverProvider,
   useSkinHoveredNodeIds,
@@ -106,11 +106,7 @@ describe("useSkinHoverPointerHandlers visibility", () => {
 
 function LeaveProbe({ effects }: { effects?: SkinClickEffect[] }) {
   const handlers = useSkinHoverPointerHandlers(["cMenuHotspot"], "t");
-  useSkinHoverLeaveEffects(
-    "cMenuHotspot",
-    effects,
-    () => ({ viewState: {}, hoveredNodeIds: new Set() }) as SkinBindState,
-  );
+  useSkinHoverLeaveEffects("cMenuHotspot", effects, () => minimalBindState());
   return (
     <div
       data-testid="hit"

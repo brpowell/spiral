@@ -88,7 +88,7 @@ function albumTitle(album: string | null | undefined): string | null {
 }
 
 /** Title, album, artists, and decoded cover/portraits for the current track. */
-export function useVisualizerTrack(): VizFrameTrack {
+export function useVisualizerTrack(): VizFrameTrackBody {
   const currentTrackId = usePlayerStore((s) => s.currentTrackId);
   const library = usePlayerStore((s) => s.library);
   const playbackTracks = usePlayerStore((s) => s.playbackTracks);

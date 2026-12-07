@@ -148,6 +148,9 @@ function syntheticDiscTrack(disc: CdDisc): Track {
     playCount: 0,
     lastPlayedAt: null,
     rating: 0,
+    sampleRate: null,
+    bitrate: null,
+    codec: null,
   };
 }
 

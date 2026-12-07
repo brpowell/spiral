@@ -94,7 +94,7 @@ describe("SkinLayoutNode", () => {
         node={{
           type: "visualizer",
           id: "visEffects",
-          presentation: { kind: "css" },
+          presentation: { kind: "css", className: "" },
           style: { backgroundColor: "#000055" },
         }}
         pack={pack}

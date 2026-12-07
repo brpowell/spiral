@@ -57,7 +57,7 @@ export async function resolveCdSharedArtPath(options: {
       cacheLabel,
       logContext: {
         driveId,
-        discId: disc?.discId,
+        discId: disc?.discId ?? undefined,
         artist: albumArtist,
         album: albumTitle,
         releaseMbid: releaseMbid ?? undefined,

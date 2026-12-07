@@ -1,10 +1,20 @@
 import { render } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { ButtonNode, LoadedSkinPack, SubviewNode } from "@/types/skin";
+import type { SkinBindState } from "@/lib/skin/skinBinds";
+import type {
+  ButtonNode,
+  LoadedSkinPack,
+  SkinCondition,
+  SubviewNode,
+} from "@/types/skin";
 import { SkinBoundedCanvasNode } from "./SkinBoundedCanvasNode";
 import { SkinLayoutContextProvider } from "./SkinLayoutContext";
 
-const evaluateSkinCondition = vi.hoisted(() => vi.fn(() => false));
+const evaluateSkinCondition = vi.hoisted(() =>
+  vi.fn<(condition: SkinCondition, state: SkinBindState) => boolean>(
+    () => false,
+  ),
+);
 
 vi.mock("@/lib/skin/skinBinds", () => ({
   useSkinVisible: () => true,

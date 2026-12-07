@@ -1,6 +1,33 @@
 import { describe, expect, it } from "vitest";
 import { resolveSkinTooltip } from "./skinTooltips";
 import { minimalBindState } from "@/test/skinBindFixtures";
+import type { Track } from "@/types/track";
+
+function track(): Track {
+  return {
+    id: "1",
+    title: "Track",
+    artist: "Artist",
+    album: "Album",
+    albumArtist: null,
+    trackNumber: null,
+    totalTracks: null,
+    discNumber: null,
+    totalDiscs: null,
+    year: null,
+    genre: null,
+    durationSeconds: 296,
+    sampleRate: null,
+    bitrate: null,
+    codec: null,
+    filePath: "/a.mp3",
+    artPath: null,
+    dateAdded: "",
+    playCount: 0,
+    lastPlayedAt: null,
+    rating: 0,
+  };
+}
 
 describe("resolveSkinTooltip", () => {
   it("prefers tooltipWhen over tooltip and defaults", () => {
@@ -20,15 +47,7 @@ describe("resolveSkinTooltip", () => {
   it("interpolates bind placeholders in tooltip templates", () => {
     const state = minimalBindState({
       positionSeconds: 83,
-      currentTrack: {
-        id: "1",
-        title: "Track",
-        artist: "Artist",
-        album: "Album",
-        durationSeconds: 296,
-        filePath: "/a.mp3",
-        dateAdded: "",
-      },
+      currentTrack: track(),
     });
     expect(
       resolveSkinTooltip(
@@ -83,15 +102,7 @@ describe("resolveSkinTooltip", () => {
   it("formats EQ band and digit-time defaults with live values", () => {
     const state = minimalBindState({
       positionSeconds: 83,
-      currentTrack: {
-        id: "1",
-        title: "Track",
-        artist: "Artist",
-        album: "Album",
-        durationSeconds: 296,
-        filePath: "/a.mp3",
-        dateAdded: "",
-      },
+      currentTrack: track(),
     });
     expect(
       resolveSkinTooltip({}, state, {
