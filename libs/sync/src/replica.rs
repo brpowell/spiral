@@ -63,7 +63,7 @@ use rusqlite::{params, Connection, OptionalExtension, Params, Row, TransactionBe
 use std::collections::HashSet;
 use std::fmt;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// The replica schema's version (`PRAGMA user_version`): how many migrations
 /// a replica this code opens has applied.
@@ -562,10 +562,19 @@ struct Table {
     name: &'static str,
     key: &'static [&'static str],
     columns: &'static [&'static str],
+    /// Built on first use, so a large apply doesn't rebuild it for each row.
+    sql: OnceLock<TableSql>,
 }
 
-const TRACKS: Table = Table {
+struct TableSql {
+    upsert: String,
+    delete: String,
+    select_all: String,
+}
+
+static TRACKS: Table = Table {
     name: "tracks",
+    sql: OnceLock::new(),
     key: &["id"],
     columns: &[
         "id",
@@ -593,8 +602,9 @@ const TRACKS: Table = Table {
     ],
 };
 
-const PLAYLISTS: Table = Table {
+static PLAYLISTS: Table = Table {
     name: "playlists",
+    sql: OnceLock::new(),
     key: &["id"],
     columns: &[
         "id",
@@ -609,20 +619,23 @@ const PLAYLISTS: Table = Table {
     ],
 };
 
-const PLAYLIST_TRACKS: Table = Table {
+static PLAYLIST_TRACKS: Table = Table {
     name: "playlist_tracks",
+    sql: OnceLock::new(),
     key: &["playlist_id", "track_id"],
     columns: &["playlist_id", "track_id", "position"],
 };
 
-const TRACK_LYRICS: Table = Table {
+static TRACK_LYRICS: Table = Table {
     name: "track_lyrics",
+    sql: OnceLock::new(),
     key: &["track_id"],
     columns: &["track_id", "format", "source", "lines_json", "plain_text"],
 };
 
-const TRACK_ARTWORK: Table = Table {
+static TRACK_ARTWORK: Table = Table {
     name: "track_artwork",
+    sql: OnceLock::new(),
     key: &["track_id", "kind"],
     columns: &[
         "track_id",
@@ -635,8 +648,9 @@ const TRACK_ARTWORK: Table = Table {
     ],
 };
 
-const ARTIST_ARTWORK: Table = Table {
+static ARTIST_ARTWORK: Table = Table {
     name: "artist_artwork",
+    sql: OnceLock::new(),
     key: &["artist_key", "kind"],
     columns: &[
         "artist_key",
@@ -649,8 +663,9 @@ const ARTIST_ARTWORK: Table = Table {
     ],
 };
 
-const PLAYLIST_ARTWORK: Table = Table {
+static PLAYLIST_ARTWORK: Table = Table {
     name: "playlist_artwork",
+    sql: OnceLock::new(),
     key: &["playlist_id", "kind"],
     columns: &[
         "playlist_id",
@@ -663,8 +678,9 @@ const PLAYLIST_ARTWORK: Table = Table {
     ],
 };
 
-const GENRE_SETTINGS: Table = Table {
+static GENRE_SETTINGS: Table = Table {
     name: "genre_settings",
+    sql: OnceLock::new(),
     key: &["genre_key"],
     columns: &[
         "genre_key",
@@ -674,7 +690,7 @@ const GENRE_SETTINGS: Table = Table {
     ],
 };
 
-const TABLES: [&Table; 8] = [
+static TABLES: [&Table; 8] = [
     &TRACKS,
     &PLAYLISTS,
     &PLAYLIST_TRACKS,
@@ -686,39 +702,38 @@ const TABLES: [&Table; 8] = [
 ];
 
 impl Table {
-    fn upsert_sql(&self) -> String {
-        let placeholders: Vec<String> = (1..=self.columns.len()).map(|i| format!("?{i}")).collect();
-        let updates: Vec<String> = self.columns[self.key.len()..]
-            .iter()
-            .map(|c| format!("{c} = excluded.{c}"))
-            .collect();
-        format!(
-            "INSERT INTO {} ({}) VALUES ({}) ON CONFLICT ({}) DO UPDATE SET {}",
-            self.name,
-            self.columns.join(", "),
-            placeholders.join(", "),
-            self.key.join(", "),
-            updates.join(", ")
-        )
-    }
-
-    fn delete_sql(&self) -> String {
-        let by_key: Vec<String> = self
-            .key
-            .iter()
-            .enumerate()
-            .map(|(i, c)| format!("{c} = ?{}", i + 1))
-            .collect();
-        format!("DELETE FROM {} WHERE {}", self.name, by_key.join(" AND "))
-    }
-
-    fn select_all_sql(&self) -> String {
-        format!(
-            "SELECT {} FROM {} ORDER BY {}",
-            self.columns.join(", "),
-            self.name,
-            self.key.join(", ")
-        )
+    fn sql(&self) -> &TableSql {
+        self.sql.get_or_init(|| {
+            let placeholders: Vec<String> =
+                (1..=self.columns.len()).map(|i| format!("?{i}")).collect();
+            let updates: Vec<String> = self.columns[self.key.len()..]
+                .iter()
+                .map(|c| format!("{c} = excluded.{c}"))
+                .collect();
+            let by_key: Vec<String> = self
+                .key
+                .iter()
+                .enumerate()
+                .map(|(i, c)| format!("{c} = ?{}", i + 1))
+                .collect();
+            TableSql {
+                upsert: format!(
+                    "INSERT INTO {} ({}) VALUES ({}) ON CONFLICT ({}) DO UPDATE SET {}",
+                    self.name,
+                    self.columns.join(", "),
+                    placeholders.join(", "),
+                    self.key.join(", "),
+                    updates.join(", ")
+                ),
+                delete: format!("DELETE FROM {} WHERE {}", self.name, by_key.join(" AND ")),
+                select_all: format!(
+                    "SELECT {} FROM {} ORDER BY {}",
+                    self.columns.join(", "),
+                    self.name,
+                    self.key.join(", ")
+                ),
+            }
+        })
     }
 }
 
@@ -742,24 +757,24 @@ fn upsert(conn: &Connection, record: &Record) -> Result<()> {
 
 fn delete(conn: &Connection, key: &RecordKey) -> Result<()> {
     match key {
-        RecordKey::Track { id } => exec(conn, &TRACKS.delete_sql(), [id]),
-        RecordKey::Playlist { id } => exec(conn, &PLAYLISTS.delete_sql(), [id]),
+        RecordKey::Track { id } => exec(conn, &TRACKS.sql().delete, [id]),
+        RecordKey::Playlist { id } => exec(conn, &PLAYLISTS.sql().delete, [id]),
         RecordKey::PlaylistTrack {
             playlist_id,
             track_id,
-        } => exec(conn, &PLAYLIST_TRACKS.delete_sql(), [playlist_id, track_id]),
-        RecordKey::TrackLyrics { track_id } => exec(conn, &TRACK_LYRICS.delete_sql(), [track_id]),
+        } => exec(conn, &PLAYLIST_TRACKS.sql().delete, [playlist_id, track_id]),
+        RecordKey::TrackLyrics { track_id } => exec(conn, &TRACK_LYRICS.sql().delete, [track_id]),
         RecordKey::TrackArtwork { owner, kind } => {
-            exec(conn, &TRACK_ARTWORK.delete_sql(), [owner, kind])
+            exec(conn, &TRACK_ARTWORK.sql().delete, [owner, kind])
         }
         RecordKey::ArtistArtwork { owner, kind } => {
-            exec(conn, &ARTIST_ARTWORK.delete_sql(), [owner, kind])
+            exec(conn, &ARTIST_ARTWORK.sql().delete, [owner, kind])
         }
         RecordKey::PlaylistArtwork { owner, kind } => {
-            exec(conn, &PLAYLIST_ARTWORK.delete_sql(), [owner, kind])
+            exec(conn, &PLAYLIST_ARTWORK.sql().delete, [owner, kind])
         }
         RecordKey::GenreSetting { genre_key } => {
-            exec(conn, &GENRE_SETTINGS.delete_sql(), [genre_key])
+            exec(conn, &GENRE_SETTINGS.sql().delete, [genre_key])
         }
     }
 }
@@ -767,7 +782,7 @@ fn delete(conn: &Connection, key: &RecordKey) -> Result<()> {
 fn upsert_track(conn: &Connection, t: &Track) -> Result<()> {
     exec(
         conn,
-        &TRACKS.upsert_sql(),
+        &TRACKS.sql().upsert,
         params![
             t.id,
             t.title,
@@ -798,7 +813,7 @@ fn upsert_track(conn: &Connection, t: &Track) -> Result<()> {
 fn upsert_playlist(conn: &Connection, p: &Playlist) -> Result<()> {
     exec(
         conn,
-        &PLAYLISTS.upsert_sql(),
+        &PLAYLISTS.sql().upsert,
         params![
             p.id,
             p.title,
@@ -816,7 +831,7 @@ fn upsert_playlist(conn: &Connection, p: &Playlist) -> Result<()> {
 fn upsert_playlist_track(conn: &Connection, pt: &PlaylistTrack) -> Result<()> {
     exec(
         conn,
-        &PLAYLIST_TRACKS.upsert_sql(),
+        &PLAYLIST_TRACKS.sql().upsert,
         params![pt.playlist_id, pt.track_id, pt.position],
     )
 }
@@ -824,7 +839,7 @@ fn upsert_playlist_track(conn: &Connection, pt: &PlaylistTrack) -> Result<()> {
 fn upsert_track_lyrics(conn: &Connection, l: &TrackLyrics) -> Result<()> {
     exec(
         conn,
-        &TRACK_LYRICS.upsert_sql(),
+        &TRACK_LYRICS.sql().upsert,
         params![l.track_id, l.format, l.source, l.lines_json, l.plain_text],
     )
 }
@@ -833,7 +848,7 @@ fn upsert_art_link(conn: &Connection, table: &Table, l: &ArtLink) -> Result<()> 
     let a = &l.artwork;
     exec(
         conn,
-        &table.upsert_sql(),
+        &table.sql().upsert,
         params![
             l.owner,
             l.kind,
@@ -849,7 +864,7 @@ fn upsert_art_link(conn: &Connection, table: &Table, l: &ArtLink) -> Result<()> 
 fn upsert_genre_setting(conn: &Connection, g: &GenreSetting) -> Result<()> {
     exec(
         conn,
-        &GENRE_SETTINGS.upsert_sql(),
+        &GENRE_SETTINGS.sql().upsert,
         params![
             g.genre_key,
             g.background_kind,
@@ -864,7 +879,7 @@ fn read_all<T>(
     table: &Table,
     map: impl Fn(&Row) -> Result<T>,
 ) -> Result<Vec<T>> {
-    let mut stmt = conn.prepare(&table.select_all_sql())?;
+    let mut stmt = conn.prepare(&table.sql().select_all)?;
     let mut rows = stmt.query([])?;
     let mut out = Vec::new();
     while let Some(row) = rows.next()? {
