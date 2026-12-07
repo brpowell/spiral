@@ -2,7 +2,10 @@ import {
   getPlaylistsMissingDesignCover,
   storePlaylistDesignCover,
 } from "@/lib/tauri";
-import { renderDesignCoverPng } from "./designCoverImage";
+import {
+  DESIGN_COVER_RENDER_VERSION,
+  renderDesignCover,
+} from "./designCoverImage";
 
 /** Wait after startup so the backfill does not compete with the first paint. */
 const START_DELAY_MS = 3000;
@@ -10,10 +13,11 @@ const START_DELAY_MS = 3000;
 let running: Promise<number> | null = null;
 
 /**
- * Give each design-mode playlist with no cover image one, for sync clients.
- * The host's list of what is missing is the only state, so a run that stops
- * part way resumes on the next, and a playlist already done is never redone.
- * Returns how many covers were stored.
+ * Give each design-mode playlist a current cover image, for sync clients:
+ * one with none yet, a damaged one, or one drawn by an older
+ * `DESIGN_COVER_RENDER_VERSION`. The host's list of what needs rendering is
+ * the only state, so a run that stops part way resumes on the next, and a
+ * playlist already done is never redone. Returns how many covers were stored.
  */
 export function backfillDesignCovers(
   shouldStop: () => boolean = () => false,
@@ -21,17 +25,14 @@ export function backfillDesignCovers(
   running ??= (async () => {
     let stored = 0;
     try {
-      const missing = await getPlaylistsMissingDesignCover();
-      for (const playlist of missing) {
+      const jobs = await getPlaylistsMissingDesignCover(
+        DESIGN_COVER_RENDER_VERSION,
+      );
+      for (const { id, ...drawn } of jobs) {
         if (shouldStop()) break;
-        const drawn = {
-          coverBackground: playlist.coverBackground,
-          coverBackgroundEnd: playlist.coverBackgroundEnd,
-          coverIcon: playlist.coverIcon,
-        };
         try {
-          const png = await renderDesignCoverPng(drawn);
-          if (await storePlaylistDesignCover(playlist.id, drawn, png)) {
+          const render = await renderDesignCover(drawn);
+          if (await storePlaylistDesignCover(id, drawn, render)) {
             stored += 1;
           }
         } catch (err) {

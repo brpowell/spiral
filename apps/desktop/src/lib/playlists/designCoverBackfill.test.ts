@@ -1,10 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { Playlist, PlaylistId } from "@/types/playlist";
+import type { DesignCoverJob } from "@/lib/tauri";
+import type { PlaylistId } from "@/types/playlist";
 
 const api = vi.hoisted(() => ({
   getPlaylistsMissingDesignCover: vi.fn(),
   storePlaylistDesignCover: vi.fn(),
-  renderDesignCoverPng: vi.fn(),
+  renderDesignCover: vi.fn(),
 }));
 
 vi.mock("@/lib/tauri", () => ({
@@ -12,33 +13,32 @@ vi.mock("@/lib/tauri", () => ({
   storePlaylistDesignCover: api.storePlaylistDesignCover,
 }));
 vi.mock("./designCoverImage", () => ({
-  renderDesignCoverPng: api.renderDesignCoverPng,
+  DESIGN_COVER_RENDER_VERSION: 7,
+  renderDesignCover: api.renderDesignCover,
 }));
 
 import { backfillDesignCovers } from "./designCoverBackfill";
 
-function design(id: string, background: string): Playlist {
+function design(id: string, background: string): DesignCoverJob {
   return {
     id: id as PlaylistId,
-    title: id,
-    description: null,
-    dateCreated: "",
-    lastUsedAt: "",
-    trackIds: [],
-    imageMode: "design",
-    customImagePath: null,
     coverBackground: background,
     coverBackgroundEnd: null,
     coverIcon: "note",
   };
 }
 
+const rendered = (background: string | null) => ({
+  pngBase64: `png:${background}`,
+  renderVersion: 7,
+});
+
 describe("backfillDesignCovers", () => {
   beforeEach(() => {
     vi.resetAllMocks();
     vi.spyOn(console, "warn").mockImplementation(() => {});
-    api.renderDesignCoverPng.mockImplementation(
-      async (f: Playlist) => `png:${f.coverBackground}`,
+    api.renderDesignCover.mockImplementation(async (f: DesignCoverJob) =>
+      rendered(f.coverBackground),
     );
     api.storePlaylistDesignCover.mockResolvedValue(true);
   });
@@ -49,6 +49,7 @@ describe("backfillDesignCovers", () => {
       design("b", "#222222"),
     ]);
     expect(await backfillDesignCovers()).toBe(2);
+    expect(api.getPlaylistsMissingDesignCover).toHaveBeenCalledWith(7);
     expect(api.storePlaylistDesignCover.mock.calls).toEqual([
       [
         "a",
@@ -57,7 +58,7 @@ describe("backfillDesignCovers", () => {
           coverBackgroundEnd: null,
           coverIcon: "note",
         },
-        "png:#111111",
+        rendered("#111111"),
       ],
       [
         "b",
@@ -66,7 +67,7 @@ describe("backfillDesignCovers", () => {
           coverBackgroundEnd: null,
           coverIcon: "note",
         },
-        "png:#222222",
+        rendered("#222222"),
       ],
     ]);
   });
@@ -74,7 +75,7 @@ describe("backfillDesignCovers", () => {
   it("does nothing when every design has its cover", async () => {
     api.getPlaylistsMissingDesignCover.mockResolvedValue([]);
     expect(await backfillDesignCovers()).toBe(0);
-    expect(api.renderDesignCoverPng).not.toHaveBeenCalled();
+    expect(api.renderDesignCover).not.toHaveBeenCalled();
   });
 
   it("goes on past a failed render and skips a design edited meanwhile", async () => {
@@ -83,9 +84,9 @@ describe("backfillDesignCovers", () => {
       design("b", "#222222"),
       design("c", "#333333"),
     ]);
-    api.renderDesignCoverPng.mockImplementation(async (f: Playlist) => {
+    api.renderDesignCover.mockImplementation(async (f: DesignCoverJob) => {
       if (f.coverBackground === "#111111") throw new Error("decode failed");
-      return "png";
+      return rendered(f.coverBackground);
     });
     api.storePlaylistDesignCover.mockImplementation(
       async (id: PlaylistId) => id !== "b",

@@ -5,7 +5,8 @@ use crate::artwork_extract::{place_album_front, place_front, FrontTarget};
 use crate::artwork_paths::{
     album_artwork_dir, artist_artwork_dir, ensure_inside_album_artwork,
     ensure_inside_artist_artwork, ext_from_mime_or_bytes, override_art_filename,
-    playlist_artwork_path_stem, to_library_relative, FRONT_STEM, PORTRAIT_STEM,
+    playlist_artwork_path_stem, playlist_design_cover_path, to_library_relative,
+    DESIGN_COVER_PREFIX, FRONT_STEM, PORTRAIT_STEM,
 };
 use crate::artwork_registry::{self, files_in, sha256_hex, ArtworkKind};
 use crate::ids::PlaylistId;
@@ -433,34 +434,59 @@ pub fn set_playlist_cover(
 }
 
 /// Largest edge accepted for a rendered design cover.
-const MAX_DESIGN_COVER_EDGE: u32 = 2048;
+pub const MAX_DESIGN_COVER_EDGE: u32 = 2048;
+/// Largest rendered design cover accepted, in bytes.
+pub const MAX_DESIGN_COVER_BYTES: usize = 4 * 1024 * 1024;
 
-/// Save the image of a design-mode cover, rendered by the webview, as the
-/// playlist's cover link, so sync clients can show it without the desktop's
-/// icon library. Kept as `Artwork/playlists/<id>-<title>.png` like a custom
-/// cover: the playlist's other cover files go, and the image it replaces goes
-/// in [`artwork_registry::prune`]. Identical designs render to identical
-/// bytes, so they share one image (hash).
+/// Check a rendered design cover: a square PNG no larger than
+/// [`MAX_DESIGN_COVER_EDGE`], with its size read from the header before the
+/// whole image is decoded.
+fn check_design_cover(png: &[u8]) -> Result<(), String> {
+    if png.len() > MAX_DESIGN_COVER_BYTES {
+        return Err(format!(
+            "design cover is {} bytes, over the {MAX_DESIGN_COVER_BYTES} byte limit",
+            png.len()
+        ));
+    }
+    if artwork_registry::mime_for(png) != "image/png" {
+        return Err("design cover is not a PNG".into());
+    }
+    let reader =
+        image::ImageReader::with_format(std::io::Cursor::new(png), image::ImageFormat::Png);
+    let (w, h) = reader
+        .into_dimensions()
+        .map_err(|e| format!("design cover is not a readable PNG: {e}"))?;
+    if w != h || w == 0 {
+        return Err(format!("design cover must be square, got {w}x{h}"));
+    }
+    if w > MAX_DESIGN_COVER_EDGE {
+        return Err(format!(
+            "design cover is {w}x{h}, over the {MAX_DESIGN_COVER_EDGE} px limit"
+        ));
+    }
+    image::load_from_memory_with_format(png, image::ImageFormat::Png)
+        .map_err(|e| format!("design cover is not a readable PNG: {e}"))?;
+    Ok(())
+}
+
+/// Save the image of a design-mode cover, rendered by the webview at
+/// `render_version`, as the playlist's cover link, so sync clients can show it
+/// without the desktop's icon library.
+///
+/// Kept as `Artwork/playlists/design-v<version>-<hash>.png`: identical designs
+/// share one image and one file, and no crop of a custom cover (named after
+/// the playlist) can be overwritten by a render. The playlist's own cover
+/// files go, and the image it linked goes if nothing else links it.
 pub fn set_playlist_design_cover(
     conn: &Connection,
     library_root: &Path,
     playlist_id: &PlaylistId,
-    title: &str,
     png: &[u8],
+    render_version: u32,
 ) -> Result<(), String> {
-    if artwork_registry::mime_for(png) != "image/png" {
-        return Err("design cover is not a PNG".into());
-    }
-    match image::load_from_memory_with_format(png, image::ImageFormat::Png)
-        .map(|img| (img.width(), img.height()))
-    {
-        Ok((w, h)) if w == h && w > 0 && w <= MAX_DESIGN_COVER_EDGE => {}
-        Ok((w, h)) => return Err(format!("design cover must be square, got {w}x{h}")),
-        Err(e) => return Err(format!("design cover is not a readable PNG: {e}")),
-    }
-    let stem = playlist_artwork_path_stem(library_root, playlist_id, title);
-    let dest = PathBuf::from(format!("{}.png", stem.to_string_lossy()));
+    check_design_cover(png)?;
     let hash = sha256_hex(png);
+    let dest = playlist_design_cover_path(library_root, render_version, &hash);
     let kept = to_library_relative(library_root, &dest)
         .map(|rel| artwork_registry::file_at(conn, &rel))
         .transpose()?
@@ -469,11 +495,42 @@ pub fn set_playlist_design_cover(
     if !kept {
         artwork_registry::store(conn, library_root, &dest, png)?;
     }
-    let dir = stem.parent().map(Path::to_path_buf).unwrap_or_default();
+    // A render of the same image at another version is now a stale copy.
+    let dest_rel = to_library_relative(library_root, &dest);
+    for file in artwork_registry::files_for_hash(conn, &hash)? {
+        let name = file.rel_path.rsplit('/').next().unwrap_or_default();
+        if name.starts_with(DESIGN_COVER_PREFIX) && Some(&file.rel_path) != dest_rel.as_ref() {
+            artwork_registry::remove_file(conn, library_root, &file)?;
+        }
+    }
+    let previous = artwork_registry::playlist_art(conn, playlist_id, ArtworkKind::Cover)?;
+    let dir = dest.parent().map(Path::to_path_buf).unwrap_or_default();
     remove_files_with_prefix(conn, library_root, &dir, &format!("{playlist_id}-"), &dest)?;
     artwork_registry::set_playlist_art(conn, playlist_id, ArtworkKind::Cover, Some(&hash))?;
-    artwork_registry::prune(conn, library_root)?;
+    if let Some(previous) = previous.filter(|p| *p != hash) {
+        artwork_registry::prune_image(conn, library_root, &previous)?;
+    }
     Ok(())
+}
+
+/// Whether a design playlist's cover is a current render: linked, rendered
+/// at `render_version`, and its file intact. Anything else (no link, a stale
+/// or damaged render, a custom image left linked) is rendered again.
+pub fn design_cover_is_current(
+    conn: &Connection,
+    library_root: &Path,
+    playlist_id: &PlaylistId,
+    render_version: u32,
+) -> Result<bool, String> {
+    let Some(hash) = artwork_registry::playlist_art(conn, playlist_id, ArtworkKind::Cover)? else {
+        return Ok(false);
+    };
+    let path = playlist_design_cover_path(library_root, render_version, &hash);
+    Ok(to_library_relative(library_root, &path)
+        .map(|rel| artwork_registry::file_at(conn, &rel))
+        .transpose()?
+        .flatten()
+        .is_some_and(|f| f.hash == hash && f.is_intact(library_root)))
 }
 
 /// The file to show for a playlist's custom cover, if it has an intact one.

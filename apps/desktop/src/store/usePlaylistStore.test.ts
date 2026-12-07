@@ -26,6 +26,8 @@ vi.mock("@/lib/playlists/designCoverImage", () => ({
 
 import { usePlaylistStore } from "./usePlaylistStore";
 
+const render = { pngBase64: "cG5n", renderVersion: 1 };
+
 const design = {
   imageMode: "design" as const,
   customImagePath: null,
@@ -40,7 +42,7 @@ describe("usePlaylistStore design covers", () => {
     api.getPlaylists.mockResolvedValue([]);
     api.createPlaylist.mockResolvedValue("p1" as PlaylistId);
     api.designCoverForSave.mockImplementation(async (mode: string) =>
-      mode === "design" ? "cG5n" : null,
+      mode === "design" ? render : null,
     );
   });
 
@@ -51,7 +53,7 @@ describe("usePlaylistStore design covers", () => {
       "Mix",
       null,
       design,
-      "cG5n",
+      render,
     );
   });
 
@@ -63,7 +65,7 @@ describe("usePlaylistStore design covers", () => {
       "Mix",
       null,
       design,
-      "cG5n",
+      render,
     );
     const generated = { ...design, imageMode: "generated" as const };
     await usePlaylistStore

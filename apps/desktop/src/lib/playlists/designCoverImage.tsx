@@ -1,6 +1,7 @@
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { SpiralIcon } from "@/lib/iconLibrary";
+import type { DesignCoverRender } from "@/lib/tauri";
 import { defaultPlaylistDesignCover } from "./playlistCoverPresets";
 
 /**
@@ -12,6 +13,13 @@ import { defaultPlaylistDesignCover } from "./playlistCoverPresets";
 
 /** Edge of the saved image, in pixels. */
 export const DESIGN_COVER_SIZE = 600;
+
+/**
+ * Version of the drawing below. Bump it whenever a change would alter the
+ * image (size, shadow, layout, icons): the startup backfill then renders
+ * every design cover again.
+ */
+export const DESIGN_COVER_RENDER_VERSION = 1;
 
 /**
  * The playlist detail view's cover (220 px) is the largest the desktop draws;
@@ -146,7 +154,16 @@ function blobToBase64(blob: Blob): Promise<string> {
 }
 
 /** The cover as a square PNG, base64-encoded for the playlist commands. */
-export async function renderDesignCoverPng(
+export async function renderDesignCover(
+  fields: DesignCoverFields,
+): Promise<DesignCoverRender> {
+  return {
+    pngBase64: await renderDesignCoverPng(fields),
+    renderVersion: DESIGN_COVER_RENDER_VERSION,
+  };
+}
+
+async function renderDesignCoverPng(
   fields: DesignCoverFields,
   size = DESIGN_COVER_SIZE,
 ): Promise<string> {
@@ -183,10 +200,10 @@ export async function renderDesignCoverPng(
 export async function designCoverForSave(
   imageMode: string,
   fields: DesignCoverFields,
-): Promise<string | null> {
+): Promise<DesignCoverRender | null> {
   if (imageMode !== "design") return null;
   try {
-    return await renderDesignCoverPng(fields);
+    return await renderDesignCover(fields);
   } catch (err) {
     console.warn("[playlists] design cover render failed", err);
     return null;

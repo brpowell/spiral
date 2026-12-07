@@ -722,14 +722,17 @@ export interface PlaylistImageUpdate {
   coverIcon: string | null;
 }
 
-/** A design cover rendered as base64 PNG, saved as the playlist's cover image. */
-export type DesignCoverPng = string | null;
+/** A design cover rendered as PNG, saved as the playlist's cover image. */
+export type DesignCoverRender = {
+  pngBase64: string;
+  renderVersion: number;
+};
 
 export async function createPlaylist(
   title: string,
   description: string | null,
   image: PlaylistImageUpdate,
-  designCoverPng: DesignCoverPng = null,
+  designCover: DesignCoverRender | null = null,
 ): Promise<PlaylistId> {
   return invoke<PlaylistId>("create_playlist", {
     title,
@@ -739,7 +742,7 @@ export async function createPlaylist(
     coverBackground: image.coverBackground,
     coverBackgroundEnd: image.coverBackgroundEnd,
     coverIcon: image.coverIcon,
-    designCoverPng,
+    designCover,
   });
 }
 
@@ -748,7 +751,7 @@ export async function updatePlaylist(
   title: string,
   description: string | null,
   image: PlaylistImageUpdate,
-  designCoverPng: DesignCoverPng = null,
+  designCover: DesignCoverRender | null = null,
 ): Promise<void> {
   return invoke<void>("update_playlist", {
     id,
@@ -759,16 +762,28 @@ export async function updatePlaylist(
     coverBackground: image.coverBackground,
     coverBackgroundEnd: image.coverBackgroundEnd,
     coverIcon: image.coverIcon,
-    designCoverPng,
+    designCover,
   });
 }
 
-/** Design-mode playlists with no cover image yet. */
-export async function getPlaylistsMissingDesignCover(): Promise<Playlist[]> {
-  const rows = await invoke<Record<string, unknown>[]>(
-    "get_playlists_missing_design_cover",
-  );
-  return rows.map(normalizePlaylist);
+/** A design playlist whose cover image the backfill should render. */
+export type DesignCoverJob = {
+  id: PlaylistId;
+  coverBackground: string | null;
+  coverBackgroundEnd: string | null;
+  coverIcon: string | null;
+};
+
+/**
+ * Design-mode playlists whose cover image is missing, damaged, or drawn by
+ * another `renderVersion`.
+ */
+export async function getPlaylistsMissingDesignCover(
+  renderVersion: number,
+): Promise<DesignCoverJob[]> {
+  return invoke<DesignCoverJob[]>("get_playlists_missing_design_cover", {
+    renderVersion,
+  });
 }
 
 /**
@@ -777,17 +792,13 @@ export async function getPlaylistsMissingDesignCover(): Promise<Playlist[]> {
  */
 export async function storePlaylistDesignCover(
   id: PlaylistId,
-  drawn: {
-    coverBackground: string | null;
-    coverBackgroundEnd: string | null;
-    coverIcon: string | null;
-  },
-  pngBase64: string,
+  drawn: Omit<DesignCoverJob, "id">,
+  render: DesignCoverRender,
 ): Promise<boolean> {
   return invoke<boolean>("store_playlist_design_cover", {
     id,
     drawn,
-    pngBase64,
+    render,
   });
 }
 
