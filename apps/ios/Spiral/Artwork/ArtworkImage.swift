@@ -23,7 +23,13 @@ struct ArtworkImage: View {
             .task(id: key) {
                 image = nil
                 guard let key, let store else { return }
-                image = await store.image(key)
+                // Show another saved size first (after a sync every cover has
+                // the offline size), then the asked size once it's here. If
+                // the host can't be reached, the saved size stays.
+                if store.cached(key) == nil, !store.isSaved(key) {
+                    image = await store.nearest(key)
+                }
+                if let exact = await store.image(key) { image = exact }
             }
             .accessibilityHidden(true)
     }

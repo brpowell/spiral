@@ -125,19 +125,118 @@ final class ArtworkTests: XCTestCase {
         let image = await ArtworkStore(transport: host, folder: folder).image(key)
         XCTAssertNil(image)
     }
+
+    func testTheFolderIsKeptOutOfBackups() throws {
+        let folder = URL.temporaryDirectory.appending(path: "artwork-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        _ = ArtworkStore(transport: FakeArtworkHost(), folder: folder)
+        XCTAssertEqual(try folder.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
+    }
+
+    @MainActor
+    func testPrefetchSavesTheOfflineSizeOfWhatIsMissing() async throws {
+        let folder = URL.temporaryDirectory.appending(path: "artwork-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let host = FakeArtworkHost()
+        let store = ArtworkStore(transport: host, folder: folder)
+        _ = await store.image(try XCTUnwrap(ArtworkKey(hash: "saved", size: .offline)))
+
+        var reports: [ArtworkProgress] = []
+        let complete = await store.prefetch(["saved", "a", "b", "c", "../bad", "a"], width: 2) { done, total in
+            reports.append(ArtworkProgress(done: done, total: total))
+        }
+
+        XCTAssertTrue(complete)
+        let requests = await host.requests
+        XCTAssertEqual(Set(requests.dropFirst().map(\.0)), ["a", "b", "c"])
+        XCTAssertEqual(Set(requests.map(\.1)), [ArtworkSize.offline.rawValue])
+        XCTAssertEqual(reports.first, ArtworkProgress(done: 0, total: 3))
+        XCTAssertEqual(reports.last, ArtworkProgress(done: 3, total: 3))
+        for hash in ["a", "b", "c"] {
+            XCTAssertTrue(store.isSaved(try XCTUnwrap(ArtworkKey(hash: hash, size: .offline))))
+        }
+
+        // Everything is on disk: a second run asks the host for nothing.
+        let again = await store.prefetch(["saved", "a", "b", "c"])
+        XCTAssertTrue(again)
+        let after = await host.requests
+        XCTAssertEqual(after.count, requests.count)
+    }
+
+    func testPrefetchStopsWhenTheHostGoesAwayAndResumesLater() async throws {
+        let folder = URL.temporaryDirectory.appending(path: "artwork-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let host = FakeArtworkHost()
+        await host.fail("b", with: .unreachable("offline"))
+        let store = ArtworkStore(transport: host, folder: folder)
+        let hashes = (0..<20).map { "h\($0)" } + ["b"]
+
+        let first = await store.prefetch(["b"] + hashes, width: 1)
+        XCTAssertFalse(first)
+        let stopped = await host.requests.count
+        XCTAssertLessThan(stopped, hashes.count, "it stops instead of trying every cover")
+
+        await host.recover()
+        let second = await store.prefetch(hashes, width: 3)
+        XCTAssertTrue(second)
+        let requested = await host.requests.dropFirst(stopped).map(\.0)
+        XCTAssertEqual(requested.count, Set(requested).count)
+        for hash in hashes {
+            XCTAssertTrue(store.isSaved(try XCTUnwrap(ArtworkKey(hash: hash, size: .offline))), hash)
+        }
+    }
+
+    func testACoverTheHostDoesNotHaveDoesNotBlockCompletion() async throws {
+        let folder = URL.temporaryDirectory.appending(path: "artwork-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let host = FakeArtworkHost()
+        await host.fail("gone", with: .status(404, "not found"))
+        let complete = await ArtworkStore(transport: host, folder: folder).prefetch(["a", "gone"])
+        XCTAssertTrue(complete)
+    }
+
+    func testAnotherSavedSizeStandsInWithoutAskingTheHost() async throws {
+        let folder = URL.temporaryDirectory.appending(path: "artwork-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let host = FakeArtworkHost()
+        let saved = await ArtworkStore(transport: host, folder: folder).prefetch(["abc"])
+        XCTAssertTrue(saved)
+
+        // A relaunch with the host offline.
+        await host.fail("abc", with: .unreachable("offline"))
+        let store = ArtworkStore(transport: host, folder: folder)
+        let large = try XCTUnwrap(ArtworkKey(hash: "abc", size: .large))
+        let before = await host.requests.count
+        let stand = await store.nearest(large)
+        XCTAssertNotNil(stand)
+        let after = await host.requests.count
+        XCTAssertEqual(after, before)
+        let nothing = await store.nearest(try XCTUnwrap(ArtworkKey(hash: "other", size: .large)))
+        XCTAssertNil(nothing)
+    }
 }
 
 actor FakeArtworkHost: ArtworkTransport {
-    private let failing: TransportError?
+    private var failing: TransportError?
+    private var failingHashes: [String: TransportError] = [:]
     private(set) var requests: [(String, Int)] = []
 
     init(failing: TransportError? = nil) {
         self.failing = failing
     }
 
+    func fail(_ hash: String, with error: TransportError) {
+        failingHashes[hash] = error
+    }
+
+    func recover() {
+        failing = nil
+        failingHashes = [:]
+    }
+
     func artwork(hash: String, max: Int) async throws(TransportError) -> Data {
         requests.append((hash, max))
-        if let failing { throw failing }
+        if let failing = failingHashes[hash] ?? failing { throw failing }
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         return UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4), format: format).pngData { context in

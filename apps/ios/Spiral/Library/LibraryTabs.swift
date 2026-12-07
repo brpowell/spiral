@@ -106,6 +106,10 @@ enum SyncStatusText {
         guard let date else { return String(localized: "Not synced yet") }
         return String(localized: "Synced \(date.formatted(.relative(presentation: .named)))")
     }
+
+    static func artwork(_ progress: ArtworkProgress) -> String {
+        String(localized: "Downloading artwork (\(progress.done.formatted()) of \(progress.total.formatted()))")
+    }
 }
 
 /// The toolbar's sync state: a spinner while syncing, a warning after a
@@ -124,6 +128,9 @@ struct SyncStatusMenu: View {
                 EmptyView()
             }
             Text(SyncStatusText.lastSynced(session.lastSynced))
+            if let progress = session.artworkProgress {
+                Text(SyncStatusText.artwork(progress))
+            }
             Button("Sync Now", systemImage: "arrow.clockwise") { Task { await session.sync() } }
                 .disabled(session.status == .syncing)
         } label: {
@@ -162,6 +169,11 @@ struct LibraryStatusSection: View {
             case .idle:
                 TimelineView(.periodic(from: .now, by: 30)) { _ in
                     Text(SyncStatusText.lastSynced(session.lastSynced))
+                }
+            }
+            if let progress = session.artworkProgress {
+                ProgressView(value: Double(progress.done), total: Double(max(progress.total, 1))) {
+                    Text(SyncStatusText.artwork(progress))
                 }
             }
             Button("Sync Now") { Task { await session.sync() } }

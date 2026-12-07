@@ -143,11 +143,13 @@ extension Task where Success == Never, Failure == Never {
 /// actor nor a thread of Swift's cooperative pool.
 final class ReplicaWorker: Sendable {
     static let shared = ReplicaWorker(label: "com.spiralpowered.music.replica")
+    /// For reads nobody is waiting on, such as the covers to prefetch.
+    static let background = ReplicaWorker(label: "com.spiralpowered.music.replica.background", qos: .utility)
 
     private let queue: DispatchQueue
 
-    init(label: String) {
-        queue = DispatchQueue(label: label, qos: .userInitiated, attributes: .concurrent)
+    init(label: String, qos: DispatchQoS = .userInitiated) {
+        queue = DispatchQueue(label: label, qos: qos, attributes: .concurrent)
     }
 
     func run<T: Sendable>(_ body: @escaping @Sendable () throws -> T) async throws(SyncError) -> T {
