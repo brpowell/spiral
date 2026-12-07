@@ -105,7 +105,7 @@ final class LibrarySession {
         }
     }
 
-    /// Downloads the offline size of every cover the library uses, in the
+    /// Downloads the offline size of every cover and artist portrait, in the
     /// background: pull to refresh doesn't wait for it. A newer sync restarts
     /// it; what's already on disk isn't fetched again.
     private func prefetchArtwork() {
@@ -115,7 +115,7 @@ final class LibrarySession {
         let artwork = artwork
         prefetch = Task { [weak self] in
             let started = ContinuousClock.now
-            guard let hashes = try? await ReplicaWorker.background.run({ try Self.coverHashes(replica) }) else {
+            guard let hashes = try? await ReplicaWorker.background.run({ try replica.artworkHashes() }) else {
                 return
             }
             let complete = await artwork.prefetch(hashes) { done, total in
@@ -126,15 +126,6 @@ final class LibrarySession {
             artworkComplete = complete
             Self.log.info("artwork: \(hashes.count, privacy: .public) covers, complete \(complete, privacy: .public), in \(ContinuousClock.now - started, privacy: .public)")
         }
-    }
-
-    /// Every distinct cover hash in the replica: album fronts and tracks' own.
-    private nonisolated static func coverHashes(_ replica: Replica) throws -> Set<String> {
-        var hashes = Set(try replica.albums().compactMap(\.frontArtwork))
-        for track in try replica.tracks() {
-            if let hash = track.frontArtwork { hashes.insert(hash) }
-        }
-        return hashes
     }
 
     private static let log = Logger(subsystem: "com.spiralpowered.music", category: "artwork")

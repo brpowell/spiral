@@ -46,7 +46,7 @@ final class LibrarySortTests: XCTestCase {
 
     func testArtistsSortByLocaleWithUnknownLast() {
         func artist(_ key: String, _ name: String?) -> ArtistInfo {
-            ArtistInfo(key: key, name: name, trackIds: [], albumKeys: [])
+            ArtistInfo(key: key, name: name, trackIds: [], albumKeys: [], portrait: nil)
         }
         let artists = [artist("1", nil), artist("2", "björk"), artist("3", "Air"), artist("4", "Ólafur")]
         XCTAssertEqual(LibrarySort.artists(artists).map(\.key), ["3", "2", "4", "1"])

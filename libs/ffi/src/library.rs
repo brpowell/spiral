@@ -116,6 +116,9 @@ pub struct ArtistInfo {
     pub track_ids: Vec<String>,
     /// The albums those tracks are in, sorted by key.
     pub album_keys: Vec<String>,
+    /// The hash of the artist's portrait, if one is set. Portraits belong to
+    /// the artist key, so both modes show the same one.
+    pub portrait: Option<String>,
 }
 
 /// A replica track as grouping reads it.
@@ -188,7 +191,15 @@ fn albums(tracks: &[Track], links: &[ArtLink]) -> Vec<AlbumInfo> {
         .collect()
 }
 
-fn artists(tracks: &[Track], mode: ArtistMode) -> Vec<ArtistInfo> {
+/// The art kind an artist's picture is stored under.
+const PORTRAIT_KIND: &str = "portrait";
+
+fn artists(tracks: &[Track], mode: ArtistMode, links: &[ArtLink]) -> Vec<ArtistInfo> {
+    let portraits: HashMap<&str, &str> = links
+        .iter()
+        .filter(|l| l.kind == PORTRAIT_KIND)
+        .map(|l| (l.owner.as_str(), l.artwork.hash.as_str()))
+        .collect();
     let tags: Vec<Tags> = tracks.iter().map(Tags).collect();
     let album_keys: Vec<String> = tags.iter().map(album_key).collect();
     let album_titles: Vec<String> = tags.iter().map(album_title_key).collect();
@@ -209,6 +220,7 @@ fn artists(tracks: &[Track], mode: ArtistMode) -> Vec<ArtistInfo> {
             members.sort_by(by_album);
             let albums: BTreeSet<&str> = members.iter().map(|&i| album_keys[i].as_str()).collect();
             ArtistInfo {
+                portrait: portraits.get(artist.key.as_str()).map(|&h| h.to_owned()),
                 name: known(&artist.key),
                 key: artist.key,
                 track_ids: members.iter().map(|&i| tracks[i].id.clone()).collect(),
@@ -309,9 +321,21 @@ impl Replica {
         Ok(albums(&tracks, &links))
     }
 
+    /// Every image the library shows, by hash, once each and sorted: track
+    /// fronts (album covers are picked from these) and artist portraits. For
+    /// saving them ahead of time; it reads the art links only, no grouping.
+    pub fn artwork_hashes(&self) -> Result<Vec<String>, SpiralError> {
+        let (tracks, artists) =
+            self.with(|r| Ok((r.read_track_artwork()?, r.read_artist_artwork()?)))?;
+        let fronts = tracks.into_iter().filter(|l| l.kind == FRONT_KIND);
+        let portraits = artists.into_iter().filter(|l| l.kind == PORTRAIT_KIND);
+        let hashes: BTreeSet<String> = fronts.chain(portraits).map(|l| l.artwork.hash).collect();
+        Ok(hashes.into_iter().collect())
+    }
+
     /// Every artist in `mode`, sorted by key.
     pub fn artists(&self, mode: ArtistMode) -> Result<Vec<ArtistInfo>, SpiralError> {
-        let tracks = self.with(|r| r.read_tracks())?;
-        Ok(artists(&tracks, mode))
+        let (tracks, links) = self.with(|r| Ok((r.read_tracks()?, r.read_artist_artwork()?)))?;
+        Ok(artists(&tracks, mode, &links))
     }
 }

@@ -257,7 +257,8 @@ final class LibraryListsTests: XCTestCase {
         XCTAssertEqual(LibraryLists.affected(by: update([.playlist])), .playlists)
         XCTAssertEqual(LibraryLists.affected(by: update([.playlistTrack])), .playlists)
         XCTAssertEqual(LibraryLists.affected(by: update([.trackArtwork])), [.tracks, .albums])
-        XCTAssertEqual(LibraryLists.affected(by: update([.trackLyrics, .genreSetting, .artistArtwork])), [])
+        XCTAssertEqual(LibraryLists.affected(by: update([.trackLyrics, .genreSetting])), [])
+        XCTAssertEqual(LibraryLists.affected(by: update([.artistArtwork])), .artists)
         XCTAssertEqual(LibraryLists.affected(by: update([], replaced: true)), .all)
     }
 }

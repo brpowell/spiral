@@ -78,7 +78,7 @@ back to pairing and keeps the library until you forget the host.
 The library copy is `Application Support/Replica/library.sqlite`, excluded from backups since a
 snapshot rebuilds it. Covers come from `GET /v1/artwork/{hash}?max=N` and are saved in
 `Application Support/Artwork` (also excluded from backups) by hash and size; they never change, so
-they never go stale. After a sync that brought changes, the app downloads every cover at 300 px in
-the background, so albums you haven't opened still have art offline. Other sizes are fetched as
+they never go stale. After a sync that brought changes, the app downloads every cover and artist
+portrait at 300 px in the background, so albums you haven't opened still have art offline. Other sizes are fetched as
 cells need them, showing the saved size until they arrive or when the host can't be reached. A
 cell that scrolls away cancels its request.

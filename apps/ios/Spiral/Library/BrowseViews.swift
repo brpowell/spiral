@@ -91,11 +91,15 @@ struct ArtistsView: View {
             Section {
                 ForEach(library.artists, id: \.key) { artist in
                     NavigationLink(value: ArtistRoute(artist: artist)) {
-                        VStack(alignment: .leading) {
-                            Text(DisplayName.artist(artist.name))
-                            Text("\(artist.trackIds.count) songs")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
+                        HStack(spacing: 12) {
+                            ArtistPortrait(hash: artist.portrait, size: .small)
+                                .frame(width: 44, height: 44)
+                            VStack(alignment: .leading) {
+                                Text(DisplayName.artist(artist.name))
+                                Text("\(artist.trackIds.count) songs")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                     }
                 }
@@ -114,6 +118,17 @@ struct ArtistsView: View {
     }
 }
 
+/// An artist's portrait in a circle, or a placeholder if none is set.
+struct ArtistPortrait: View {
+    let hash: String?
+    let size: ArtworkSize
+
+    var body: some View {
+        ArtworkImage(hash: hash, size: size, placeholder: "music.mic")
+            .clipShape(Circle())
+    }
+}
+
 struct ArtistDetailView: View {
     let library: LibraryModel
     let artist: ArtistInfo
@@ -124,6 +139,12 @@ struct ArtistDetailView: View {
             trackIds: artist.trackIds, tracksById: library.tracksById, albumsByKey: library.albumsByKey)
         let queue = sections.flatMap(\.tracks)
         List {
+            if artist.portrait != nil {
+                ArtistPortrait(hash: artist.portrait, size: .large)
+                    .frame(width: 180, height: 180)
+                    .frame(maxWidth: .infinity)
+                    .listRowSeparator(.hidden)
+            }
             ForEach(sections, id: \.key) { section in
                 Section {
                     ForEach(section.tracks, id: \.id) { track in

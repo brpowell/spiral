@@ -24,7 +24,8 @@ struct LibraryLists: OptionSet, Sendable {
             case .track: lists.formUnion([.tracks, .albums, .artists])
             case .trackArtwork: lists.formUnion([.tracks, .albums])
             case .playlist, .playlistTrack, .playlistArtwork: lists.insert(.playlists)
-            case .trackLyrics, .artistArtwork, .genreSetting: break
+            case .artistArtwork: lists.insert(.artists)
+            case .trackLyrics, .genreSetting: break
             }
         }
         return lists
