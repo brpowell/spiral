@@ -35,6 +35,7 @@ actor FakeTransport: SyncTransport {
     var stateError: TransportError?
     var snapshotBody = snapshotFixture
     var changesBody = Data()
+    var syncedError: TransportError?
     /// While set, `snapshot()` waits until `release()`.
     private var gate: CheckedContinuation<Void, Never>?
     private var holdSnapshot = false
@@ -42,10 +43,13 @@ actor FakeTransport: SyncTransport {
     private(set) var stateCalls = 0
     private(set) var snapshotCalls = 0
     private(set) var changesCalls: [(String, UInt64)] = []
+    /// The cursors acknowledged with `synced`, in order.
+    private(set) var acks: [SyncCursor] = []
 
     func set(state: HostState) { self.state = state }
     func set(stateError: TransportError?) { self.stateError = stateError }
     func set(changes: Data) { changesBody = changes }
+    func set(syncedError: TransportError?) { self.syncedError = syncedError }
     func hold() { holdSnapshot = true }
     func release() {
         holdSnapshot = false
@@ -68,6 +72,11 @@ actor FakeTransport: SyncTransport {
     func changes(libraryId: String, since: UInt64) async throws(TransportError) -> Data {
         changesCalls.append((libraryId, since))
         return changesBody
+    }
+
+    func synced(_ cursor: SyncCursor) async throws(TransportError) {
+        if let syncedError { throw syncedError }
+        acks.append(cursor)
     }
 }
 
@@ -167,6 +176,50 @@ final class SyncEngineTests: XCTestCase {
         let result = try await engine.sync()
 
         guard case .snapshot(.differentLibrary, _, _) = result else { return XCTFail("\(result)") }
+    }
+
+    func testEachSyncTellsTheHostWhatItHolds() async throws {
+        let host = FakeTransport()
+        let engine = SyncEngine(replica: replica, transport: host)
+        _ = try await engine.sync()
+        // Nothing new is still a sync: the host learns the device checked.
+        _ = try await engine.sync()
+        await host.set(state: HostState(libraryId: "lib-1", rev: 6, oldestRev: 0))
+        await host.set(changes: ChangesBody.deleteTrack("t3", since: 5, rev: 6))
+        _ = try await engine.sync()
+
+        let acks = await host.acks
+        XCTAssertEqual(acks, [
+            SyncCursor(libraryId: "lib-1", rev: 5),
+            SyncCursor(libraryId: "lib-1", rev: 5),
+            SyncCursor(libraryId: "lib-1", rev: 6),
+        ])
+    }
+
+    func testChangesTheReplicaRefusesAreNotAcknowledged() async throws {
+        let host = FakeTransport()
+        let engine = SyncEngine(replica: replica, transport: host)
+        _ = try await engine.sync()
+
+        await host.set(state: HostState(libraryId: "lib-1", rev: 6, oldestRev: 0))
+        await host.set(changes: Data("not json".utf8))
+        do {
+            _ = try await engine.sync()
+            XCTFail("applied changes that aren't JSON")
+        } catch {
+            guard case .replica = error else { return XCTFail("\(error)") }
+        }
+        let acks = await host.acks
+        XCTAssertEqual(acks, [SyncCursor(libraryId: "lib-1", rev: 5)], "only the first sync")
+    }
+
+    func testASyncStandsWhenTheHostMissesTheAcknowledgement() async throws {
+        let host = FakeTransport()
+        await host.set(syncedError: .status(404, "not found"))
+        let result = try await SyncEngine(replica: replica, transport: host).sync()
+
+        guard case .snapshot(.neverSynced, _, _) = result else { return XCTFail("\(result)") }
+        XCTAssertEqual(try replica.tracks().count, 5)
     }
 
     func testARevokedTokenKeepsTheReplica() async throws {
@@ -314,6 +367,7 @@ final class HostTransportTests: XCTestCase {
 
     func testStatusesMapToErrors() {
         XCTAssertNil(error(200))
+        XCTAssertNil(error(204))
         XCTAssertEqual(error(401), .unauthorized)
         XCTAssertEqual(error(403), .unauthorized)
         XCTAssertEqual(error(429, ["Retry-After": "7"]), .busy(retryAfter: 7))

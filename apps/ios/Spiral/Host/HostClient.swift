@@ -139,6 +139,7 @@ final class HostClient: Sendable {
         to base: URL,
         token: String? = nil,
         json: [String: String]? = nil,
+        body: Data? = nil,
         timeout: TimeInterval
     ) async throws -> (HTTPURLResponse, Data) {
         var url = base.appending(path: path)
@@ -152,6 +153,9 @@ final class HostClient: Sendable {
         if let json {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try JSONSerialization.data(withJSONObject: json)
+        } else if let body {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = body
         }
         do {
             let (data, response) = try await session.data(for: request)
