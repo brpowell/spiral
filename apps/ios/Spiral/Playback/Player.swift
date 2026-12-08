@@ -30,6 +30,11 @@ final class Player {
     private let artworkHash: @MainActor (TrackInfo) -> String?
     private let player = AVQueuePlayer()
     private var loader: StreamLoaderDelegate?
+    /// The address the current loader streams from.
+    private var streamBase: URL?
+    /// An address a stream lost the host at. The next load has the transport
+    /// forget it first, so it tries every saved address again.
+    private var lostBase: URL?
     /// Each queued item's place in the queue's play order.
     private var positions: [ObjectIdentifier: Int] = [:]
     /// What the stream loader last reported for each track.
@@ -45,6 +50,9 @@ final class Player {
     private var commandTargets: [(MPRemoteCommand, Any)] = []
     private var nowPlayingArt: (hash: String, artwork: MPMediaItemArtwork)?
     private var artTask: Task<Void, Never>?
+    /// The cover `artTask` was started for. Updates while it's on its way
+    /// don't restart it, and one that found no image isn't asked for again.
+    private var artRequested: String?
     private var closed = false
 
     private static let log = Logger(subsystem: "com.spiralpowered.music", category: "playback")
@@ -172,8 +180,11 @@ final class Player {
         isBuffering = autoplay
         isPlaying = autoplay
         updateNowPlaying()
+        let lost = lostBase
+        lostBase = nil
         loading = Task { [weak self] in
             guard let self else { return }
+            if let lost { await transport.forget(base: lost) }
             let endpoint: AudioEndpoint
             do throws(TransportError) {
                 endpoint = try await transport.audioEndpoint()
@@ -183,17 +194,20 @@ final class Player {
                 return
             }
             guard generation == self.generation, !closed else { return }
-            start(endpoint: endpoint, at: seconds, autoplay: autoplay)
+            start(endpoint: endpoint, at: seconds, autoplay: autoplay, generation: generation)
         }
     }
 
-    private func start(endpoint: AudioEndpoint, at seconds: Double, autoplay: Bool) {
+    private func start(endpoint: AudioEndpoint, at seconds: Double, autoplay: Bool, generation: Int) {
+        // Failures are tagged with the load that made the loader: one still
+        // on its way from an earlier loader must not stop this one.
         let loader = StreamLoaderDelegate(loader: StreamLoader(
             fetcher: PinnedAudioFetcher(endpoint: endpoint),
             onFailure: { [weak self] track, failure in
-                Task { @MainActor in self?.streamFailed(track, failure) }
+                Task { @MainActor in self?.streamFailed(track, failure, generation: generation) }
             }))
         self.loader = loader
+        streamBase = endpoint.base
         streamFailures.removeAll()
         guard let queue else { return }
         enqueue(position: queue.position)
@@ -235,6 +249,7 @@ final class Player {
             streams.queue.async { streams.invalidate() }
         }
         loader = nil
+        streamBase = nil
     }
 
     /// Follows the player onto its current item: the queue moves with it, and
@@ -275,10 +290,13 @@ final class Player {
 
     // MARK: Failures
 
-    private func streamFailed(_ track: String, _ failure: StreamFailure) {
-        guard !closed, loader != nil else { return }
+    private func streamFailed(_ track: String, _ failure: StreamFailure, generation: Int) {
+        guard !closed, loader != nil, generation == self.generation else { return }
         Self.log.error("stream failed: \(String(describing: failure), privacy: .public)")
         streamFailures[track] = failure
+        // The host may have moved: don't stream from this address again
+        // without trying the saved ones.
+        if failure == .unreachable, let streamBase { lostBase = streamBase }
         // Nothing more can come from this host: stop now, even if the current
         // track is buffered, rather than fail item by item.
         if failure.isHostWide || track == current?.id {
@@ -474,8 +492,9 @@ final class Player {
     /// Finds the cover in the local artwork cache (fetching the large size
     /// only if no size is saved), then shows it on the lock screen.
     private func loadArtwork(_ hash: String) {
-        guard let key = ArtworkKey(hash: hash, size: .large) else { return }
+        guard artRequested != hash, let key = ArtworkKey(hash: hash, size: .large) else { return }
         artTask?.cancel()
+        artRequested = hash
         let store = artwork
         artTask = Task { [weak self] in
             var image = await store.nearest(key)

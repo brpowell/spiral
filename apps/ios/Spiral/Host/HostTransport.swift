@@ -42,7 +42,7 @@ actor HostTransport: SyncTransport, ArtworkTransport {
     private var host: SavedHost
     private var client: HostClient
     /// The address that last answered.
-    private var base: URL?
+    private var last = LastAnswered()
 
     init(host: SavedHost) {
         self.host = host
@@ -55,7 +55,7 @@ actor HostTransport: SyncTransport, ArtworkTransport {
         if host.addresses.pin != self.host.addresses.pin {
             client = HostClient(pin: host.addresses.pin)
         }
-        if host.addresses != self.host.addresses { base = nil }
+        if host.addresses != self.host.addresses { last.reset() }
         self.host = host
     }
 
@@ -82,11 +82,18 @@ actor HostTransport: SyncTransport, ArtworkTransport {
 
     /// What playback needs to stream from the host: the pinned client, the
     /// address that answers and the token. Finds an answering address first
-    /// (with a sync state request) if none has answered yet.
+    /// (with a sync state request) if none has answered yet, or since a
+    /// stream lost the last one.
     func audioEndpoint() async throws(TransportError) -> AudioEndpoint {
-        if base == nil { _ = try await syncState() }
-        guard let base else { throw .unreachable(Failure.noAddresses.message) }
+        if last.url == nil { _ = try await syncState() }
+        guard let base = last.url else { throw .unreachable(Failure.noAddresses.message) }
         return AudioEndpoint(client: client, base: base, token: host.token)
+    }
+
+    /// A stream at `base` lost the host: the next request tries every saved
+    /// address again. Does nothing if another address has answered since.
+    func forget(base: URL) {
+        last.failed(base)
     }
 
     func artwork(hash: String, max: Int) async throws(TransportError) -> Data {
@@ -97,21 +104,21 @@ actor HostTransport: SyncTransport, ArtworkTransport {
     /// turn. Only a request that never got an answer moves on to the next one.
     private func get(_ path: String, query: [URLQueryItem] = [], timeout: TimeInterval) async throws(TransportError) -> Data {
         let saved = host.addresses.hosts.map { HostClient.baseURL(host: $0, port: host.addresses.port) }
-        let candidates = base.map { last in [last] + saved.filter { $0 != last } } ?? saved
+        let candidates = last.candidates(saved)
         var failure = Failure.noAddresses
         for url in candidates {
             // A fresh address gets a short timeout so a dead one doesn't hold up the next.
-            let wait = url == base ? timeout : min(timeout, 6)
+            let wait = url == last.url ? timeout : min(timeout, 6)
             let otherKeysBefore = client.delegate.otherKeys
             do {
                 let (response, data) = try await client.request(
                     "GET", path, query: query, to: url, token: host.token, timeout: wait)
-                base = url
+                last.answered(url)
                 return try Self.check(response, data)
             } catch let error as TransportError {
                 throw error
             } catch HostError.unreachable(let error) {
-                if url == base { base = nil }
+                last.failed(url)
                 switch Self.classify(
                     error, otherKey: client.delegate.otherKeys > otherKeysBefore, cancelled: Task.isCancelled) {
                 case .cancelled:
@@ -177,6 +184,30 @@ actor HostTransport: SyncTransport, ArtworkTransport {
     static func retryAfter(_ value: String?) -> TimeInterval {
         guard let value, let seconds = Int(value.trimmingCharacters(in: .whitespaces)) else { return 5 }
         return TimeInterval(min(max(seconds, 1), 300))
+    }
+}
+
+/// The saved address that last answered, tried first next time. Forgotten
+/// when a request to it gets no answer, so the next one tries them all.
+struct LastAnswered: Equatable {
+    private(set) var url: URL?
+
+    mutating func answered(_ url: URL) {
+        self.url = url
+    }
+
+    /// `url` got no answer. Only forgets it if it's still the one remembered.
+    mutating func failed(_ url: URL) {
+        if self.url == url { self.url = nil }
+    }
+
+    mutating func reset() {
+        url = nil
+    }
+
+    /// The order to try `saved` in: the last to answer first.
+    func candidates(_ saved: [URL]) -> [URL] {
+        url.map { last in [last] + saved.filter { $0 != last } } ?? saved
     }
 }
 

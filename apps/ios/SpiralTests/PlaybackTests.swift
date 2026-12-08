@@ -425,3 +425,34 @@ final class StreamLoaderTests: XCTestCase {
         XCTAssertTrue(fetcher.all.isEmpty)
     }
 }
+
+final class LastAnsweredTests: XCTestCase {
+    private let a = URL(string: "https://10.0.0.5:47474")!
+    private let b = URL(string: "https://192.168.1.9:47474")!
+
+    func testTheLastToAnswerIsTriedFirst() {
+        var last = LastAnswered()
+        XCTAssertEqual(last.candidates([a, b]), [a, b])
+        last.answered(b)
+        XCTAssertEqual(last.candidates([a, b]), [b, a])
+    }
+
+    /// A stream that lost the host at `b` (the desktop moved to `a`) must not
+    /// send the next Play back to `b`: every saved address is tried again.
+    func testAStreamLosingTheHostForgetsItsAddress() {
+        var last = LastAnswered()
+        last.answered(b)
+        last.failed(b)
+        XCTAssertNil(last.url, "the next audio endpoint looks for an address again")
+        XCTAssertEqual(last.candidates([a, b]), [a, b])
+    }
+
+    /// A late failure from an old address doesn't forget one that has
+    /// answered since.
+    func testForgettingAnOlderAddressKeepsTheNewOne() {
+        var last = LastAnswered()
+        last.answered(a)
+        last.failed(b)
+        XCTAssertEqual(last.url, a)
+    }
+}
