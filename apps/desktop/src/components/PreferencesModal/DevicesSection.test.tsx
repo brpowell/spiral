@@ -69,6 +69,8 @@ const phone: PairedDevice = {
   name: "Bryan's iPhone",
   pairedAtMs: Date.UTC(2026, 2, 3, 12, 0),
   lastSeenAtMs: Date.UTC(2026, 2, 4, 12, 0),
+  lastSyncedAtMs: null,
+  lastSyncedRev: null,
 };
 
 /** Paired, but it never connected since. */
@@ -77,6 +79,8 @@ const neverSeen: PairedDevice = {
   name: "<b>iPad</b>",
   pairedAtMs: Date.UTC(2026, 2, 5, 12, 0),
   lastSeenAtMs: null,
+  lastSyncedAtMs: null,
+  lastSyncedRev: null,
 };
 
 function emitStatus(status: LibraryHostStatus) {

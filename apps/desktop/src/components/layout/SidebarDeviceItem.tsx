@@ -1,31 +1,37 @@
 import { useTranslation } from "react-i18next";
+import {
+  StatusIndicator,
+  StatusIndicatorAnchor,
+} from "@/components/common/StatusIndicator/StatusIndicator";
 import { IconSmartphone } from "@/components/icons";
-import { useLibrarySettingsStore } from "@/store/useLibrarySettingsStore";
+import { useNavigationStore } from "@/store/useNavigationStore";
 import type { PairedDevice } from "@/types/libraryHost";
 import { SidebarItem } from "./SidebarItem/SidebarItem";
 import "./SidebarDeviceItem.css";
 
 /**
- * A paired device connected to the library right now. Opens Preferences ›
- * Devices. The device chose its name, so it is only ever rendered as text.
+ * A paired device connected to the library right now. Opens its page. The
+ * device chose its name, so it is only ever rendered as text.
  */
 export function SidebarDeviceItem({ device }: { device: PairedDevice }) {
   const { t } = useTranslation("common");
-  const openPreferences = useLibrarySettingsStore((s) => s.openPreferences);
+  const deviceId = useNavigationStore((s) => s.deviceId);
+  const openDevice = useNavigationStore((s) => s.openDevice);
   return (
-    <li className="sidebar-device-item">
+    <li>
       <SidebarItem
-        icon={
-          <>
+        leading={
+          <StatusIndicatorAnchor className="sidebar-item__icon">
             <IconSmartphone />
-            <span className="sidebar-device-item__light" aria-hidden />
-          </>
+            <StatusIndicator className="sidebar-device-item__light" />
+          </StatusIndicatorAnchor>
         }
+        active={deviceId === device.id}
         title={device.name}
         aria-label={t("common:sidebar.connectedDeviceAria", {
           name: device.name,
         })}
-        onClick={() => openPreferences("devices")}
+        onClick={() => openDevice(device.id)}
       >
         <bdi>{device.name}</bdi>
       </SidebarItem>

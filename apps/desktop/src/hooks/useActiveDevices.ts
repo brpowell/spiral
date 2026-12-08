@@ -18,7 +18,6 @@ import type { PairedDevice } from "@/types/libraryHost";
 export function useActiveDevices(enabled: boolean): readonly PairedDevice[] {
   const connected = useConnectedDevicesStore((s) => s.connected);
   const paired = usePairedDevicesStore((s) => s.devices);
-  const pairedLoaded = usePairedDevicesStore((s) => s.loaded);
 
   useEffect(() => {
     if (!enabled) return;
@@ -26,16 +25,18 @@ export function useActiveDevices(enabled: boolean): readonly PairedDevice[] {
     void startPairedDevices();
   }, [enabled]);
 
-  // A device can connect before its pairing reaches the list: reload it.
+  // A connected device missing from the list: it connected before its
+  // pairing reached the list, or loading the list failed. Load it again,
+  // once per change in who is missing.
   const missing = useMemo(() => {
     const known = new Set(paired.map((device) => device.id));
     return [...connected].filter((id) => !known.has(id)).join(",");
   }, [connected, paired]);
   useEffect(() => {
-    if (enabled && pairedLoaded && missing !== "") {
+    if (enabled && missing !== "") {
       void refreshPairedDevices();
     }
-  }, [enabled, pairedLoaded, missing]);
+  }, [enabled, missing]);
 
   return useMemo(
     () => (enabled ? paired.filter((device) => connected.has(device.id)) : []),

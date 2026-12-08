@@ -1,0 +1,97 @@
+import { act, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  resetConnectedDevicesForTests,
+  useConnectedDevicesStore,
+} from "@/store/useConnectedDevicesStore";
+import { useNavigationStore } from "@/store/useNavigationStore";
+import {
+  resetPairedDevicesForTests,
+  usePairedDevicesStore,
+} from "@/store/usePairedDevicesStore";
+import type { PairedDevice } from "@/types/libraryHost";
+import { DeviceDetailView } from "./DeviceDetailView";
+
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn().mockResolvedValue(() => {}),
+}));
+
+vi.mock("@/lib/tauri", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/tauri")>()),
+  getConnectedDevices: vi.fn(() => new Promise(() => {})),
+  listPairedDevices: vi.fn(() => new Promise(() => {})),
+}));
+
+const phone: PairedDevice = {
+  id: "phone",
+  name: "Kitchen iPhone",
+  pairedAtMs: Date.UTC(2026, 2, 3, 12),
+  lastSeenAtMs: Date.UTC(2026, 10, 20, 12),
+  lastSyncedAtMs: Date.UTC(2026, 10, 20, 11, 30),
+  lastSyncedRev: 5,
+};
+
+function showDevices(devices: PairedDevice[], connected: string[] = []) {
+  usePairedDevicesStore.setState({ devices, loaded: true });
+  useConnectedDevicesStore.setState({
+    connected: new Set(connected),
+    loaded: true,
+  });
+}
+
+describe("DeviceDetailView", () => {
+  beforeEach(() => {
+    useNavigationStore.getState().openDevice("phone");
+  });
+
+  afterEach(() => {
+    resetPairedDevicesForTests();
+    resetConnectedDevicesForTests();
+    useNavigationStore.getState().setView("library");
+  });
+
+  it("shows the device's name, that it's connected, and when it last synced", () => {
+    showDevices([phone], ["phone"]);
+    render(<DeviceDetailView deviceId="phone" />);
+    expect(
+      screen.getByRole("heading", { level: 1, name: "Kitchen iPhone" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Connected")).toBeInTheDocument();
+    expect(screen.getByText(/^Last synced Nov 20, 2026/)).toBeInTheDocument();
+    expect(screen.queryByText(/^Paired/)).toBeNull();
+  });
+
+  it("says when a device hasn't synced since pairing", () => {
+    showDevices(
+      [{ ...phone, lastSyncedAtMs: null, lastSyncedRev: null }],
+      ["phone"],
+    );
+    render(<DeviceDetailView deviceId="phone" />);
+    expect(screen.getByText("Not synced yet")).toBeInTheDocument();
+  });
+
+  it("says when a disconnected device was last seen", () => {
+    showDevices([phone]);
+    render(<DeviceDetailView deviceId="phone" />);
+    expect(screen.queryByText("Connected")).toBeNull();
+    expect(screen.getByText(/^Last seen Nov 20, 2026/)).toBeInTheDocument();
+  });
+
+  it("counts pairing as seen for a device that never connected since", () => {
+    showDevices([{ ...phone, lastSeenAtMs: null }]);
+    render(<DeviceDetailView deviceId="phone" />);
+    expect(screen.getByText(/^Last seen Mar 3, 2026/)).toBeInTheDocument();
+  });
+
+  it("closes when the device is revoked", () => {
+    showDevices([phone], ["phone"]);
+    render(<DeviceDetailView deviceId="phone" />);
+    act(() => usePairedDevicesStore.setState({ devices: [] }));
+    expect(useNavigationStore.getState().deviceId).toBeNull();
+  });
+
+  it("waits for the list before deciding the device is gone", () => {
+    render(<DeviceDetailView deviceId="phone" />);
+    expect(useNavigationStore.getState().deviceId).toBe("phone");
+  });
+});

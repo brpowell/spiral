@@ -86,6 +86,7 @@ export function Sidebar() {
   const view = useNavigationStore((s) => s.view);
   const playlistId = useNavigationStore((s) => s.playlistId);
   const cdDriveId = useNavigationStore((s) => s.cdDriveId);
+  const deviceId = useNavigationStore((s) => s.deviceId);
   const setView = useNavigationStore((s) => s.setView);
   const playlists = usePlaylistStore((s) => s.playlists);
   const reorderPlaylists = usePlaylistStore((s) => s.reorderPlaylists);
@@ -111,7 +112,10 @@ export function Sidebar() {
         <SidebarList>
           {NAV_ITEMS.map((item) => {
             const isActive =
-              item.view === view && playlistId == null && cdDriveId == null;
+              item.view === view &&
+              playlistId == null &&
+              cdDriveId == null &&
+              deviceId == null;
             return (
               <li key={item.view}>
                 <SidebarItem

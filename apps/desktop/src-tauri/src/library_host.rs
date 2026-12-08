@@ -172,6 +172,12 @@ pub struct PairedDeviceInfo {
     /// Unix milliseconds, to within a minute. `None` if it never connected
     /// after pairing.
     pub last_seen_at_ms: Option<i64>,
+    /// When it last said it holds the library up to `last_synced_rev`:
+    /// Unix milliseconds, to within a minute. `None` until it syncs after
+    /// pairing.
+    pub last_synced_at_ms: Option<i64>,
+    /// The library rev it holds, as of `last_synced_at_ms`.
+    pub last_synced_rev: Option<u64>,
 }
 
 impl From<PairedDevice> for PairedDeviceInfo {
@@ -181,6 +187,8 @@ impl From<PairedDevice> for PairedDeviceInfo {
             name: device.name,
             paired_at_ms: device.created_at_ms,
             last_seen_at_ms: device.last_seen_at_ms,
+            last_synced_at_ms: device.last_synced_at_ms,
+            last_synced_rev: device.last_synced_rev,
         }
     }
 }

@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetConnectedDevicesForTests } from "@/store/useConnectedDevicesStore";
 import { resetDevicesAvailableForTests } from "@/store/useDevicesAvailableStore";
 import { useItemUpdatesStore } from "@/store/useItemUpdatesStore";
-import { useLibrarySettingsStore } from "@/store/useLibrarySettingsStore";
+import { useNavigationStore } from "@/store/useNavigationStore";
 import { resetPairedDevicesForTests } from "@/store/usePairedDevicesStore";
 import { usePlaylistStore } from "@/store/usePlaylistStore";
 import {
@@ -83,7 +83,7 @@ describe("Sidebar", () => {
     resetPairedDevicesForTests();
   });
 
-  it("lists connected devices under Devices and opens their settings", async () => {
+  it("lists connected devices under Devices and opens their page", async () => {
     devices.available = true;
     devices.paired = [
       { id: "b", name: "Phone", pairedAtMs: 2, lastSeenAtMs: 2 },
@@ -91,8 +91,7 @@ describe("Sidebar", () => {
       { id: "c", name: "Laptop", pairedAtMs: 3, lastSeenAtMs: 3 },
     ];
     devices.connected = ["b", "c"];
-    const openPreferences = vi.fn();
-    useLibrarySettingsStore.setState({ openPreferences });
+    useNavigationStore.getState().setView("albums");
     setup();
 
     const section = await screen.findByRole("region", { name: "Devices" });
@@ -103,8 +102,30 @@ describe("Sidebar", () => {
           .map((button) => button.getAttribute("aria-label")),
       ).toEqual(["Laptop, connected", "Phone, connected"]),
     );
-    fireEvent.click(within(section).getByRole("button", { name: /Phone/ }));
-    expect(openPreferences).toHaveBeenCalledWith("devices");
+    const phone = within(section).getByRole("button", { name: /Phone/ });
+    fireEvent.click(phone);
+    expect(useNavigationStore.getState().deviceId).toBe("b");
+    expect(phone).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("button", { name: "Albums" })).not.toHaveAttribute(
+      "aria-current",
+    );
+    useNavigationStore.getState().setView("library");
+  });
+
+  it("names a connected device after the first list fails to load", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    devices.available = true;
+    devices.paired = [
+      { id: "b", name: "Phone", pairedAtMs: 2, lastSeenAtMs: 2 },
+    ];
+    devices.connected = ["b"];
+    vi.mocked(listPairedDevices).mockRejectedValueOnce(new Error("busy"));
+    setup();
+
+    const section = await screen.findByRole("region", { name: "Devices" });
+    expect(
+      await within(section).findByRole("button", { name: "Phone, connected" }),
+    ).toBeInTheDocument();
   });
 
   it("hides Devices when no device is connected", async () => {

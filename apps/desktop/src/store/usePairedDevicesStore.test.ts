@@ -22,7 +22,14 @@ import {
 } from "./usePairedDevicesStore";
 
 function device(id: string, name: string): PairedDevice {
-  return { id, name, pairedAtMs: 1, lastSeenAtMs: 1 };
+  return {
+    id,
+    name,
+    pairedAtMs: 1,
+    lastSeenAtMs: 1,
+    lastSyncedAtMs: null,
+    lastSyncedRev: null,
+  };
 }
 
 function names() {
