@@ -88,6 +88,11 @@ const MIGRATIONS: &[Migration] = &[
         name: "artist_artwork_grouping_keys",
         up: artist_artwork_grouping_keys,
     },
+    Migration {
+        version: 12,
+        name: "playlist_design_cover",
+        up: playlist_design_cover,
+    },
 ];
 
 fn latest_version() -> i64 {
@@ -1946,6 +1951,19 @@ fn artist_artwork_grouping_keys(conn: &Connection) -> Result<(), rusqlite::Error
     Ok(())
 }
 
+/// Which version of the design drawing made a design playlist's cover image,
+/// so a changed drawing renders them again. A row exists only while the
+/// playlist's cover link is a design render. This machine's business, so not
+/// logged.
+fn playlist_design_cover(conn: &Connection) -> Result<(), rusqlite::Error> {
+    conn.execute_batch(
+        "CREATE TABLE playlist_design_cover (
+            playlist_id TEXT PRIMARY KEY NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+            render_version INTEGER NOT NULL
+        );",
+    )
+}
+
 /// The Spiral folder `db::open` recorded for this connection, if any. Spelled
 /// out here rather than shared with `sources`, so later changes there can't
 /// alter what migration 3 does.
@@ -2526,6 +2544,10 @@ mod tests {
                         _ => {}
                     }
                 }
+            }
+            // v12 adds an empty table.
+            if from < 12 {
+                expected.push(("playlist_design_cover".to_string(), 0));
             }
             expected.sort();
 

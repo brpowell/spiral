@@ -119,18 +119,6 @@ pub fn playlist_artwork_filename(playlist_id: &PlaylistId, title: &str) -> Strin
     format!("{playlist_id}-{safe}")
 }
 
-/// Name prefix of a rendered design cover. A playlist's own cover files start
-/// with its id, so no title or crop can produce one of these names.
-pub const DESIGN_COVER_PREFIX: &str = "design-";
-
-/// Where a design cover render is kept: by render version and image hash,
-/// so identical designs share a file and a stale render shows in its name.
-pub fn playlist_design_cover_path(library_root: &Path, render_version: u32, hash: &str) -> PathBuf {
-    artwork_root(library_root)
-        .join(PLAYLISTS_DIR)
-        .join(format!("{DESIGN_COVER_PREFIX}v{render_version}-{hash}.png"))
-}
-
 pub fn playlist_artwork_path_stem(
     library_root: &Path,
     playlist_id: &PlaylistId,

@@ -113,6 +113,7 @@ fn save_playlist_cover(
             conn,
             library_root,
             id,
+            title,
             &cover.png,
             cover.render_version,
         );
@@ -219,7 +220,7 @@ pub struct DesignCoverJob {
 
 /// Design-mode playlists whose cover isn't a current render: none yet (saved
 /// before covers were rendered, or the render failed), drawn by an older
-/// version of the drawing, or its file is damaged.
+/// version of the drawing, or its file is damaged or named for an old title.
 fn design_covers_to_render(
     conn: &rusqlite::Connection,
     library_root: &Path,
@@ -231,6 +232,7 @@ fn design_covers_to_render(
             conn,
             library_root,
             &cover.id,
+            &cover.title,
             render_version,
         )? {
             jobs.push(DesignCoverJob {
@@ -277,6 +279,7 @@ fn store_design_cover_if_current(
         conn,
         library_root,
         id,
+        &playlist.title,
         &cover.png,
         cover.render_version,
     )?;
@@ -460,7 +463,7 @@ mod tests {
     use super::*;
     use crate::artwork_registry::{self, ArtworkKind};
     use image::{Rgb, RgbImage};
-    use rusqlite::Connection;
+    use rusqlite::{Connection, OptionalExtension};
     use std::io::Cursor;
 
     const V1: u32 = 1;
@@ -505,6 +508,27 @@ mod tests {
                 .unwrap()
         }
 
+        fn image_hashes(&self) -> Vec<String> {
+            self.conn
+                .prepare("SELECT hash FROM artwork")
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        }
+
+        fn render_version(&self, id: &PlaylistId) -> Option<u32> {
+            self.conn
+                .query_row(
+                    "SELECT render_version FROM playlist_design_cover WHERE playlist_id = ?1",
+                    [id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .unwrap()
+        }
+
         fn cover(&self, id: &PlaylistId) -> Option<String> {
             artwork_registry::playlist_art(&self.conn, id, ArtworkKind::Cover).unwrap()
         }
@@ -529,10 +553,21 @@ mod tests {
             .unwrap()
         }
 
-        /// Save `id` as the editor does, with `cover` as the design's render.
+        /// Save `id` as "Mix", as the editor does, with `cover` as the
+        /// design's render.
         fn save(
             &self,
             id: &PlaylistId,
+            mode: PlaylistImageMode,
+            cover: Option<&DesignCover>,
+        ) -> Result<(), String> {
+            self.save_titled(id, "Mix", mode, cover)
+        }
+
+        fn save_titled(
+            &self,
+            id: &PlaylistId,
+            title: &str,
             mode: PlaylistImageMode,
             cover: Option<&DesignCover>,
         ) -> Result<(), String> {
@@ -541,7 +576,7 @@ mod tests {
                 self.root(),
                 id,
                 &PlaylistSave {
-                    title: "Mix",
+                    title,
                     description: None,
                     image_mode: mode,
                     custom_image_path: None,
@@ -578,8 +613,9 @@ mod tests {
         }
     }
 
-    fn design_file(hash: &str) -> String {
-        format!("Artwork/playlists/design-v{V1}-{hash}.png")
+    /// Where a playlist's design cover is kept: named like a custom cover.
+    fn design_file(id: &PlaylistId, title: &str) -> String {
+        format!("Artwork/playlists/{id}-{title}.png")
     }
 
     fn hash_of(cover: &DesignCover) -> String {
@@ -597,8 +633,11 @@ mod tests {
         let hash = hash_of(&render(1));
         assert_eq!(lib.cover(&id), Some(hash.clone()));
         assert!(lib.rev() > before, "the link change is logged");
-        assert_eq!(lib.files(), vec![design_file(&hash)]);
-        assert_eq!(fs_bytes(lib.root(), &design_file(&hash)), render(1).png);
+        assert_eq!(lib.files(), vec![design_file(&id, "Mix")]);
+        assert_eq!(
+            fs_bytes(lib.root(), &design_file(&id, "Mix")),
+            render(1).png
+        );
 
         // The desktop keeps drawing the design from its fields.
         let mut playlist = db::get_all_playlists(&lib.conn).unwrap().remove(0);
@@ -617,9 +656,13 @@ mod tests {
         lib.save(&id, PlaylistImageMode::Design, Some(&render(2)))
             .unwrap();
         assert_eq!(lib.cover(&id), Some(hash_of(&render(2))));
-        assert_eq!(lib.files(), vec![design_file(&hash_of(&render(2)))]);
+        assert_eq!(lib.files(), vec![design_file(&id, "Mix")]);
+        assert_eq!(
+            fs_bytes(lib.root(), &design_file(&id, "Mix")),
+            render(2).png
+        );
         assert_eq!(lib.images(), 1);
-        assert!(!lib.root().join(design_file(&old)).exists());
+        assert!(!lib.image_hashes().contains(&old));
 
         // Saving the same design again changes nothing.
         let before = lib.rev();
@@ -640,7 +683,8 @@ mod tests {
         assert_eq!(lib.cover(&id), None);
         assert!(lib.files().is_empty());
         assert_eq!(lib.images(), 0);
-        assert!(!lib.root().join(design_file(&hash_of(&render(1)))).exists());
+        assert!(!lib.root().join(design_file(&id, "Mix")).exists());
+        assert_eq!(lib.render_version(&id), None);
     }
 
     #[test]
@@ -658,7 +702,7 @@ mod tests {
     }
 
     #[test]
-    fn identical_designs_share_one_image_and_file() {
+    fn identical_designs_share_one_image() {
         let lib = Library::new("design-dedupe");
         let a = lib.design_playlist("A", "#ff0000");
         let b = lib.design_playlist("B", "#ff0000");
@@ -669,17 +713,15 @@ mod tests {
 
         assert_eq!(lib.cover(&a), lib.cover(&b));
         assert_eq!(lib.images(), 1);
-        assert_eq!(lib.files().len(), 1);
+        // Each playlist keeps its own file, as with custom covers.
+        assert_eq!(lib.files().len(), 2);
 
         // B moving on leaves A's image in place.
         lib.save(&b, PlaylistImageMode::Design, Some(&render(2)))
             .unwrap();
         assert_eq!(lib.cover(&a), Some(hash_of(&render(1))));
         assert_eq!(lib.images(), 2);
-        assert_eq!(
-            fs_bytes(lib.root(), &design_file(&hash_of(&render(1)))),
-            render(1).png
-        );
+        assert_eq!(fs_bytes(lib.root(), &design_file(&a, "Mix")), render(1).png);
     }
 
     #[test]
@@ -744,7 +786,7 @@ mod tests {
             .unwrap();
         lib.save(&damaged, PlaylistImageMode::Design, Some(&render(4)))
             .unwrap();
-        std::fs::remove_file(lib.root().join(design_file(&hash_of(&render(4))))).unwrap();
+        std::fs::remove_file(lib.root().join(design_file(&damaged, "Mix"))).unwrap();
         db::create_playlist(
             &lib.conn,
             "Generated",
@@ -793,34 +835,67 @@ mod tests {
     }
 
     #[test]
-    fn a_render_at_a_new_version_replaces_the_old_copy() {
+    fn a_render_at_a_new_version_is_recorded() {
         let lib = Library::new("design-version");
         let id = lib.design_playlist("Mix", "#ff0000");
         lib.save(&id, PlaylistImageMode::Design, Some(&render(1)))
             .unwrap();
+        assert_eq!(lib.render_version(&id), Some(V1));
         // The new drawing happens to give the same bytes.
         let v2 = DesignCover {
             png: render(1).png,
             render_version: V1 + 1,
         };
         lib.save(&id, PlaylistImageMode::Design, Some(&v2)).unwrap();
-        assert_eq!(
-            lib.files(),
-            vec![format!(
-                "Artwork/playlists/design-v{}-{}.png",
-                V1 + 1,
-                hash_of(&v2)
-            )]
-        );
+        assert_eq!(lib.render_version(&id), Some(V1 + 1));
+        assert_eq!(lib.files(), vec![design_file(&id, "Mix")]);
         assert!(lib.to_render(V1 + 1).is_empty());
     }
 
     #[test]
-    fn a_backfill_render_never_overwrites_a_pending_crop() {
+    fn a_renamed_design_playlist_renames_its_cover_file() {
+        let lib = Library::new("design-rename");
+        let id = lib.design_playlist("Mix", "#ff0000");
+        lib.save(&id, PlaylistImageMode::Design, Some(&render(1)))
+            .unwrap();
+        lib.save_titled(&id, "Party", PlaylistImageMode::Design, Some(&render(1)))
+            .unwrap();
+        assert_eq!(lib.files(), vec![design_file(&id, "Party")]);
+        assert_eq!(lib.cover(&id), Some(hash_of(&render(1))));
+
+        // Renamed without a render: the backfill renders it under the new name.
+        db::update_playlist(
+            &lib.conn,
+            &id,
+            "Road",
+            None,
+            PlaylistImageMode::Design,
+            Some("#ff0000"),
+            None,
+            Some("note"),
+        )
+        .unwrap();
+        assert_eq!(lib.to_render(V1), vec![id]);
+    }
+
+    #[test]
+    fn a_deleted_playlist_forgets_its_render_version() {
+        let lib = Library::new("design-delete");
+        let id = lib.design_playlist("Mix", "#ff0000");
+        lib.save(&id, PlaylistImageMode::Design, Some(&render(1)))
+            .unwrap();
+        db::delete_playlist(&lib.conn, &id).unwrap();
+        assert_eq!(lib.render_version(&id), None);
+    }
+
+    #[test]
+    fn a_crop_saved_over_a_design_cover_replaces_it() {
         let lib = Library::new("design-crop");
         let id = lib.design_playlist("Mix", "#ff0000");
-        // The editor baked a crop for a switch to custom, not yet saved.
-        // Transparent, so the crop is baked to `<id>-Mix.png`.
+        lib.save(&id, PlaylistImageMode::Design, Some(&render(1)))
+            .unwrap();
+        // The editor bakes a crop for a switch to custom. Transparent, so it
+        // lands on the design cover's own name, `<id>-Mix.png`.
         let source = lib.root().join("pick.png");
         let mut transparent = Vec::new();
         image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
@@ -844,21 +919,9 @@ mod tests {
             },
         )
         .unwrap();
-        assert!(crop.ends_with(&format!("{id}-Mix.png")));
+        assert!(crop.ends_with(&design_file(&id, "Mix")));
         let crop_bytes = std::fs::read(&crop).unwrap();
 
-        // The backfill stores its render in between.
-        let drawn = DesignCoverFields {
-            cover_background: Some("#ff0000".into()),
-            cover_background_end: None,
-            cover_icon: Some("note".into()),
-        };
-        assert!(
-            store_design_cover_if_current(&lib.conn, lib.root(), &id, &drawn, &render(1)).unwrap()
-        );
-        assert_eq!(std::fs::read(&crop).unwrap(), crop_bytes);
-
-        // Then the editor saves the crop.
         update_playlist_with_cover(
             &lib.conn,
             lib.root(),
@@ -879,7 +942,9 @@ mod tests {
             lib.cover(&id),
             Some(artwork_registry::sha256_hex(&crop_bytes))
         );
-        assert_eq!(lib.files(), vec![format!("Artwork/playlists/{id}-Mix.png")]);
+        assert_eq!(lib.files(), vec![design_file(&id, "Mix")]);
+        assert_eq!(lib.images(), 1);
+        assert_eq!(lib.render_version(&id), None);
     }
 
     #[test]

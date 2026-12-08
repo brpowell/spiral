@@ -5,13 +5,12 @@ use crate::artwork_extract::{place_album_front, place_front, FrontTarget};
 use crate::artwork_paths::{
     album_artwork_dir, artist_artwork_dir, ensure_inside_album_artwork,
     ensure_inside_artist_artwork, ext_from_mime_or_bytes, override_art_filename,
-    playlist_artwork_path_stem, playlist_design_cover_path, to_library_relative,
-    DESIGN_COVER_PREFIX, FRONT_STEM, PORTRAIT_STEM,
+    playlist_artwork_path_stem, to_library_relative, FRONT_STEM, PORTRAIT_STEM,
 };
 use crate::artwork_registry::{self, files_in, sha256_hex, ArtworkKind};
 use crate::ids::PlaylistId;
 use crate::metadata_reader;
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -429,6 +428,7 @@ pub fn set_playlist_cover(
             artwork_registry::set_playlist_art(conn, playlist_id, ArtworkKind::Cover, Some(&hash))?;
         }
     }
+    set_design_render_version(conn, playlist_id, None)?;
     artwork_registry::prune(conn, library_root)?;
     Ok(())
 }
@@ -469,24 +469,21 @@ fn check_design_cover(png: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// Save the image of a design-mode cover, rendered by the webview at
-/// `render_version`, as the playlist's cover link, so sync clients can show it
-/// without the desktop's icon library.
-///
-/// Kept as `Artwork/playlists/design-v<version>-<hash>.png`: identical designs
-/// share one image and one file, and no crop of a custom cover (named after
-/// the playlist) can be overwritten by a render. The playlist's own cover
-/// files go, and the image it linked goes if nothing else links it.
+/// Save a design playlist's rendered cover, kept like a custom cover as
+/// `Artwork/playlists/<id>-<title>.png`, and record the `render_version`
+/// that drew it. Replaces the playlist's previous cover files; its previous
+/// image goes unless another playlist links it.
 pub fn set_playlist_design_cover(
     conn: &Connection,
     library_root: &Path,
     playlist_id: &PlaylistId,
+    title: &str,
     png: &[u8],
     render_version: u32,
 ) -> Result<(), String> {
     check_design_cover(png)?;
     let hash = sha256_hex(png);
-    let dest = playlist_design_cover_path(library_root, render_version, &hash);
+    let dest = playlist_design_cover_path(library_root, playlist_id, title);
     let kept = to_library_relative(library_root, &dest)
         .map(|rel| artwork_registry::file_at(conn, &rel))
         .transpose()?
@@ -495,37 +492,73 @@ pub fn set_playlist_design_cover(
     if !kept {
         artwork_registry::store(conn, library_root, &dest, png)?;
     }
-    // A render of the same image at another version is now a stale copy.
-    let dest_rel = to_library_relative(library_root, &dest);
-    for file in artwork_registry::files_for_hash(conn, &hash)? {
-        let name = file.rel_path.rsplit('/').next().unwrap_or_default();
-        if name.starts_with(DESIGN_COVER_PREFIX) && Some(&file.rel_path) != dest_rel.as_ref() {
-            artwork_registry::remove_file(conn, library_root, &file)?;
-        }
-    }
     let previous = artwork_registry::playlist_art(conn, playlist_id, ArtworkKind::Cover)?;
     let dir = dest.parent().map(Path::to_path_buf).unwrap_or_default();
     remove_files_with_prefix(conn, library_root, &dir, &format!("{playlist_id}-"), &dest)?;
     artwork_registry::set_playlist_art(conn, playlist_id, ArtworkKind::Cover, Some(&hash))?;
+    set_design_render_version(conn, playlist_id, Some(render_version))?;
     if let Some(previous) = previous.filter(|p| *p != hash) {
         artwork_registry::prune_image(conn, library_root, &previous)?;
     }
     Ok(())
 }
 
-/// Whether a design playlist's cover is a current render: linked, rendered
-/// at `render_version`, and its file intact. Anything else (no link, a stale
-/// or damaged render, a custom image left linked) is rendered again.
+fn playlist_design_cover_path(
+    library_root: &Path,
+    playlist_id: &PlaylistId,
+    title: &str,
+) -> PathBuf {
+    let stem = playlist_artwork_path_stem(library_root, playlist_id, title);
+    PathBuf::from(format!("{}.png", stem.to_string_lossy()))
+}
+
+/// Record which drawing made a playlist's design cover, or forget it when
+/// the cover is no longer a design render.
+fn set_design_render_version(
+    conn: &Connection,
+    playlist_id: &PlaylistId,
+    render_version: Option<u32>,
+) -> Result<(), String> {
+    match render_version {
+        Some(version) => conn.execute(
+            "INSERT INTO playlist_design_cover (playlist_id, render_version) VALUES (?1, ?2)
+             ON CONFLICT(playlist_id) DO UPDATE SET render_version = excluded.render_version",
+            rusqlite::params![playlist_id, version],
+        ),
+        None => conn.execute(
+            "DELETE FROM playlist_design_cover WHERE playlist_id = ?1",
+            [playlist_id],
+        ),
+    }
+    .map(|_| ())
+    .map_err(|e| e.to_string())
+}
+
+/// Whether a design playlist's cover is a current render: linked, drawn at
+/// `render_version`, and its file (named for `title`) intact. Anything else
+/// (no link, an older drawing, a damaged or misnamed file) is rendered again.
 pub fn design_cover_is_current(
     conn: &Connection,
     library_root: &Path,
     playlist_id: &PlaylistId,
+    title: &str,
     render_version: u32,
 ) -> Result<bool, String> {
     let Some(hash) = artwork_registry::playlist_art(conn, playlist_id, ArtworkKind::Cover)? else {
         return Ok(false);
     };
-    let path = playlist_design_cover_path(library_root, render_version, &hash);
+    let recorded: Option<u32> = conn
+        .query_row(
+            "SELECT render_version FROM playlist_design_cover WHERE playlist_id = ?1",
+            [playlist_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    if recorded != Some(render_version) {
+        return Ok(false);
+    }
+    let path = playlist_design_cover_path(library_root, playlist_id, title);
     Ok(to_library_relative(library_root, &path)
         .map(|rel| artwork_registry::file_at(conn, &rel))
         .transpose()?

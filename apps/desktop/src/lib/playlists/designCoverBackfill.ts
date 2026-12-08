@@ -2,6 +2,7 @@ import {
   getPlaylistsMissingDesignCover,
   storePlaylistDesignCover,
 } from "@/lib/tauri";
+import { usePlaylistStore } from "@/store/usePlaylistStore";
 import {
   DESIGN_COVER_RENDER_VERSION,
   renderDesignCover,
@@ -17,7 +18,9 @@ let running: Promise<number> | null = null;
  * one with none yet, a damaged one, or one drawn by an older
  * `DESIGN_COVER_RENDER_VERSION`. The host's list of what needs rendering is
  * the only state, so a run that stops part way resumes on the next, and a
- * playlist already done is never redone. Returns how many covers were stored.
+ * playlist already done is never redone. The playlist open in the editor is
+ * left for its save (or the next run), so a render can't land on a crop the
+ * editor baked to the same file name. Returns how many covers were stored.
  */
 export function backfillDesignCovers(
   shouldStop: () => boolean = () => false,
@@ -32,6 +35,7 @@ export function backfillDesignCovers(
         if (shouldStop()) break;
         try {
           const render = await renderDesignCover(drawn);
+          if (isBeingEdited(id)) continue;
           if (await storePlaylistDesignCover(id, drawn, render)) {
             stored += 1;
           }
@@ -47,6 +51,10 @@ export function backfillDesignCovers(
     return stored;
   })();
   return running;
+}
+
+function isBeingEdited(id: string): boolean {
+  return usePlaylistStore.getState().editingPlaylistId === id;
 }
 
 /** Run the backfill once the UI is up. Returns a cancel for effect cleanup. */

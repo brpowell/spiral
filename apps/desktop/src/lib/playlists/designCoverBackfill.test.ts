@@ -17,6 +17,7 @@ vi.mock("./designCoverImage", () => ({
   renderDesignCover: api.renderDesignCover,
 }));
 
+import { usePlaylistStore } from "@/store/usePlaylistStore";
 import { backfillDesignCovers } from "./designCoverBackfill";
 
 function design(id: string, background: string): DesignCoverJob {
@@ -41,6 +42,19 @@ describe("backfillDesignCovers", () => {
       rendered(f.coverBackground),
     );
     api.storePlaylistDesignCover.mockResolvedValue(true);
+    usePlaylistStore.setState({ editingPlaylistId: null });
+  });
+
+  it("leaves the playlist open in the editor for its save", async () => {
+    api.getPlaylistsMissingDesignCover.mockResolvedValue([
+      design("a", "#111111"),
+      design("b", "#222222"),
+    ]);
+    usePlaylistStore.setState({ editingPlaylistId: "b" as PlaylistId });
+    expect(await backfillDesignCovers()).toBe(1);
+    expect(api.storePlaylistDesignCover.mock.calls.map(([id]) => id)).toEqual([
+      "a",
+    ]);
   });
 
   it("renders and stores each design the host lists as missing", async () => {
