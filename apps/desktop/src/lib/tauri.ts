@@ -722,10 +722,16 @@ export interface PlaylistImageUpdate {
   coverIcon: string | null;
 }
 
+/** A design cover rendered as JPEG, saved as the playlist's cover image. */
+export type DesignCoverRender = {
+  jpegBase64: string;
+};
+
 export async function createPlaylist(
   title: string,
   description: string | null,
   image: PlaylistImageUpdate,
+  designCover: DesignCoverRender | null = null,
 ): Promise<PlaylistId> {
   return invoke<PlaylistId>("create_playlist", {
     title,
@@ -735,6 +741,7 @@ export async function createPlaylist(
     coverBackground: image.coverBackground,
     coverBackgroundEnd: image.coverBackgroundEnd,
     coverIcon: image.coverIcon,
+    designCover,
   });
 }
 
@@ -743,6 +750,7 @@ export async function updatePlaylist(
   title: string,
   description: string | null,
   image: PlaylistImageUpdate,
+  designCover: DesignCoverRender | null = null,
 ): Promise<void> {
   return invoke<void>("update_playlist", {
     id,
@@ -753,6 +761,38 @@ export async function updatePlaylist(
     coverBackground: image.coverBackground,
     coverBackgroundEnd: image.coverBackgroundEnd,
     coverIcon: image.coverIcon,
+    designCover,
+  });
+}
+
+/** A design playlist whose cover image the backfill should render. */
+export type DesignCoverJob = {
+  id: PlaylistId;
+  coverBackground: string | null;
+  coverBackgroundEnd: string | null;
+  coverIcon: string | null;
+};
+
+/** Design-mode playlists whose cover image is missing or damaged. */
+export async function getPlaylistsMissingDesignCover(): Promise<
+  DesignCoverJob[]
+> {
+  return invoke<DesignCoverJob[]>("get_playlists_missing_design_cover");
+}
+
+/**
+ * Save a backfill render drawn from `drawn`. Returns false when the playlist
+ * left design mode or its design changed since it was read.
+ */
+export async function storePlaylistDesignCover(
+  id: PlaylistId,
+  drawn: Omit<DesignCoverJob, "id">,
+  render: DesignCoverRender,
+): Promise<boolean> {
+  return invoke<boolean>("store_playlist_design_cover", {
+    id,
+    drawn,
+    render,
   });
 }
 

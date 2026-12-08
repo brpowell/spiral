@@ -533,33 +533,54 @@ pub fn remove_file(
     Ok(())
 }
 
+/// Hashes of images nothing links to.
+fn unlinked_images(conn: &Connection, only: Option<&str>) -> Result<Vec<String>, String> {
+    conn.prepare(
+        "SELECT hash FROM artwork a
+         WHERE (?1 IS NULL OR a.hash = ?1)
+           AND NOT EXISTS (SELECT 1 FROM track_artwork WHERE artwork_hash = a.hash)
+           AND NOT EXISTS (SELECT 1 FROM artist_artwork WHERE artwork_hash = a.hash)
+           AND NOT EXISTS (SELECT 1 FROM playlist_artwork WHERE artwork_hash = a.hash)",
+    )
+    .and_then(|mut stmt| stmt.query_map([only], |row| row.get(0))?.collect())
+    .map_err(db_err)
+}
+
+/// Delete image `hash` and its files.
+fn delete_image(conn: &Connection, library_root: &Path, hash: &str) -> Result<(), String> {
+    for file in files_for_hash(conn, hash)? {
+        if let Err(err) = remove_file(conn, library_root, &file) {
+            eprintln!("artwork prune: {err}");
+            conn.execute(
+                "DELETE FROM artwork_file WHERE rel_path = ?1",
+                [&file.rel_path],
+            )
+            .map_err(db_err)?;
+        }
+    }
+    conn.execute("DELETE FROM artwork WHERE hash = ?1", [hash])
+        .map_err(db_err)?;
+    Ok(())
+}
+
 /// Delete every image nothing links to, with its files. Called after art
 /// links change and after a scan. Returns how many images went.
 pub fn prune(conn: &Connection, library_root: &Path) -> Result<usize, String> {
-    let unlinked: Vec<String> = conn
-        .prepare(
-            "SELECT hash FROM artwork a
-             WHERE NOT EXISTS (SELECT 1 FROM track_artwork WHERE artwork_hash = a.hash)
-               AND NOT EXISTS (SELECT 1 FROM artist_artwork WHERE artwork_hash = a.hash)
-               AND NOT EXISTS (SELECT 1 FROM playlist_artwork WHERE artwork_hash = a.hash)",
-        )
-        .and_then(|mut stmt| stmt.query_map([], |row| row.get(0))?.collect())
-        .map_err(db_err)?;
+    let unlinked = unlinked_images(conn, None)?;
     for hash in &unlinked {
-        for file in files_for_hash(conn, hash)? {
-            if let Err(err) = remove_file(conn, library_root, &file) {
-                eprintln!("artwork prune: {err}");
-                conn.execute(
-                    "DELETE FROM artwork_file WHERE rel_path = ?1",
-                    [&file.rel_path],
-                )
-                .map_err(db_err)?;
-            }
-        }
-        conn.execute("DELETE FROM artwork WHERE hash = ?1", [hash])
-            .map_err(db_err)?;
+        delete_image(conn, library_root, hash)?;
     }
     Ok(unlinked.len())
+}
+
+/// [`prune`] for one image: delete `hash` and its files if nothing links to
+/// it. For a link change that can only have orphaned the image it replaced.
+pub fn prune_image(conn: &Connection, library_root: &Path, hash: &str) -> Result<bool, String> {
+    if unlinked_images(conn, Some(hash))?.is_empty() {
+        return Ok(false);
+    }
+    delete_image(conn, library_root, hash)?;
+    Ok(true)
 }
 
 /// Remove folders left empty above `removed`, up to (not including)

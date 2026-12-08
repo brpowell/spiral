@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { refreshArtDisplay } from "@/lib/art/artDisplayCache";
+import { designCoverForSave } from "@/lib/playlists/designCoverImage";
 import {
   addTracksToPlaylist as addTracksToPlaylistApi,
   removeTracksFromPlaylist as removeTracksFromPlaylistApi,
@@ -81,7 +82,8 @@ export const usePlaylistStore = create<PlaylistState>((set, get) => ({
   },
 
   createPlaylist: async (title, description, image) => {
-    const id = await createPlaylistApi(title, description, image);
+    const designCover = await designCoverForSave(image.imageMode, image);
+    const id = await createPlaylistApi(title, description, image, designCover);
     const { pendingTrackIdsForNewPlaylist } = get();
     if (pendingTrackIdsForNewPlaylist.length > 0) {
       await addTracksToPlaylistApi(id, pendingTrackIdsForNewPlaylist);
@@ -94,7 +96,8 @@ export const usePlaylistStore = create<PlaylistState>((set, get) => ({
   updatePlaylist: async (id, title, description, image) => {
     const previousPath =
       get().playlists.find((p) => p.id === id)?.customImagePath ?? null;
-    await updatePlaylistApi(id, title, description, image);
+    const designCover = await designCoverForSave(image.imageMode, image);
+    await updatePlaylistApi(id, title, description, image, designCover);
     await get().loadPlaylists();
     const nextPath =
       get().playlists.find((p) => p.id === id)?.customImagePath ?? null;

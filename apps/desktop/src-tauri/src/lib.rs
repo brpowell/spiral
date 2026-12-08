@@ -257,6 +257,8 @@ pub fn run() {
             commands::playlists::create_playlist,
             commands::playlists::update_playlist,
             commands::playlists::store_cropped_playlist_art,
+            commands::playlists::get_playlists_missing_design_cover,
+            commands::playlists::store_playlist_design_cover,
             commands::playlists::touch_playlist,
             commands::playlists::add_tracks_to_playlist,
             commands::playlists::remove_tracks_from_playlist,

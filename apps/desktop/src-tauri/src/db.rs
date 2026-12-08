@@ -865,6 +865,57 @@ pub fn get_all_playlists(conn: &Connection) -> Result<Vec<Playlist>, rusqlite::E
     Ok(playlists)
 }
 
+/// A playlist's title and cover fields, without its tracks.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlaylistCover {
+    pub id: PlaylistId,
+    pub title: String,
+    pub image_mode: PlaylistImageMode,
+    pub cover_background: Option<String>,
+    pub cover_background_end: Option<String>,
+    pub cover_icon: Option<String>,
+}
+
+const PLAYLIST_COVER_COLUMNS: &str =
+    "id, title, image_mode, cover_background, cover_background_end, cover_icon";
+
+fn map_playlist_cover(row: &rusqlite::Row<'_>) -> rusqlite::Result<PlaylistCover> {
+    Ok(PlaylistCover {
+        id: row.get(0)?,
+        title: row.get(1)?,
+        image_mode: parse_playlist_image_mode(&row.get::<_, String>(2)?),
+        cover_background: row.get(3)?,
+        cover_background_end: row.get(4)?,
+        cover_icon: row.get(5)?,
+    })
+}
+
+/// One playlist's cover fields.
+pub fn get_playlist_cover(
+    conn: &Connection,
+    id: &PlaylistId,
+) -> Result<Option<PlaylistCover>, rusqlite::Error> {
+    conn.query_row(
+        &format!("SELECT {PLAYLIST_COVER_COLUMNS} FROM playlists WHERE id = ?1"),
+        params![id],
+        map_playlist_cover,
+    )
+    .optional()
+}
+
+/// Every design-mode playlist's cover fields, in sidebar order.
+pub fn design_playlist_covers(conn: &Connection) -> Result<Vec<PlaylistCover>, rusqlite::Error> {
+    conn.prepare(&format!(
+        "SELECT {PLAYLIST_COVER_COLUMNS} FROM playlists WHERE image_mode = ?1
+         ORDER BY position ASC, id ASC"
+    ))?
+    .query_map(
+        params![playlist_image_mode_str(PlaylistImageMode::Design)],
+        map_playlist_cover,
+    )?
+    .collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn create_playlist(
     conn: &Connection,
