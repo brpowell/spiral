@@ -1,7 +1,22 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resetConnectedDevicesForTests } from "@/store/useConnectedDevicesStore";
+import { resetDevicesAvailableForTests } from "@/store/useDevicesAvailableStore";
 import { useItemUpdatesStore } from "@/store/useItemUpdatesStore";
+import { useLibrarySettingsStore } from "@/store/useLibrarySettingsStore";
+import { resetPairedDevicesForTests } from "@/store/usePairedDevicesStore";
 import { usePlaylistStore } from "@/store/usePlaylistStore";
+import {
+  getConnectedDevices,
+  getDevicesAvailable,
+  listPairedDevices,
+} from "@/lib/tauri";
 import type { Playlist } from "@/types/playlist";
 import { Sidebar } from "./Sidebar";
 
@@ -10,6 +25,28 @@ const { openAppearanceWindow } = vi.hoisted(() => ({
 }));
 
 vi.mock("@/lib/windows/appearanceWindow", () => ({ openAppearanceWindow }));
+
+const devices = vi.hoisted(() => ({
+  available: false,
+  connected: [] as string[],
+  paired: [] as {
+    id: string;
+    name: string;
+    pairedAtMs: number;
+    lastSeenAtMs: number | null;
+  }[],
+}));
+
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn().mockResolvedValue(() => {}),
+}));
+
+vi.mock("@/lib/tauri", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/tauri")>()),
+  getDevicesAvailable: vi.fn(async () => devices.available),
+  getConnectedDevices: vi.fn(async () => ({ connected: devices.connected })),
+  listPairedDevices: vi.fn(async () => devices.paired),
+}));
 
 const openPlaylistEditor = vi.fn();
 
@@ -33,7 +70,64 @@ const playlist: Playlist = {
 };
 
 describe("Sidebar", () => {
-  beforeEach(() => vi.clearAllMocks());
+  beforeEach(() => {
+    vi.clearAllMocks();
+    devices.available = false;
+    devices.connected = [];
+    devices.paired = [];
+  });
+
+  afterEach(() => {
+    resetDevicesAvailableForTests();
+    resetConnectedDevicesForTests();
+    resetPairedDevicesForTests();
+  });
+
+  it("lists connected devices under Devices and opens their settings", async () => {
+    devices.available = true;
+    devices.paired = [
+      { id: "b", name: "Phone", pairedAtMs: 2, lastSeenAtMs: 2 },
+      { id: "a", name: "Away iPad", pairedAtMs: 1, lastSeenAtMs: 1 },
+      { id: "c", name: "Laptop", pairedAtMs: 3, lastSeenAtMs: 3 },
+    ];
+    devices.connected = ["b", "c"];
+    const openPreferences = vi.fn();
+    useLibrarySettingsStore.setState({ openPreferences });
+    setup();
+
+    const section = await screen.findByRole("region", { name: "Devices" });
+    await waitFor(() =>
+      expect(
+        within(section)
+          .getAllByRole("button")
+          .map((button) => button.getAttribute("aria-label")),
+      ).toEqual(["Laptop, connected", "Phone, connected"]),
+    );
+    fireEvent.click(within(section).getByRole("button", { name: /Phone/ }));
+    expect(openPreferences).toHaveBeenCalledWith("devices");
+  });
+
+  it("hides Devices when no device is connected", async () => {
+    devices.available = true;
+    devices.paired = [
+      { id: "a", name: "Phone", pairedAtMs: 1, lastSeenAtMs: 1 },
+    ];
+    setup();
+    await waitFor(() =>
+      expect(vi.mocked(listPairedDevices)).toHaveBeenCalled(),
+    );
+    expect(screen.queryByRole("region", { name: "Devices" })).toBeNull();
+  });
+
+  it("never asks for devices in a build without them", async () => {
+    devices.connected = ["a"];
+    setup();
+    await waitFor(() =>
+      expect(vi.mocked(getDevicesAvailable)).toHaveBeenCalled(),
+    );
+    expect(vi.mocked(getConnectedDevices)).not.toHaveBeenCalled();
+    expect(vi.mocked(listPairedDevices)).not.toHaveBeenCalled();
+  });
 
   it("lists Studio after the library views and pins More below the scroll area", () => {
     setup();

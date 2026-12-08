@@ -10,6 +10,8 @@ import {
 import { type NavView, useNavigationStore } from "@/store/useNavigationStore";
 import { usePlaylistStore } from "@/store/usePlaylistStore";
 import { useCdStore } from "@/store/useCdStore";
+import { useDevicesAvailable } from "@/store/useDevicesAvailableStore";
+import { useActiveDevices } from "@/hooks/useActiveDevices";
 import { useContextMenu } from "@/hooks/useContextMenu";
 import {
   ContextMenu,
@@ -33,6 +35,7 @@ import { SidebarMoreMenu } from "./SidebarMoreMenu";
 import { SidebarPlaylistItem } from "./SidebarPlaylistItem";
 import { SidebarStudioItem } from "./SidebarStudioItem";
 import { SidebarCdDriveItem } from "./SidebarCdDriveItem";
+import { SidebarDeviceItem } from "./SidebarDeviceItem";
 import "./Sidebar.css";
 
 /** Allow drag from the inner button while sorting the whole <li>. */
@@ -95,6 +98,7 @@ export function Sidebar() {
       cdtextAttemptedDriveIds.has(drive.id),
     ),
   );
+  const activeDevices = useActiveDevices(useDevicesAvailable());
   const openPlaylistEditor = usePlaylistStore((s) => s.openPlaylistEditor);
   const playlistsMenu = useContextMenu();
 
@@ -126,11 +130,14 @@ export function Sidebar() {
           </li>
         </SidebarList>
 
-        {readyCdDrives.length > 0 ? (
+        {readyCdDrives.length > 0 || activeDevices.length > 0 ? (
           <SidebarSection label={t("library:views.devices.title")}>
             <ul className="sidebar__device-list">
               {readyCdDrives.map((drive) => (
                 <SidebarCdDriveItem key={drive.id} drive={drive} />
+              ))}
+              {activeDevices.map((device) => (
+                <SidebarDeviceItem key={device.id} device={device} />
               ))}
             </ul>
           </SidebarSection>

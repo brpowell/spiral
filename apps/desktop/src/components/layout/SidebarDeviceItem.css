@@ -1,0 +1,15 @@
+.sidebar-device-item .sidebar-item__icon {
+  position: relative;
+}
+
+/* Connected: a small light on the device icon's corner, as in Preferences. */
+.sidebar-device-item__light {
+  position: absolute;
+  right: -2px;
+  bottom: -1px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--color-alert-success);
+  box-shadow: 0 0 0 2px var(--fill-rail);
+}
