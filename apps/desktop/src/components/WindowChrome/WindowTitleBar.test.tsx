@@ -82,6 +82,30 @@ describe("WindowTitleBar", () => {
     expect(screen.queryByRole("navigation")).toBeNull();
   });
 
+  it("offers Connect a Device under File only when the build has devices", () => {
+    const { unmount } = render(
+      <WindowTitleBar title="Spiral" handlers={handlers} />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "File" }));
+    expect(
+      screen.queryByRole("menuitem", { name: "Connect a Device…" }),
+    ).toBeNull();
+    unmount();
+
+    const connectDevice = vi.fn();
+    render(
+      <WindowTitleBar
+        title="Spiral"
+        handlers={{ ...handlers, connectDevice }}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "File" }));
+    fireEvent.click(
+      screen.getByRole("menuitem", { name: "Connect a Device…" }),
+    );
+    expect(connectDevice).toHaveBeenCalledTimes(1);
+  });
+
   it("nests the dev labs under Developer → Labs", () => {
     render(
       <WindowTitleBar

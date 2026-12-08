@@ -53,7 +53,7 @@ import {
   IconWarning,
 } from "@/components/icons";
 import { MODAL_ENTER_MS } from "@/lib/ui/motion";
-import { DeviceName } from "./DeviceName";
+import { DeviceName } from "@/components/DeviceName/DeviceName";
 import { HostQrCode } from "./HostQrCode";
 import "./ConnectDeviceDialog.css";
 
@@ -108,7 +108,9 @@ export interface ConnectDeviceDialogProps {
 }
 
 /**
- * Settings › Devices › Connect a device: opens the pairing window and walks
+ * Connect a device, from File → Connect a Device or Settings › Devices. One
+ * instance is mounted app-wide (see `useConnectDeviceStore`). Opens the
+ * pairing window and walks
  * through two steps. 1: scan the invite's QR code. 2: approve the device that
  * asks, comparing the check code it shows with the one here. Says why the
  * window closed. A pairing closes the dialog
@@ -129,7 +131,7 @@ export function ConnectDeviceDialog({
   onClose,
   onDevicesChanged,
 }: ConnectDeviceDialogProps) {
-  const { t } = useTranslation(["preferences", "common"]);
+  const { t } = useTranslation(["dialogs", "common"]);
   const titleId = useId();
   const [phase, setPhase] = useState<Phase>({ kind: "opening" });
   const [request, setRequest] = useState<PairingRequest | null>(null);
@@ -382,9 +384,7 @@ export function ConnectDeviceDialog({
       labelledBy={titleId}
     >
       <ModalHeader>
-        <ModalTitle id={titleId}>
-          {t("preferences:devices.connect.title")}
-        </ModalTitle>
+        <ModalTitle id={titleId}>{t("dialogs:connectDevice.title")}</ModalTitle>
       </ModalHeader>
       <ModalBody>
         <div
@@ -426,14 +426,14 @@ export function ConnectDeviceDialog({
               disabled={request == null}
               onClick={() => answer(false)}
             >
-              {t("preferences:devices.connect.decline")}
+              {t("dialogs:connectDevice.decline")}
             </Button>
             <Button
               variant="primary"
               disabled={request == null}
               onClick={() => answer(true)}
             >
-              {t("preferences:devices.connect.approve")}
+              {t("dialogs:connectDevice.approve")}
             </Button>
           </>
         ) : (
@@ -488,20 +488,20 @@ function ScanStep({
   /** Why the step came back with a new code. */
   retry: RetryReason | null;
 }) {
-  const { t } = useTranslation("preferences");
+  const { t } = useTranslation("dialogs");
   const answered = phase.kind === "answered";
   return (
     <Step
       number={1}
       state={scanned || answered ? "done" : "active"}
-      title={t("preferences:devices.connect.scanTitle")}
+      title={t("dialogs:connectDevice.scanTitle")}
       aside={
         phase.kind === "open" ? (
           <HostQrCode
             // A new code draws itself in again.
             key={phase.invite.generation}
             matrix={phase.invite.qr}
-            label={t("preferences:devices.connect.qrLabel")}
+            label={t("dialogs:connectDevice.qrLabel")}
           />
         ) : (
           // The code's own card, empty, so the code draws in where it will
@@ -511,7 +511,7 @@ function ScanStep({
       }
     >
       <p className="connect-device__hint">
-        {t("preferences:devices.connect.instructions")}
+        {t("dialogs:connectDevice.instructions")}
       </p>
       {retry ? (
         <Alert
@@ -529,12 +529,12 @@ function ScanStep({
           }
           role="status"
         >
-          {t(`preferences:devices.connect.retry.${retry}`)}
+          {t(`dialogs:connectDevice.retry.${retry}`)}
         </Alert>
       ) : null}
       {phase.kind === "opening" ? (
         <p className="connect-device__hidden" role="status">
-          {t("preferences:devices.connect.opening")}
+          {t("dialogs:connectDevice.opening")}
         </p>
       ) : null}
     </Step>
@@ -551,7 +551,7 @@ function ApproveStep({
   request: PairingRequest | null;
   now: number;
 }) {
-  const { t } = useTranslation("preferences");
+  const { t } = useTranslation("dialogs");
   const code = request?.code ?? (phase.kind === "answered" ? phase.code : null);
   return (
     <Step
@@ -563,18 +563,18 @@ function ApproveStep({
           <span className="connect-device__question" role="alert">
             <Trans
               t={t}
-              i18nKey="preferences:devices.connect.prompt"
+              i18nKey="dialogs:connectDevice.prompt"
               components={{ name: <DeviceName name={request.name} /> }}
             />
           </span>
         ) : (
-          t("preferences:devices.connect.approveTitle")
+          t("dialogs:connectDevice.approveTitle")
         )
       }
       aside={<CheckCode code={code} />}
     >
       <p className="connect-device__hint">
-        {t("preferences:devices.connect.approveHint")}
+        {t("dialogs:connectDevice.approveHint")}
       </p>
       {/*
         One line, always there: the countdown while a device waits, then
@@ -585,13 +585,13 @@ function ApproveStep({
           className="connect-device__countdown--answer"
           low={request.expiresAt - now <= ANSWER_LOW_MS}
         >
-          {t("preferences:devices.connect.answerWithin", {
+          {t("dialogs:connectDevice.answerWithin", {
             time: formatCountdown(request.expiresAt - now),
           })}
         </Countdown>
       ) : phase.kind === "answered" ? (
         <p className="connect-device__hint" role="status">
-          {t("preferences:devices.connect.finishing")}
+          {t("dialogs:connectDevice.finishing")}
         </p>
       ) : (
         <p
@@ -607,7 +607,7 @@ function ApproveStep({
 
 /** Four boxes: empty until a device asks, then its check code. */
 function CheckCode({ code }: { code: string | null }) {
-  const { t } = useTranslation("preferences");
+  const { t } = useTranslation("dialogs");
   const digits = code?.split("") ?? ["", "", "", ""];
   return (
     <div
@@ -615,7 +615,7 @@ function CheckCode({ code }: { code: string | null }) {
       {...(code
         ? {
             role: "img",
-            "aria-label": t("preferences:devices.connect.checkCodeLabel", {
+            "aria-label": t("dialogs:connectDevice.checkCodeLabel", {
               digits: digits.join(" "),
             }),
           }

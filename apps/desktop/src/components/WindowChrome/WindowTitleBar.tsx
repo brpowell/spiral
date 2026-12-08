@@ -203,6 +203,15 @@ export function WindowTitleBar({
           label={t("menus:file.fetchMissingLyrics")}
           onClick={run(handlers.fetchMissingLyrics)}
         />
+        {handlers.connectDevice ? (
+          <>
+            <ContextMenuSeparator />
+            <ContextMenuItem
+              label={t("menus:file.connectDevice")}
+              onClick={run(handlers.connectDevice)}
+            />
+          </>
+        ) : null}
       </>
     );
   } else if (handlers && activeMenu === "edit") {

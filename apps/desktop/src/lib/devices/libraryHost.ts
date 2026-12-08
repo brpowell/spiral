@@ -85,19 +85,19 @@ export type PairingEndReason = Exclude<
 export function describePairingCloseReason(reason: PairingEndReason): string {
   switch (reason) {
     case "expired":
-      return t("preferences:devices.connect.closed.expired");
+      return t("dialogs:connectDevice.closed.expired");
     case "declined":
-      return t("preferences:devices.connect.closed.declined");
+      return t("dialogs:connectDevice.closed.declined");
     case "notConfirmed":
-      return t("preferences:devices.connect.closed.notConfirmed");
+      return t("dialogs:connectDevice.closed.notConfirmed");
     case "deviceLeft":
-      return t("preferences:devices.connect.closed.deviceLeft");
+      return t("dialogs:connectDevice.closed.deviceLeft");
     case "contested":
-      return t("preferences:devices.connect.closed.contested");
+      return t("dialogs:connectDevice.closed.contested");
     case "failed":
-      return t("preferences:devices.connect.closed.failed");
+      return t("dialogs:connectDevice.closed.failed");
     case "closed":
-      return t("preferences:devices.connect.closed.hostStopped");
+      return t("dialogs:connectDevice.closed.hostStopped");
   }
 }
 
