@@ -1,0 +1,77 @@
+import Foundation
+import Observation
+
+/// The app's top level: pairing, and the library session of the saved host.
+@MainActor
+@Observable
+final class AppModel {
+    let pairing: PairingModel
+    private(set) var session: LibrarySession?
+    /// The host refused this device's token. The replica stays (browsable
+    /// offline) until the user forgets the host.
+    private(set) var removed = false
+    private(set) var openError: String?
+
+    private let files: ReplicaFiles
+
+    init(pairing: PairingModel = PairingModel(), files: ReplicaFiles = .standard) {
+        self.pairing = pairing
+        self.files = files
+        pairing.onSavedChange = { [weak self] host in self?.savedHostChanged(host) }
+        savedHostChanged(pairing.saved)
+    }
+
+    /// The app came to the foreground (and at launch).
+    func becameActive() {
+        guard let session, !removed else { return }
+        Task { await session.sync() }
+    }
+
+    private func savedHostChanged(_ host: SavedHost?) {
+        guard let host else {
+            forgetLibrary()
+            return
+        }
+        // The same pairing with new addresses or a new token. Pairing again
+        // (even with the same computer, which keeps the device id) is a new
+        // replica.
+        if let session, session.host.replicaId == host.replicaId,
+           session.host.addresses.pin == host.addresses.pin {
+            session.update(host)
+            return
+        }
+        // A new pairing: whatever was there belonged to the old one.
+        if session != nil { forgetLibrary() }
+        do {
+            let replica = try files.open(for: host.replicaId)
+            let session = LibrarySession(host: host, replica: replica)
+            session.onRemoved = { [weak self] in self?.hostRemoved() }
+            self.session = session
+            removed = false
+            openError = nil
+            Task { await session.sync() }
+        } catch {
+            openError = String(localized: "The library on this phone couldn't be opened: \(String(describing: error))")
+        }
+    }
+
+    func dismissOpenError() {
+        openError = nil
+    }
+
+    private func hostRemoved() {
+        removed = true
+        pairing.showRemoved()
+    }
+
+    /// The host is forgotten: stop, then delete the replica, cached artwork
+    /// and the last sync time.
+    private func forgetLibrary() {
+        session?.close()
+        session = nil
+        removed = false
+        files.delete()
+        ArtworkStore.deleteAll()
+        UserDefaults.standard.removeObject(forKey: LibrarySession.lastSyncedKey)
+    }
+}

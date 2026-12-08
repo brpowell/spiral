@@ -1,0 +1,171 @@
+import Foundation
+import Observation
+import OSLog
+import SpiralCore
+
+/// Where syncing stands, for the toolbar.
+enum SyncStatus: Equatable {
+    case idle
+    case syncing
+    case failed(SyncFailure)
+}
+
+/// How far the covers download after a sync has got.
+struct ArtworkProgress: Equatable {
+    var done: Int
+    var total: Int
+}
+
+enum SyncFailure: Equatable {
+    /// With why: no answer, or a different key at the saved address.
+    case unreachable(String)
+    case busy
+    case removed
+    case other(String)
+}
+
+/// Everything that depends on one paired host: its replica, the sync engine,
+/// the lists and artwork. The app makes one when a host is saved and closes it
+/// when the host is forgotten.
+@MainActor
+@Observable
+final class LibrarySession {
+    private(set) var host: SavedHost
+    private(set) var status = SyncStatus.idle
+    private(set) var lastSynced: Date? {
+        didSet { UserDefaults.standard.set(lastSynced, forKey: Self.lastSyncedKey) }
+    }
+    /// Set while covers are downloading after a sync.
+    private(set) var artworkProgress: ArtworkProgress?
+    let library: LibraryModel
+    let artwork: ArtworkStore
+
+    /// Called once the host refuses the token.
+    var onRemoved: (() -> Void)?
+
+    private let transport: HostTransport
+    private let engine: SyncEngine
+    private let replica: Replica
+    private var retry: Task<Void, Never>?
+    /// The sync under way: launch and becoming active both ask for one, and
+    /// the second waits for the first rather than starting (and prefetching)
+    /// again.
+    private var running: Task<Void, Never>?
+    private var prefetch: Task<Void, Never>?
+    /// Every cover the replica names is on disk. Cleared when a sync brings
+    /// changes; while it's unset, each sync tries again.
+    private var artworkComplete = false
+    private var closed = false
+
+    static let lastSyncedKey = "lastSynced"
+
+    init(host: SavedHost, replica: Replica) {
+        self.host = host
+        self.replica = replica
+        transport = HostTransport(host: host)
+        engine = SyncEngine(replica: replica, transport: transport)
+        library = LibraryModel(replica: replica)
+        artwork = ArtworkStore(transport: transport)
+        lastSynced = UserDefaults.standard.object(forKey: Self.lastSyncedKey) as? Date
+        library.start()
+    }
+
+    /// The same host with new addresses (a reconnect).
+    func update(_ host: SavedHost) {
+        self.host = host
+        Task { await transport.update(host) }
+    }
+
+    /// Syncs now, or joins the sync already running. Returns when it's done,
+    /// for pull to refresh.
+    func sync() async {
+        guard !closed else { return }
+        if let running {
+            await running.value
+            return
+        }
+        let task = Task { await runSync() }
+        running = task
+        await task.value
+        running = nil
+    }
+
+    private func runSync() async {
+        retry?.cancel()
+        retry = nil
+        status = .syncing
+        do {
+            let result = try await engine.sync()
+            guard !closed else { return }
+            status = .idle
+            lastSynced = .now
+            if case .upToDate = result, artworkComplete {} else { prefetchArtwork() }
+        } catch {
+            guard !closed else { return }
+            status = Self.status(after: error)
+            switch error {
+            case .unauthorized: onRemoved?()
+            case .busy(let seconds): scheduleRetry(after: seconds)
+            default: break
+            }
+        }
+    }
+
+    /// What a failed sync shows. Only a sync that was cancelled (the session
+    /// closing) goes back to idle; anything the host or network did is shown.
+    static func status(after error: SyncError) -> SyncStatus {
+        switch error {
+        case .unauthorized: .failed(.removed)
+        case .busy: .failed(.busy)
+        case .unreachable(let message): .failed(.unreachable(message))
+        case .cancelled: .idle
+        case .host(let code, let message): .failed(.other("\(code): \(message)"))
+        case .replica(let message): .failed(.other(message))
+        }
+    }
+
+    /// Downloads the offline size of every cover and artist portrait, in the
+    /// background: pull to refresh doesn't wait for it. A newer sync restarts
+    /// it; what's already on disk isn't fetched again.
+    private func prefetchArtwork() {
+        prefetch?.cancel()
+        artworkComplete = false
+        let replica = replica
+        let artwork = artwork
+        prefetch = Task { [weak self] in
+            let started = ContinuousClock.now
+            guard let hashes = try? await ReplicaWorker.background.run({ try replica.artworkHashes() }),
+                  !Task.isCancelled
+            else { return }
+            await artwork.prune(keeping: Set(hashes))
+            let complete = await artwork.prefetch(hashes) { done, total in
+                self?.artworkProgress = ArtworkProgress(done: done, total: total)
+            }
+            guard let self, !Task.isCancelled else { return }
+            artworkProgress = nil
+            artworkComplete = complete
+            Self.log.info("artwork: \(hashes.count, privacy: .public) covers, complete \(complete, privacy: .public), in \(ContinuousClock.now - started, privacy: .public)")
+        }
+    }
+
+    private static let log = Logger(subsystem: "com.spiralpowered.music", category: "artwork")
+
+    private func scheduleRetry(after seconds: TimeInterval) {
+        retry?.cancel()
+        retry = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(seconds))
+            guard !Task.isCancelled else { return }
+            await self?.sync()
+        }
+    }
+
+    /// Stops syncing and listening. The replica closes once nothing holds it.
+    func close() {
+        closed = true
+        retry?.cancel()
+        prefetch?.cancel()
+        artworkProgress = nil
+        library.stop()
+        Task { await engine.cancel() }
+    }
+}

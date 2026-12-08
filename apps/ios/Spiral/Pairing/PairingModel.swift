@@ -14,7 +14,11 @@ final class PairingModel: ObservableObject {
     }
 
     @Published private(set) var phase = Phase.idle
-    @Published private(set) var saved: SavedHost?
+    @Published private(set) var saved: SavedHost? {
+        didSet { if saved != oldValue { onSavedChange?(saved) } }
+    }
+    /// Hears each change of the saved host: paired, new addresses, forgotten.
+    var onSavedChange: ((SavedHost?) -> Void)?
     @Published private(set) var log: [String] = []
     @Published var deviceName = UIDevice.current.name
 
@@ -307,21 +311,26 @@ final class PairingModel: ObservableObject {
     }
 
     private func unreachableMessage(_ addresses: HostAddresses, client: HostClient) -> String {
-        "Couldn't reach the computer at \(addresses.hosts.joined(separator: ", ")). " + unreachableHint(client)
+        String(localized: "Couldn't reach the computer at \(addresses.hosts.joined(separator: ", ")).")
+            + " " + unreachableHint(client)
     }
 
     private func unreachableHint(_ client: HostClient) -> String {
-        if client.delegate.sawOtherKey {
-            return "Something answered, but with a different key than the code's, so it isn't that computer."
+        if client.delegate.otherKeys > 0 {
+            return String(localized: "Something answered, but with a different key than the code's, so it isn't that computer.")
         }
-        return "Check that both are on the same Wi-Fi and that Local Network access is on for "
-            + "Spiral in Settings › Privacy & Security."
+        return String(localized: "Check that both are on the same Wi-Fi and that Local Network access is on for Spiral in Settings › Privacy & Security.")
     }
 
     private func describe(_ addresses: HostAddresses) -> String {
         let hosts = addresses.hosts.joined(separator: ", ")
         let mdns = addresses.localName.map { ", \($0)" } ?? ""
         return "\(hosts) port \(addresses.port)\(mdns), pin \(base64url(addresses.pin).prefix(8))…"
+    }
+
+    /// The host refused the saved token (sync found out).
+    func showRemoved() {
+        failRemoved()
     }
 
     private func failRemoved() {

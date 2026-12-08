@@ -1,0 +1,252 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "%@ · %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ · %2$@"
+          }
+        }
+      }
+    },
+    "%@ Check that both are on the same network." : {
+
+    },
+    "%@ is busy. Trying again shortly." : {
+
+    },
+    "%@ no longer accepts this phone." : {
+
+    },
+    "%lld songs" : {
+      "comment" : "A song count under an artist or playlist name.",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld song"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld songs"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Addresses" : {
+
+    },
+    "Albums" : {
+
+    },
+    "Artist Not Found" : {
+
+    },
+    "Artists" : {
+
+    },
+    "Can't reach %@" : {
+
+    },
+    "Can't reach %@. %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Can't reach %1$@. %2$@"
+          }
+        }
+      }
+    },
+    "Check connection" : {
+
+    },
+    "Check that both are on the same Wi-Fi and that Local Network access is on for Spiral in Settings › Privacy & Security." : {
+
+    },
+    "Code" : {
+
+    },
+    "Code: %@" : {
+
+    },
+    "Computer" : {
+
+    },
+    "Copying the library from %@." : {
+
+    },
+    "Couldn't Open the Library" : {
+
+    },
+    "Couldn't reach the computer at %@." : {
+
+    },
+    "Couldn't read the library" : {
+
+    },
+    "Couldn't Read the Library" : {
+
+    },
+    "Couldn't Sync" : {
+
+    },
+    "Device id" : {
+
+    },
+    "Device name" : {
+
+    },
+    "Discography" : {
+
+    },
+    "Downloading artwork (%@ of %@)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Downloading artwork (%1$@ of %2$@)"
+          }
+        }
+      }
+    },
+    "Forget host" : {
+
+    },
+    "Host" : {
+
+    },
+    "Library" : {
+
+    },
+    "Log" : {
+
+    },
+    "No Playlists" : {
+
+    },
+    "Not paired" : {
+
+    },
+    "Not synced yet" : {
+
+    },
+    "OK" : {
+
+    },
+    "Or paste spiral://…" : {
+
+    },
+    "Paired with %@." : {
+
+    },
+    "Performers" : {
+
+    },
+    "Playlists" : {
+
+    },
+    "Scan a code" : {
+
+    },
+    "Scan the code from Settings › Devices on your computer." : {
+
+    },
+    "Something answered with a different key than the paired computer's." : {
+
+    },
+    "Something answered, but with a different key than the code's, so it isn't that computer." : {
+
+    },
+    "Songs" : {
+
+    },
+    "Spiral" : {
+
+    },
+    "Status" : {
+
+    },
+    "Sync failed" : {
+
+    },
+    "Sync failed: %@" : {
+
+    },
+    "Sync Now" : {
+
+    },
+    "Synced" : {
+
+    },
+    "Synced %@" : {
+
+    },
+    "Syncing" : {
+
+    },
+    "Syncing Your Library" : {
+
+    },
+    "Syncing…" : {
+
+    },
+    "The computer sent a sync state this app can't read." : {
+
+    },
+    "The library on this phone couldn't be opened: %@" : {
+
+    },
+    "The library on this phone couldn't be read: %@" : {
+
+    },
+    "The library on this phone couldn't be read." : {
+
+    },
+    "There are no saved addresses for this computer." : {
+
+    },
+    "This artist is no longer in the library." : {
+
+    },
+    "Try Again" : {
+
+    },
+    "Unknown Album" : {
+      "comment" : "Shown for tracks with no album tag, in place of an album title.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unknown Album"
+          }
+        }
+      }
+    },
+    "Unknown Artist" : {
+      "comment" : "Shown for tracks with no artist tag, in place of an artist name.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unknown Artist"
+          }
+        }
+      }
+    },
+    "Use pasted code" : {
+
+    }
+  },
+  "version" : "1.0"
+}

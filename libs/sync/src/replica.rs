@@ -525,6 +525,16 @@ impl Replica {
         read_all(&self.conn, &TRACK_ARTWORK, art_link)
     }
 
+    /// Every playlist art link, by playlist id then kind.
+    pub fn read_playlist_artwork(&self) -> Result<Vec<ArtLink>> {
+        read_all(&self.conn, &PLAYLIST_ARTWORK, art_link)
+    }
+
+    /// Every artist art link, by artist key then kind.
+    pub fn read_artist_artwork(&self) -> Result<Vec<ArtLink>> {
+        read_all(&self.conn, &ARTIST_ARTWORK, art_link)
+    }
+
     fn notify(&self, update: ReplicaUpdate) -> ReplicaUpdate {
         if let Some(listener) = &self.listener {
             listener.replica_changed(&update);
