@@ -135,7 +135,7 @@ final class Player {
         }
         let target = max(0, duration > 0 ? min(seconds, duration) : seconds)
         elapsed = target
-        player.seek(to: CMTime(seconds: target, preferredTimescale: 600)) { [weak self] _ in
+        player.seek(to: CMTime(seconds: target, preferredTimescale: 600)) { @Sendable [weak self] _ in
             Task { @MainActor in self?.updateNowPlaying() }
         }
         updateNowPlaying()
@@ -230,7 +230,7 @@ final class Player {
         item.preferredForwardBufferDuration = 30
         let id = ObjectIdentifier(item)
         positions[id] = position
-        itemObservations[id] = item.observe(\.status) { [weak self] item, _ in
+        itemObservations[id] = item.observe(\.status) { @Sendable [weak self] item, _ in
             guard item.status == .failed else { return }
             let error = item.error.map { String(describing: $0) } ?? "unknown"
             Task { @MainActor in self?.itemFailed(id, error: error) }
@@ -332,12 +332,12 @@ final class Player {
         ) { [weak self] time in
             MainActor.assumeIsolated { self?.tick(time) }
         }
-        observations.append(player.observe(\.timeControlStatus) { [weak self] player, _ in
+        observations.append(player.observe(\.timeControlStatus) { @Sendable [weak self] player, _ in
             let status = player.timeControlStatus
             let reason = player.reasonForWaitingToPlay?.rawValue
             Task { @MainActor in self?.statusChanged(status, waitingFor: reason) }
         })
-        observations.append(player.observe(\.currentItem) { [weak self] _, _ in
+        observations.append(player.observe(\.currentItem) { @Sendable [weak self] _, _ in
             Task { @MainActor in self?.syncToCurrentItem() }
         })
     }
@@ -489,6 +489,13 @@ final class Player {
         center.nowPlayingInfo = info
     }
 
+    /// The lock screen's artwork for `image`. MediaPlayer calls the handler
+    /// on its own queue, so it must not be main-actor isolated (as a closure
+    /// written in this class would be): Swift 6 traps on the isolation check.
+    nonisolated static func artwork(_ image: UIImage) -> MPMediaItemArtwork {
+        MPMediaItemArtwork(boundsSize: image.size) { @Sendable _ in image }
+    }
+
     /// Finds the cover in the local artwork cache (fetching the large size
     /// only if no size is saved), then shows it on the lock screen.
     private func loadArtwork(_ hash: String) {
@@ -500,7 +507,7 @@ final class Player {
             var image = await store.nearest(key)
             if image == nil || store.isSaved(key) { image = await store.image(key) ?? image }
             guard let image, !Task.isCancelled, let self else { return }
-            let art = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+            let art = Self.artwork(image)
             nowPlayingArt = (hash, art)
             if current.flatMap(artworkHash) == hash { updateNowPlaying() }
         }

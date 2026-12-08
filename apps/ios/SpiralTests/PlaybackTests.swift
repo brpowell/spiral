@@ -1,3 +1,4 @@
+import MediaPlayer
 import os
 import SpiralCore
 import XCTest
@@ -454,5 +455,24 @@ final class LastAnsweredTests: XCTestCase {
         last.answered(a)
         last.failed(b)
         XCTAssertEqual(last.url, a)
+    }
+}
+
+final class NowPlayingArtworkTests: XCTestCase {
+    /// MediaPlayer asks for the image on its own queue. A handler isolated to
+    /// the main actor traps there (it crashed the app on the first cover).
+    @MainActor
+    func testTheCoverCanBeDrawnOffTheMainThread() {
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8)).image { context in
+            UIColor.systemTeal.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
+        }
+        let artwork = Player.artwork(image)
+        let drawn = expectation(description: "drawn off the main thread")
+        DispatchQueue.global().async {
+            XCTAssertNotNil(artwork.image(at: CGSize(width: 8, height: 8)))
+            drawn.fulfill()
+        }
+        wait(for: [drawn], timeout: 5)
     }
 }
