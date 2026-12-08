@@ -725,7 +725,6 @@ export interface PlaylistImageUpdate {
 /** A design cover rendered as PNG, saved as the playlist's cover image. */
 export type DesignCoverRender = {
   pngBase64: string;
-  renderVersion: number;
 };
 
 export async function createPlaylist(
@@ -774,16 +773,11 @@ export type DesignCoverJob = {
   coverIcon: string | null;
 };
 
-/**
- * Design-mode playlists whose cover image is missing, damaged, or drawn by
- * another `renderVersion`.
- */
-export async function getPlaylistsMissingDesignCover(
-  renderVersion: number,
-): Promise<DesignCoverJob[]> {
-  return invoke<DesignCoverJob[]>("get_playlists_missing_design_cover", {
-    renderVersion,
-  });
+/** Design-mode playlists whose cover image is missing or damaged. */
+export async function getPlaylistsMissingDesignCover(): Promise<
+  DesignCoverJob[]
+> {
+  return invoke<DesignCoverJob[]>("get_playlists_missing_design_cover");
 }
 
 /**

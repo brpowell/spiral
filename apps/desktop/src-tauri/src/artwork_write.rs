@@ -10,7 +10,7 @@ use crate::artwork_paths::{
 use crate::artwork_registry::{self, files_in, sha256_hex, ArtworkKind};
 use crate::ids::PlaylistId;
 use crate::metadata_reader;
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::Connection;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -428,7 +428,6 @@ pub fn set_playlist_cover(
             artwork_registry::set_playlist_art(conn, playlist_id, ArtworkKind::Cover, Some(&hash))?;
         }
     }
-    set_design_render_version(conn, playlist_id, None)?;
     artwork_registry::prune(conn, library_root)?;
     Ok(())
 }
@@ -470,16 +469,14 @@ fn check_design_cover(png: &[u8]) -> Result<(), String> {
 }
 
 /// Save a design playlist's rendered cover, kept like a custom cover as
-/// `Artwork/playlists/<id>-<title>.png`, and record the `render_version`
-/// that drew it. Replaces the playlist's previous cover files; its previous
-/// image goes unless another playlist links it.
+/// `Artwork/playlists/<id>-<title>.png`. Replaces the playlist's previous
+/// cover files; its previous image goes unless another playlist links it.
 pub fn set_playlist_design_cover(
     conn: &Connection,
     library_root: &Path,
     playlist_id: &PlaylistId,
     title: &str,
     png: &[u8],
-    render_version: u32,
 ) -> Result<(), String> {
     check_design_cover(png)?;
     let hash = sha256_hex(png);
@@ -496,7 +493,6 @@ pub fn set_playlist_design_cover(
     let dir = dest.parent().map(Path::to_path_buf).unwrap_or_default();
     remove_files_with_prefix(conn, library_root, &dir, &format!("{playlist_id}-"), &dest)?;
     artwork_registry::set_playlist_art(conn, playlist_id, ArtworkKind::Cover, Some(&hash))?;
-    set_design_render_version(conn, playlist_id, Some(render_version))?;
     if let Some(previous) = previous.filter(|p| *p != hash) {
         artwork_registry::prune_image(conn, library_root, &previous)?;
     }
@@ -512,52 +508,18 @@ fn playlist_design_cover_path(
     PathBuf::from(format!("{}.png", stem.to_string_lossy()))
 }
 
-/// Record which drawing made a playlist's design cover, or forget it when
-/// the cover is no longer a design render.
-fn set_design_render_version(
-    conn: &Connection,
-    playlist_id: &PlaylistId,
-    render_version: Option<u32>,
-) -> Result<(), String> {
-    match render_version {
-        Some(version) => conn.execute(
-            "INSERT INTO playlist_design_cover (playlist_id, render_version) VALUES (?1, ?2)
-             ON CONFLICT(playlist_id) DO UPDATE SET render_version = excluded.render_version",
-            rusqlite::params![playlist_id, version],
-        ),
-        None => conn.execute(
-            "DELETE FROM playlist_design_cover WHERE playlist_id = ?1",
-            [playlist_id],
-        ),
-    }
-    .map(|_| ())
-    .map_err(|e| e.to_string())
-}
-
-/// Whether a design playlist's cover is a current render: linked, drawn at
-/// `render_version`, and its file (named for `title`) intact. Anything else
-/// (no link, an older drawing, a damaged or misnamed file) is rendered again.
+/// Whether a design playlist's cover image is saved: linked, and its file
+/// (named for `title`) intact. Anything else (no link, a damaged, missing or
+/// misnamed file) is rendered again.
 pub fn design_cover_is_current(
     conn: &Connection,
     library_root: &Path,
     playlist_id: &PlaylistId,
     title: &str,
-    render_version: u32,
 ) -> Result<bool, String> {
     let Some(hash) = artwork_registry::playlist_art(conn, playlist_id, ArtworkKind::Cover)? else {
         return Ok(false);
     };
-    let recorded: Option<u32> = conn
-        .query_row(
-            "SELECT render_version FROM playlist_design_cover WHERE playlist_id = ?1",
-            [playlist_id],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(|e| e.to_string())?;
-    if recorded != Some(render_version) {
-        return Ok(false);
-    }
     let path = playlist_design_cover_path(library_root, playlist_id, title);
     Ok(to_library_relative(library_root, &path)
         .map(|rel| artwork_registry::file_at(conn, &rel))

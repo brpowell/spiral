@@ -1,6 +1,6 @@
--- Generated from the desktop app's fresh schema (version 12). Do not edit;
+-- Generated from the desktop app's fresh schema (version 11). Do not edit;
 -- regenerate with: cargo test --lib generate_host_schema_fixture -- --ignored (from apps/desktop/src-tauri)
-PRAGMA user_version = 12;
+PRAGMA user_version = 11;
 CREATE TABLE musicbrainz_entities (
   kind TEXT NOT NULL,
   mbid TEXT NOT NULL,
@@ -304,9 +304,5 @@ CREATE TRIGGER change_log_genre_settings_delete AFTER DELETE ON genre_settings
                 DELETE FROM change_log WHERE entity = 'genre_setting' AND entity_id = OLD.genre_key;
                 INSERT INTO change_log (rev, entity, entity_id, op)
                     SELECT rev, 'genre_setting', OLD.genre_key, 'delete' FROM library_meta; END;
-CREATE TABLE playlist_design_cover (
-            playlist_id TEXT PRIMARY KEY NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
-            render_version INTEGER NOT NULL
-        );
 -- The change log triggers read and bump this row's rev.
 INSERT INTO library_meta (id, library_id, rev) VALUES (1, '018d0000-0000-7000-8000-00000000f1f0', 0);

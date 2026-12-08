@@ -3,10 +3,7 @@ import {
   storePlaylistDesignCover,
 } from "@/lib/tauri";
 import { usePlaylistStore } from "@/store/usePlaylistStore";
-import {
-  DESIGN_COVER_RENDER_VERSION,
-  renderDesignCover,
-} from "./designCoverImage";
+import { renderDesignCover } from "./designCoverImage";
 
 /** Wait after startup so the backfill does not compete with the first paint. */
 const START_DELAY_MS = 3000;
@@ -14,9 +11,8 @@ const START_DELAY_MS = 3000;
 let running: Promise<number> | null = null;
 
 /**
- * Give each design-mode playlist a current cover image, for sync clients:
- * one with none yet, a damaged one, or one drawn by an older
- * `DESIGN_COVER_RENDER_VERSION`. The host's list of what needs rendering is
+ * Give each design-mode playlist a cover image, for sync clients: one with
+ * none yet, or a missing or damaged file. The host's list of what needs rendering is
  * the only state, so a run that stops part way resumes on the next, and a
  * playlist already done is never redone. The playlist open in the editor is
  * left for its save (or the next run), so a render can't land on a crop the
@@ -28,9 +24,7 @@ export function backfillDesignCovers(
   running ??= (async () => {
     let stored = 0;
     try {
-      const jobs = await getPlaylistsMissingDesignCover(
-        DESIGN_COVER_RENDER_VERSION,
-      );
+      const jobs = await getPlaylistsMissingDesignCover();
       for (const { id, ...drawn } of jobs) {
         if (shouldStop()) break;
         try {

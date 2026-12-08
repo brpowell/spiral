@@ -15,13 +15,6 @@ import { defaultPlaylistDesignCover } from "./playlistCoverPresets";
 export const DESIGN_COVER_SIZE = 600;
 
 /**
- * Version of the drawing below. Bump it whenever a change would alter the
- * image (size, shadow, layout, icons): the startup backfill then renders
- * every design cover again.
- */
-export const DESIGN_COVER_RENDER_VERSION = 1;
-
-/**
  * The playlist detail view's cover (220 px) is the largest the desktop draws;
  * the image is that cover scaled up, so the shadow scales with it.
  */
@@ -157,10 +150,7 @@ function blobToBase64(blob: Blob): Promise<string> {
 export async function renderDesignCover(
   fields: DesignCoverFields,
 ): Promise<DesignCoverRender> {
-  return {
-    pngBase64: await renderDesignCoverPng(fields),
-    renderVersion: DESIGN_COVER_RENDER_VERSION,
-  };
+  return { pngBase64: await renderDesignCoverPng(fields) };
 }
 
 async function renderDesignCoverPng(

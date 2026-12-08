@@ -13,7 +13,6 @@ vi.mock("@/lib/tauri", () => ({
   storePlaylistDesignCover: api.storePlaylistDesignCover,
 }));
 vi.mock("./designCoverImage", () => ({
-  DESIGN_COVER_RENDER_VERSION: 7,
   renderDesignCover: api.renderDesignCover,
 }));
 
@@ -31,7 +30,6 @@ function design(id: string, background: string): DesignCoverJob {
 
 const rendered = (background: string | null) => ({
   pngBase64: `png:${background}`,
-  renderVersion: 7,
 });
 
 describe("backfillDesignCovers", () => {
@@ -63,7 +61,7 @@ describe("backfillDesignCovers", () => {
       design("b", "#222222"),
     ]);
     expect(await backfillDesignCovers()).toBe(2);
-    expect(api.getPlaylistsMissingDesignCover).toHaveBeenCalledWith(7);
+    expect(api.getPlaylistsMissingDesignCover).toHaveBeenCalledWith();
     expect(api.storePlaylistDesignCover.mock.calls).toEqual([
       [
         "a",
