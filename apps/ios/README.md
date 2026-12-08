@@ -3,7 +3,7 @@
 The Spiral app for iPhone. It pairs with a Spiral library host on the LAN (the desktop app, or
 `dev-host` from `libs/host-api`), keeps a copy of that library on the phone and lets you browse it:
 albums with covers, artists (Discography or Performers), playlists and songs. It works offline
-from its copy and catches up whenever it can reach the host. Playback comes next.
+from its copy and catches up whenever it can reach the host. It streams playback from the host.
 
 ## Build and test
 
@@ -55,6 +55,21 @@ cargo run -p spiral-host-api --features dev-host --bin dev-host -- \
 The simulator reaches the Mac at `127.0.0.1`. Copy the `invite:` line dev-host prints, press Paste
 in the app, check that both show the same code and answer `y` in the terminal. On a phone, give
 dev-host a LAN address (`--addr 0.0.0.0:47481`) and scan or paste its invite.
+
+## Playback
+
+Tracks stream from `GET /v1/tracks/{id}/audio` with range requests, over the same pinned
+`HostClient` session as sync (TLS 1.3, the SPKI pin, the bearer token). The player's items use a
+`spiral-stream://track/<id>` URL that only the app's `AVAssetResourceLoaderDelegate`
+(`Playback/StreamLoader.swift`) understands: it turns each loading request into a ranged GET of at
+most 1 MiB. Nothing listens on a socket, and AirPlay gets decoded audio from the phone, never a URL.
+
+The queue (`PlayQueue`) starts from a row, Play or Shuffle in any list; the mini player and Now
+Playing show it, and the lock screen gets `MPNowPlayingInfoCenter` and `MPRemoteCommandCenter`.
+Audio plays in the background (`UIBackgroundModes` `audio`, the `.playback` category) and pauses
+when headphones are unplugged. If the host stops answering, refuses the token or presents another
+key, the loader fails every open request, refuses new ones without asking the host, and the
+player stops with the reason. Nothing retries on its own: Play tries again once per tap.
 
 ## How sync works
 

@@ -11,7 +11,23 @@
         }
       }
     },
+    "%@ answered with an error (%lld)." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ answered with an error (%2$lld)."
+          }
+        }
+      }
+    },
     "%@ Check that both are on the same network." : {
+
+    },
+    "%@ doesn't have the file for this song." : {
+
+    },
+    "%@ is busy. Try again in a moment." : {
 
     },
     "%@ is busy. Trying again shortly." : {
@@ -132,6 +148,12 @@
     "Log" : {
 
     },
+    "Lost the connection to %@. Check that both are on the same network, then try again." : {
+
+    },
+    "Next" : {
+
+    },
     "No Playlists" : {
 
     },
@@ -139,6 +161,12 @@
 
     },
     "Not synced yet" : {
+
+    },
+    "Nothing Playing" : {
+
+    },
+    "Now Playing: %@" : {
 
     },
     "OK" : {
@@ -150,16 +178,37 @@
     "Paired with %@." : {
 
     },
+    "Pause" : {
+
+    },
     "Performers" : {
 
     },
+    "Play" : {
+
+    },
+    "Playback stopped" : {
+
+    },
     "Playlists" : {
+
+    },
+    "Position" : {
+
+    },
+    "Previous" : {
 
     },
     "Scan a code" : {
 
     },
     "Scan the code from Settings › Devices on your computer." : {
+
+    },
+    "Shuffle" : {
+
+    },
+    "Something answered with a different key than %@'s, so playback stopped." : {
 
     },
     "Something answered with a different key than the paired computer's." : {
@@ -217,6 +266,9 @@
 
     },
     "This artist is no longer in the library." : {
+
+    },
+    "This song couldn't be played on this phone." : {
 
     },
     "Try Again" : {

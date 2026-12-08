@@ -80,6 +80,15 @@ actor HostTransport: SyncTransport, ArtworkTransport {
             timeout: 30)
     }
 
+    /// What playback needs to stream from the host: the pinned client, the
+    /// address that answers and the token. Finds an answering address first
+    /// (with a sync state request) if none has answered yet.
+    func audioEndpoint() async throws(TransportError) -> AudioEndpoint {
+        if base == nil { _ = try await syncState() }
+        guard let base else { throw .unreachable(Failure.noAddresses.message) }
+        return AudioEndpoint(client: client, base: base, token: host.token)
+    }
+
     func artwork(hash: String, max: Int) async throws(TransportError) -> Data {
         try await get("/v1/artwork/\(hash)", query: [URLQueryItem(name: "max", value: String(max))], timeout: 20)
     }
@@ -169,4 +178,11 @@ actor HostTransport: SyncTransport, ArtworkTransport {
         guard let value, let seconds = Int(value.trimmingCharacters(in: .whitespaces)) else { return 5 }
         return TimeInterval(min(max(seconds, 1), 300))
     }
+}
+
+/// One host address to stream audio from, with the client that pins its key.
+struct AudioEndpoint: Sendable {
+    let client: HostClient
+    let base: URL
+    let token: String
 }

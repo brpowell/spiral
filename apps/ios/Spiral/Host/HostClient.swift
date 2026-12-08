@@ -161,6 +161,31 @@ final class HostClient: Sendable {
         }
     }
 
+    /// Starts a GET whose response and body go to `delegate` as they arrive,
+    /// for audio, which is never held whole. It shares this client's session,
+    /// so the pin check, TLS 1.3 and connection reuse are the same as for every
+    /// other request. The caller cancels the returned task to stop it.
+    func stream(
+        _ path: String,
+        to base: URL,
+        token: String,
+        headers: [String: String] = [:],
+        timeout: TimeInterval,
+        delegate: any URLSessionDataDelegate
+    ) -> URLSessionDataTask {
+        var request = URLRequest(url: base.appending(path: path))
+        request.httpMethod = "GET"
+        request.timeoutInterval = timeout
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
+        let task = session.dataTask(with: request)
+        // A task delegate gets this task's response and data; the session's
+        // delegate still answers the server trust challenge.
+        task.delegate = delegate
+        task.resume()
+        return task
+    }
+
     /// A short request that proves the pinned handshake works at `base`.
     /// Without a token the host answers 401; any answer is reachable.
     func probe(_ base: URL, token: String? = nil) async throws -> Int {
