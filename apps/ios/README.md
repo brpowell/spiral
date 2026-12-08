@@ -83,6 +83,9 @@ and applies the bytes. Swift never decodes the catalog.
    library, takes a snapshot too.
 3. The replica tells its observer what changed, and the app reloads only those lists. Albums and
    artists are grouped in Rust on each read; the app only sorts them for display.
+4. `PUT /v1/devices/self/sync` with the cursor the replica reached, after an apply or an up-to-date
+   check, so the computer can show when this phone last synced. A failed acknowledgement doesn't
+   fail the sync.
 
 It syncs at launch, on returning to the foreground, on pull to refresh and from Sync Now, one sync
 at a time (`SyncEngine`, an actor). Applies and reads run on their own queue, off the main actor.

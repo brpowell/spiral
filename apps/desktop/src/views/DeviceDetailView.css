@@ -1,0 +1,76 @@
+/* Laid out like the album, playlist and CD headers; the tile stands in for art. */
+.device-detail__hero {
+  display: flex;
+  gap: 2rem;
+  align-items: flex-start;
+}
+
+@media (max-width: 640px) {
+  .device-detail__hero {
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+  }
+
+  .device-detail__tile {
+    width: min(220px, 70vw);
+  }
+
+  .device-detail__status {
+    justify-content: center;
+  }
+}
+
+.device-detail__tile {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  aspect-ratio: 1;
+  box-sizing: border-box;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-raised);
+  color: var(--color-text-secondary);
+}
+
+.device-detail__tile svg {
+  width: 35%;
+  height: 35%;
+}
+
+.device-detail__meta {
+  flex: 1;
+  min-width: 0;
+  padding-top: 0.5rem;
+}
+
+.device-detail__title {
+  margin: 0 0 0.35rem;
+  font-size: 1.75rem;
+  font-weight: var(--weight-strong);
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+
+.device-detail__status {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin: 0 0 0.75rem;
+  font-size: 1.1rem;
+  color: var(--color-text-secondary);
+}
+
+.device-detail__light {
+  width: 0.5rem;
+  height: 0.5rem;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--color-alert-success);
+}
+
+.device-detail__stats {
+  margin: 0;
+  font-size: 0.9rem;
+  color: var(--color-text-secondary);
+}

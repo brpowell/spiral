@@ -3,7 +3,7 @@
 use crate::admission::ConnectionTrust;
 use crate::artwork::{self, ResizedBody};
 use crate::auth::{require_auth, unauthorized, AuthedDevice, Authenticator};
-use crate::devices::{DeviceStore, Renamed};
+use crate::devices::{now_ms, DeviceStore, Renamed};
 use crate::library::{is_artwork_hash, ArtworkOriginal, HostLibrary, HostLibraryError};
 use crate::limits::{self, HostLimits};
 use crate::pairing::{Approved, ClaimError, Pairing, PairingWindow, StoreError, WaitError};
@@ -176,6 +176,7 @@ pub fn router(api: HostApi) -> Router {
         // A paired device forgetting the host.
         .route("/devices/self", put(device_hello).delete(unpair_self))
         .route("/devices/self/reconnect", post(reconnect_self))
+        .route("/devices/self/sync", put(device_synced))
         .method_not_allowed_fallback(method_not_allowed);
     artwork::sweep_stale_temp_files(&api.cache_dir);
     let limits = api.limits;
@@ -518,6 +519,44 @@ async fn device_hello(
     }
 }
 
+/// `PUT /v1/devices/self/sync`: the calling device holds the library up to
+/// a rev ([`SyncCursor`]): it stored the changes or snapshot it fetched, or
+/// `GET /v1/sync/state` showed nothing new. The host keeps when, and which
+/// rev, for its UI (see [`DeviceStore::synced`]).
+///
+/// - 204 once noted.
+/// - 409 when the cursor isn't this library's, or is past its latest rev:
+///   the device holds another library, such as one the host has since
+///   switched away from.
+/// - 400 for a body that isn't a cursor; 404 for a host without pairing.
+async fn device_synced(
+    State(state): State<AppState>,
+    Extension(device): Extension<AuthedDevice>,
+    body: Result<Json<SyncCursor>, JsonRejection>,
+) -> Result<Response, ApiError> {
+    let devices = state.devices.ok_or(ApiError::NotFound)?;
+    let Json(cursor) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    let host = state.library.host_state().await?;
+    if cursor.library_id != host.library_id {
+        return Err(ApiError::Conflict(
+            "the device holds another library".into(),
+        ));
+    }
+    if cursor.rev > host.rev {
+        return Err(ApiError::Conflict(
+            "the device is past this library's latest rev".into(),
+        ));
+    }
+    let at_ms = now_ms();
+    blocking(move || {
+        devices
+            .synced(&device.device_id, cursor.rev.0, at_ms)
+            .map_err(HostLibraryError::storage)
+    })
+    .await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
 /// `POST /v1/devices/self/reconnect`: the calling device, already paired,
 /// scanned the host's open code to find it again ([`ReconnectRequest`]).
 /// 204 closes the code as reconnected, naming the device, so the host's UI
@@ -849,6 +888,8 @@ enum ApiError {
     /// the right pairing secret.
     PairRefused(PairRefusedReason),
     NotFound,
+    /// 409: the request doesn't fit the library as it is now.
+    Conflict(String),
     /// A route's own limit is reached: 503 with `Retry-After`.
     Busy,
     Library(HostLibraryError),
@@ -873,6 +914,7 @@ impl IntoResponse for ApiError {
             )
                 .into_response(),
             ApiError::NotFound => error_response(StatusCode::NOT_FOUND, "not found"),
+            ApiError::Conflict(message) => error_response(StatusCode::CONFLICT, &message),
             ApiError::Busy => limits::busy(),
             ApiError::Library(HostLibraryError::Unsupported) => {
                 error_response(StatusCode::NOT_IMPLEMENTED, "not implemented")

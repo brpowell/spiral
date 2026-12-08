@@ -36,9 +36,10 @@ enum SyncResult: Equatable, Sendable {
 }
 
 /// Brings the replica up to the host: `GET /v1/sync/state`, then whatever
-/// `Replica.plan` asks for. Swift moves the bytes; the replica (Rust) decides
-/// what to fetch and applies them. One sync at a time: a call while one runs
-/// waits for that one and gets its result.
+/// `Replica.plan` asks for, then `PUT /v1/devices/self/sync` with the cursor it
+/// reached. Swift moves the bytes; the replica (Rust) decides what to fetch and
+/// applies them. One sync at a time: a call while one runs waits for that one
+/// and gets its result.
 actor SyncEngine {
     private let replica: Replica
     private let transport: any SyncTransport
@@ -99,6 +100,7 @@ actor SyncEngine {
         switch action {
         case .upToDate:
             log.info("sync: up to date at rev \(state.rev)")
+            await acknowledge(SyncCursor(libraryId: state.libraryId, rev: state.rev))
             return .upToDate
         case .fetchChanges(let since):
             let body: Data
@@ -110,6 +112,7 @@ actor SyncEngine {
             switch outcome {
             case .applied(let update):
                 log.info("sync: applied \(body.count) bytes of changes since rev \(since) to rev \(update.cursor.rev) in \(ContinuousClock.now - started, privacy: .public)")
+                await acknowledge(update.cursor)
                 return .changes(since: since, cursor: update.cursor)
             case .needsSnapshot(let reason):
                 log.info("sync: changes since rev \(since) need a snapshot (\(String(describing: reason), privacy: .public))")
@@ -128,7 +131,21 @@ actor SyncEngine {
         let replica = self.replica
         let update = try await worker.run { try replica.applySnapshotJson(json: body) }
         log.info("sync: snapshot (\(String(describing: reason), privacy: .public)) of \(body.count) bytes fetched in \(fetched - started, privacy: .public), applied in \(ContinuousClock.now - fetched, privacy: .public)")
+        await acknowledge(update.cursor)
         return .snapshot(reason: reason, cursor: update.cursor, bytes: body.count)
+    }
+
+    /// Tells the host this device now holds `cursor`, so it can show when it
+    /// last synced. The sync stands whether or not the host hears it: an
+    /// older host without the route, or a dropped connection, only leaves its
+    /// "last synced" behind until the next sync.
+    private func acknowledge(_ cursor: SyncCursor) async {
+        if Task.isCancelled { return }
+        do {
+            try await transport.synced(cursor)
+        } catch {
+            log.info("sync: the host didn't take the sync at rev \(cursor.rev): \(String(describing: error), privacy: .public)")
+        }
     }
 }
 

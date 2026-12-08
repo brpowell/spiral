@@ -85,6 +85,8 @@ const phone: PairedDevice = {
   name: "Bryan's iPhone",
   pairedAtMs: 0,
   lastSeenAtMs: null,
+  lastSyncedAtMs: null,
+  lastSyncedRev: null,
 };
 
 /** Closes that leave a result; the rest go back to step 1 or close. */

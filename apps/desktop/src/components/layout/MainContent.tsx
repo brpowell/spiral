@@ -5,6 +5,7 @@ import { applyArtistImages } from "@/lib/artists/artistArt";
 import { groupTracksIntoGenres } from "@/lib/genres/genres";
 import { artistsForMode } from "@/lib/artists/artists";
 import { useLibraryGroups } from "@/store/useLibraryGroupingStore";
+import { mainContentKey } from "@/lib/ui/mainContentKey";
 import { viewTransition } from "@/lib/ui/motion";
 import { useArtistImageStore } from "@/store/useArtistImageStore";
 import { useNavigationStore } from "@/store/useNavigationStore";
@@ -17,6 +18,7 @@ import { PlaylistDetailView } from "@/views/PlaylistDetailView";
 import { GenreDetailView } from "@/views/GenreDetailView";
 import { GenresView } from "@/views/GenresView";
 import { CdDetailView } from "@/views/CdDetailView";
+import { DeviceDetailView } from "@/views/DeviceDetailView";
 import { TracksView } from "@/views/TracksView";
 import "./MainContent.css";
 
@@ -30,6 +32,7 @@ export function MainContent() {
   const genreKey = useNavigationStore((s) => s.genreKey);
   const playlistId = useNavigationStore((s) => s.playlistId);
   const cdDriveId = useNavigationStore((s) => s.cdDriveId);
+  const deviceId = useNavigationStore((s) => s.deviceId);
 
   const liveLibrary = useMemo(
     () => library.filter((track) => !isTrackImporting(track)),
@@ -51,18 +54,15 @@ export function MainContent() {
     [groups, imagesByKey],
   );
 
-  const contentKey =
-    cdDriveId != null
-      ? `cd-${cdDriveId}`
-      : playlistId != null
-        ? `playlist-${playlistId}`
-        : albumKey != null
-          ? `album-${albumKey}`
-          : artistKey != null
-            ? `artist-${artistKey}`
-            : view === "genres" && genreKey != null
-              ? `genre-${genreKey}`
-              : view;
+  const contentKey = mainContentKey({
+    view,
+    albumKey,
+    artistKey,
+    genreKey,
+    playlistId,
+    cdDriveId,
+    deviceId,
+  });
 
   const mainRef = useRef<HTMLElement>(null);
   const scrollTopRef = useRef(0);
@@ -96,7 +96,15 @@ export function MainContent() {
       }}
     >
       <AnimatePresence mode="popLayout" initial={false}>
-        {cdDriveId != null ? (
+        {deviceId != null ? (
+          <motion.div
+            key={contentKey}
+            className="main-content__view main-content__view--contained"
+            {...viewProps}
+          >
+            <DeviceDetailView deviceId={deviceId} />
+          </motion.div>
+        ) : cdDriveId != null ? (
           <motion.div
             key={contentKey}
             className="main-content__view main-content__view--contained"

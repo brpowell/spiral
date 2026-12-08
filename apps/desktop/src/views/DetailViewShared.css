@@ -28,6 +28,7 @@
 
 .detail-view__chrome .album-detail__art,
 .detail-view__chrome .cd-detail__art,
+.detail-view__chrome .device-detail__tile,
 .detail-view__chrome .playlist-detail__art {
   width: 220px;
   max-width: min(220px, 35vw);

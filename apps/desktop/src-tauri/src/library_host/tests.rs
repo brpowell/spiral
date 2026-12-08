@@ -505,6 +505,8 @@ async fn revoke_goes_through_the_one_shared_store() {
             paired_at_ms: issued.device.created_at_ms,
             // Pairing counts as being seen.
             last_seen_at_ms: Some(issued.device.created_at_ms),
+            last_synced_at_ms: None,
+            last_synced_rev: None,
         }]
     );
     let auth = DeviceAuth::new(Arc::clone(&store));

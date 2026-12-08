@@ -32,6 +32,14 @@ export interface PairedDevice {
    * only for a device paired by an older build that never connected after.
    */
   lastSeenAtMs: number | null;
+  /**
+   * Unix milliseconds, to within a minute: when it last said it holds the
+   * library up to `lastSyncedRev` (it stored what it fetched, or found
+   * nothing new). Null until it syncs after pairing.
+   */
+  lastSyncedAtMs: number | null;
+  /** The library rev it holds, as of `lastSyncedAtMs`. */
+  lastSyncedRev: number | null;
 }
 
 /**

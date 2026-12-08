@@ -351,6 +351,7 @@ Sync routes (`/v1/sync/*`) let a client mirror the catalog. Content routes serve
 | `GET /v1/artwork/{hash}?max=N` | An image by content hash, original or resized |
 | `PUT /v1/devices/self` | 204: the calling device says its name now (see below) |
 | `DELETE /v1/devices/self` | 204: the calling device unpairs itself (see below) |
+| `PUT /v1/devices/self/sync` | 204: the calling device holds the library up to a rev (see below) |
 
 ### Saying hello
 
@@ -364,6 +365,17 @@ change tells the host's UI to reload its device list, so a device may change its
 every 10 s (`HostLimits::rename_interval`): a change sooner is 429 with `Retry-After` and is
 dropped, and the name it sends on its next connection wins. The name it has already is always
 204.
+
+### Reporting a sync
+
+After a sync, a device sends `PUT /v1/devices/self/sync` with the cursor it holds now,
+`{ "library_id": "...", "rev": N }`: after storing the changes or snapshot it fetched, or when
+`GET /v1/sync/state` showed nothing new. Fetching alone doesn't count, since a download can drop
+or fail to apply. The host keeps the time and rev in `devices.db` (`last_synced_at_ms`,
+`last_synced_rev`) so its UI can show when each device last synced and how far behind it is. A
+cursor for another library, or past the latest rev, is 409 and isn't kept. A new rev is stored at
+once; the same rev again refreshes the time at most once a minute. Each stored sync tells the
+host's UI to reload its device list (`DeviceStore::subscribe`). Pairing again clears it.
 
 ### Unpairing
 

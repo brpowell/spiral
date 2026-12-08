@@ -43,7 +43,13 @@ const TICK: Duration = Duration::from_millis(250);
 /// whole tree on some platforms (inotify on Linux), which on a big library on a
 /// slow disk or share can take longer: then it carries on in the background and
 /// the worker takes it up when it's ready (see [`LATE`]).
+#[cfg(not(test))]
 const ATTACH_WAIT: Duration = Duration::from_secs(5);
+/// Tests that start a real watcher expect it to start, but with the whole
+/// suite running, macOS can take longer than 5 s to start one. Tests of the
+/// slow path pass their own wait to [`try_watch_with`].
+#[cfg(test)]
+const ATTACH_WAIT: Duration = Duration::from_secs(60);
 
 struct Message {
     source_id: i64,

@@ -25,6 +25,9 @@ protocol SyncTransport: Sendable {
     func snapshot() async throws(TransportError) -> Data
     /// `GET /v1/sync/changes?library_id=&since=`.
     func changes(libraryId: String, since: UInt64) async throws(TransportError) -> Data
+    /// `PUT /v1/devices/self/sync`: this device holds the library up to
+    /// `cursor`, so the host can show when it last synced.
+    func synced(_ cursor: SyncCursor) async throws(TransportError)
 }
 
 /// What artwork needs from the host.
@@ -80,6 +83,15 @@ actor HostTransport: SyncTransport, ArtworkTransport {
             timeout: 30)
     }
 
+    func synced(_ cursor: SyncCursor) async throws(TransportError) {
+        struct Body: Encodable {
+            let library_id: String
+            let rev: UInt64
+        }
+        let body = try? JSONEncoder().encode(Body(library_id: cursor.libraryId, rev: cursor.rev))
+        _ = try await send("PUT", "/v1/devices/self/sync", body: body, timeout: 10)
+    }
+
     /// What playback needs to stream from the host: the pinned client, the
     /// address that answers and the token. Finds an answering address first
     /// (with a sync state request) if none has answered yet, or since a
@@ -103,6 +115,13 @@ actor HostTransport: SyncTransport, ArtworkTransport {
     /// A GET at the address that last answered, else at each saved address in
     /// turn. Only a request that never got an answer moves on to the next one.
     private func get(_ path: String, query: [URLQueryItem] = [], timeout: TimeInterval) async throws(TransportError) -> Data {
+        try await send("GET", path, query: query, timeout: timeout)
+    }
+
+    /// Like `get`, for any method, with an optional JSON body.
+    private func send(
+        _ method: String, _ path: String, query: [URLQueryItem] = [], body: Data? = nil, timeout: TimeInterval
+    ) async throws(TransportError) -> Data {
         let saved = host.addresses.hosts.map { HostClient.baseURL(host: $0, port: host.addresses.port) }
         let candidates = last.candidates(saved)
         var failure = Failure.noAddresses
@@ -112,7 +131,7 @@ actor HostTransport: SyncTransport, ArtworkTransport {
             let otherKeysBefore = client.delegate.otherKeys
             do {
                 let (response, data) = try await client.request(
-                    "GET", path, query: query, to: url, token: host.token, timeout: wait)
+                    method, path, query: query, to: url, token: host.token, body: body, timeout: wait)
                 last.answered(url)
                 return try Self.check(response, data)
             } catch let error as TransportError {
@@ -165,10 +184,10 @@ actor HostTransport: SyncTransport, ArtworkTransport {
         return .tryNext(.noAnswer(error.localizedDescription))
     }
 
-    /// The body of a 200, else the error its status means.
+    /// The body of a 200 (or a 204's empty one), else the error its status means.
     static func check(_ response: HTTPURLResponse, _ data: Data) throws(TransportError) -> Data {
         switch response.statusCode {
-        case 200:
+        case 200, 204:
             return data
         case 401, 403:
             throw .unauthorized
