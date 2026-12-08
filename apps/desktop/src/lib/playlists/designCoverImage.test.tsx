@@ -3,6 +3,7 @@ import {
   DESIGN_COVER_SIZE,
   designCoverForSave,
   designCoverSvg,
+  renderDesignCover,
 } from "./designCoverImage";
 import { DEFAULT_PLAYLIST_COVER_COLOR } from "./playlistCoverPresets";
 
@@ -110,6 +111,40 @@ describe("designCoverForSave", () => {
     };
     expect(await designCoverForSave("generated", fields)).toBeNull();
     expect(await designCoverForSave("custom", fields)).toBeNull();
+  });
+
+  it("renders the design as a JPEG", async () => {
+    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:cover");
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    vi.spyOn(HTMLImageElement.prototype, "decode").mockResolvedValue();
+    const drawImage = vi.fn();
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+      drawImage,
+    } as unknown as CanvasRenderingContext2D);
+    const toBlob = vi
+      .spyOn(HTMLCanvasElement.prototype, "toBlob")
+      .mockImplementation((done) =>
+        done(new Blob(["jpeg"], { type: "image/jpeg" })),
+      );
+
+    const render = await renderDesignCover({
+      coverBackground: "#ff0000",
+      coverBackgroundEnd: null,
+      coverIcon: "note",
+    });
+    expect(render).toEqual({ jpegBase64: btoa("jpeg") });
+    expect(toBlob).toHaveBeenCalledWith(
+      expect.any(Function),
+      "image/jpeg",
+      0.85,
+    );
+    expect(drawImage).toHaveBeenCalledWith(
+      expect.any(HTMLImageElement),
+      0,
+      0,
+      DESIGN_COVER_SIZE,
+      DESIGN_COVER_SIZE,
+    );
   });
 
   it("saves without an image when the render fails", async () => {

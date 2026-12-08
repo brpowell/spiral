@@ -26,7 +26,7 @@ vi.mock("@/lib/playlists/designCoverImage", () => ({
 
 import { usePlaylistStore } from "./usePlaylistStore";
 
-const render = { pngBase64: "cG5n" };
+const render = { jpegBase64: "anBn" };
 
 const design = {
   imageMode: "design" as const,

@@ -62,16 +62,16 @@ pub fn get_playlists(app: AppHandle, state: State<DbState>) -> Result<Vec<Playli
     Ok(playlists)
 }
 
-/// A design cover rendered by the webview, as a base64 PNG.
+/// A design cover rendered by the webview, as a base64 JPEG.
 #[derive(Debug, Clone, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesignCoverRender {
-    pub png_base64: String,
+    pub jpeg_base64: String,
 }
 
 /// A decoded [`DesignCoverRender`].
 struct DesignCover {
-    png: Vec<u8>,
+    jpeg: Vec<u8>,
 }
 
 /// Decode a render, refusing one too large before decoding it.
@@ -79,14 +79,14 @@ fn decode_design_cover(render: Option<&DesignCoverRender>) -> Result<Option<Desi
     let Some(render) = render else {
         return Ok(None);
     };
-    let b64 = render.png_base64.trim();
+    let b64 = render.jpeg_base64.trim();
     if b64.len() > crate::artwork_write::MAX_DESIGN_COVER_BYTES.div_ceil(3) * 4 {
         return Err("design cover is over the size limit".into());
     }
-    let png = BASE64
+    let jpeg = BASE64
         .decode(b64)
         .map_err(|e| format!("design cover is not base64: {e}"))?;
-    Ok(Some(DesignCover { png }))
+    Ok(Some(DesignCover { jpeg }))
 }
 
 /// Record a playlist's cover link: the picked image in custom mode, the
@@ -108,7 +108,7 @@ fn save_playlist_cover(
             library_root,
             id,
             title,
-            &cover.png,
+            &cover.jpeg,
         );
     }
     let picked = custom_image_path
@@ -271,7 +271,7 @@ fn store_design_cover_if_current(
         library_root,
         id,
         &playlist.title,
-        &cover.png,
+        &cover.jpeg,
     )?;
     Ok(true)
 }
@@ -581,20 +581,28 @@ mod tests {
         out
     }
 
-    /// A square PNG standing in for a render; `shade` tells designs apart.
+    fn jpeg(w: u32, h: u32, shade: u8) -> Vec<u8> {
+        let mut out = Vec::new();
+        image::DynamicImage::ImageRgb8(RgbImage::from_pixel(w, h, Rgb([shade, 0, 0])))
+            .write_to(&mut Cursor::new(&mut out), image::ImageFormat::Jpeg)
+            .unwrap();
+        out
+    }
+
+    /// A square JPEG standing in for a render; `shade` tells designs apart.
     fn render(shade: u8) -> DesignCover {
         DesignCover {
-            png: png(8, 8, shade),
+            jpeg: jpeg(8, 8, shade),
         }
     }
 
     /// Where a playlist's design cover is kept: named like a custom cover.
     fn design_file(id: &PlaylistId, title: &str) -> String {
-        format!("Artwork/playlists/{id}-{title}.png")
+        format!("Artwork/playlists/{id}-{title}.jpg")
     }
 
     fn hash_of(cover: &DesignCover) -> String {
-        artwork_registry::sha256_hex(&cover.png)
+        artwork_registry::sha256_hex(&cover.jpeg)
     }
 
     #[test]
@@ -611,7 +619,7 @@ mod tests {
         assert_eq!(lib.files(), vec![design_file(&id, "Mix")]);
         assert_eq!(
             fs_bytes(lib.root(), &design_file(&id, "Mix")),
-            render(1).png
+            render(1).jpeg
         );
 
         // The desktop keeps drawing the design from its fields.
@@ -634,7 +642,7 @@ mod tests {
         assert_eq!(lib.files(), vec![design_file(&id, "Mix")]);
         assert_eq!(
             fs_bytes(lib.root(), &design_file(&id, "Mix")),
-            render(2).png
+            render(2).jpeg
         );
         assert_eq!(lib.images(), 1);
         assert!(!lib.image_hashes().contains(&old));
@@ -695,7 +703,10 @@ mod tests {
             .unwrap();
         assert_eq!(lib.cover(&a), Some(hash_of(&render(1))));
         assert_eq!(lib.images(), 2);
-        assert_eq!(fs_bytes(lib.root(), &design_file(&a, "Mix")), render(1).png);
+        assert_eq!(
+            fs_bytes(lib.root(), &design_file(&a, "Mix")),
+            render(1).jpeg
+        );
     }
 
     #[test]
@@ -719,7 +730,9 @@ mod tests {
         let custom = lib.cover(&id);
 
         // Custom to design with a render that can't be saved.
-        let bad = DesignCover { png: png(8, 4, 1) };
+        let bad = DesignCover {
+            jpeg: jpeg(8, 4, 1),
+        };
         assert!(lib
             .save(&id, PlaylistImageMode::Design, Some(&bad))
             .is_err());
@@ -830,23 +843,39 @@ mod tests {
     }
 
     #[test]
+    fn a_design_cover_saved_as_png_is_rendered_again_as_jpeg() {
+        let lib = Library::new("design-png");
+        let id = lib.design_playlist("Mix", "#ff0000");
+        // Covers from before the switch to JPEG.
+        let old = lib.root().join(format!("Artwork/playlists/{id}-Mix.png"));
+        artwork_registry::store(&lib.conn, lib.root(), &old, &png(8, 8, 1)).unwrap();
+        artwork_registry::set_playlist_art(
+            &lib.conn,
+            &id,
+            ArtworkKind::Cover,
+            Some(&artwork_registry::sha256_hex(&png(8, 8, 1))),
+        )
+        .unwrap();
+        assert_eq!(lib.to_render(), vec![id.clone()]);
+
+        lib.save(&id, PlaylistImageMode::Design, Some(&render(1)))
+            .unwrap();
+        assert_eq!(lib.files(), vec![design_file(&id, "Mix")]);
+        assert_eq!(lib.images(), 1);
+        assert!(!old.exists());
+        assert!(lib.to_render().is_empty());
+    }
+
+    #[test]
     fn a_crop_saved_over_a_design_cover_replaces_it() {
         let lib = Library::new("design-crop");
         let id = lib.design_playlist("Mix", "#ff0000");
         lib.save(&id, PlaylistImageMode::Design, Some(&render(1)))
             .unwrap();
-        // The editor bakes a crop for a switch to custom. Transparent, so it
-        // lands on the design cover's own name, `<id>-Mix.png`.
-        let source = lib.root().join("pick.png");
-        let mut transparent = Vec::new();
-        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
-            6,
-            6,
-            image::Rgba([77, 0, 0, 100]),
-        ))
-        .write_to(&mut Cursor::new(&mut transparent), image::ImageFormat::Png)
-        .unwrap();
-        std::fs::write(&source, transparent).unwrap();
+        // The editor bakes a crop for a switch to custom. A photo is kept as a
+        // JPEG, so it lands on the design cover's own name, `<id>-Mix.jpg`.
+        let source = lib.root().join("pick.jpg");
+        std::fs::write(&source, jpeg(6, 6, 77)).unwrap();
         let crop = crate::artwork_write::store_cropped_playlist_art(
             lib.root(),
             &id,
@@ -888,36 +917,37 @@ mod tests {
     }
 
     #[test]
-    fn a_design_render_must_be_a_small_square_png() {
+    fn a_design_render_must_be_a_small_square_jpeg() {
         let lib = Library::new("design-invalid");
         let id = lib.design_playlist("Mix", "#ff0000");
         let save = |bytes: Vec<u8>| {
             lib.save(
                 &id,
                 PlaylistImageMode::Design,
-                Some(&DesignCover { png: bytes }),
+                Some(&DesignCover { jpeg: bytes }),
             )
             .unwrap_err()
         };
-        assert!(save(png(8, 4, 1)).contains("square"));
-        assert!(save(png(2049, 2049, 1)).contains("2048 px limit"));
-        assert!(save(b"not an image".to_vec()).contains("not a PNG"));
-        let mut huge = png(8, 8, 1);
+        assert!(save(jpeg(8, 4, 1)).contains("square"));
+        assert!(save(jpeg(2049, 2049, 1)).contains("2048 px limit"));
+        assert!(save(b"not an image".to_vec()).contains("not a JPEG"));
+        assert!(save(png(8, 8, 1)).contains("not a JPEG"));
+        let mut huge = jpeg(8, 8, 1);
         huge.resize(crate::artwork_write::MAX_DESIGN_COVER_BYTES + 1, 0);
         assert!(save(huge).contains("byte limit"));
         assert_eq!(lib.cover(&id), None);
 
-        let encoded = |b64: String| DesignCoverRender { png_base64: b64 };
+        let encoded = |b64: String| DesignCoverRender { jpeg_base64: b64 };
         assert!(decode_design_cover(Some(&encoded("%%%".into()))).is_err());
         let too_long = "A".repeat(crate::artwork_write::MAX_DESIGN_COVER_BYTES / 3 * 4 + 8);
         assert!(decode_design_cover(Some(&encoded(too_long)))
             .err()
             .unwrap()
             .contains("size limit"));
-        let decoded = decode_design_cover(Some(&encoded(BASE64.encode(render(1).png))))
+        let decoded = decode_design_cover(Some(&encoded(BASE64.encode(render(1).jpeg))))
             .unwrap()
             .unwrap();
-        assert_eq!(decoded.png, render(1).png);
+        assert_eq!(decoded.jpeg, render(1).jpeg);
     }
 
     fn fs_bytes(root: &Path, rel: &str) -> Vec<u8> {

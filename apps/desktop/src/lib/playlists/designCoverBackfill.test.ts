@@ -29,7 +29,7 @@ function design(id: string, background: string): DesignCoverJob {
 }
 
 const rendered = (background: string | null) => ({
-  pngBase64: `png:${background}`,
+  jpegBase64: `jpeg:${background}`,
 });
 
 describe("backfillDesignCovers", () => {

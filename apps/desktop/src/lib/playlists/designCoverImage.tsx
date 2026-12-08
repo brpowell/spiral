@@ -146,14 +146,20 @@ function blobToBase64(blob: Blob): Promise<string> {
   });
 }
 
-/** The cover as a square PNG, base64-encoded for the playlist commands. */
+/**
+ * JPEG quality of the saved image. The cover is opaque, and JPEG keeps its
+ * gradient and shadow about a twelfth the size of a PNG with no visible loss.
+ */
+const DESIGN_COVER_JPEG_QUALITY = 0.85;
+
+/** The cover as a square JPEG, base64-encoded for the playlist commands. */
 export async function renderDesignCover(
   fields: DesignCoverFields,
 ): Promise<DesignCoverRender> {
-  return { pngBase64: await renderDesignCoverPng(fields) };
+  return { jpegBase64: await renderDesignCoverJpeg(fields) };
 }
 
-async function renderDesignCoverPng(
+async function renderDesignCoverJpeg(
   fields: DesignCoverFields,
   size = DESIGN_COVER_SIZE,
 ): Promise<string> {
@@ -169,14 +175,15 @@ async function renderDesignCoverPng(
     const ctx = canvas.getContext("2d");
     if (!ctx) throw new Error("no 2D canvas for the design cover");
     ctx.drawImage(img, 0, 0, size, size);
-    const png = await new Promise<Blob>((resolve, reject) =>
+    const jpeg = await new Promise<Blob>((resolve, reject) =>
       canvas.toBlob(
         (blob) =>
-          blob ? resolve(blob) : reject(new Error("design cover PNG failed")),
-        "image/png",
+          blob ? resolve(blob) : reject(new Error("design cover JPEG failed")),
+        "image/jpeg",
+        DESIGN_COVER_JPEG_QUALITY,
       ),
     );
-    return await blobToBase64(png);
+    return await blobToBase64(jpeg);
   } finally {
     URL.revokeObjectURL(url);
   }

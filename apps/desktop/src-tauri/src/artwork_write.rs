@@ -437,24 +437,24 @@ pub const MAX_DESIGN_COVER_EDGE: u32 = 2048;
 /// Largest rendered design cover accepted, in bytes.
 pub const MAX_DESIGN_COVER_BYTES: usize = 4 * 1024 * 1024;
 
-/// Check a rendered design cover: a square PNG no larger than
+/// Check a rendered design cover: a square JPEG no larger than
 /// [`MAX_DESIGN_COVER_EDGE`], with its size read from the header before the
 /// whole image is decoded.
-fn check_design_cover(png: &[u8]) -> Result<(), String> {
-    if png.len() > MAX_DESIGN_COVER_BYTES {
+fn check_design_cover(jpeg: &[u8]) -> Result<(), String> {
+    if jpeg.len() > MAX_DESIGN_COVER_BYTES {
         return Err(format!(
             "design cover is {} bytes, over the {MAX_DESIGN_COVER_BYTES} byte limit",
-            png.len()
+            jpeg.len()
         ));
     }
-    if artwork_registry::mime_for(png) != "image/png" {
-        return Err("design cover is not a PNG".into());
+    if !jpeg.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return Err("design cover is not a JPEG".into());
     }
     let reader =
-        image::ImageReader::with_format(std::io::Cursor::new(png), image::ImageFormat::Png);
+        image::ImageReader::with_format(std::io::Cursor::new(jpeg), image::ImageFormat::Jpeg);
     let (w, h) = reader
         .into_dimensions()
-        .map_err(|e| format!("design cover is not a readable PNG: {e}"))?;
+        .map_err(|e| format!("design cover is not a readable JPEG: {e}"))?;
     if w != h || w == 0 {
         return Err(format!("design cover must be square, got {w}x{h}"));
     }
@@ -463,23 +463,23 @@ fn check_design_cover(png: &[u8]) -> Result<(), String> {
             "design cover is {w}x{h}, over the {MAX_DESIGN_COVER_EDGE} px limit"
         ));
     }
-    image::load_from_memory_with_format(png, image::ImageFormat::Png)
-        .map_err(|e| format!("design cover is not a readable PNG: {e}"))?;
+    image::load_from_memory_with_format(jpeg, image::ImageFormat::Jpeg)
+        .map_err(|e| format!("design cover is not a readable JPEG: {e}"))?;
     Ok(())
 }
 
 /// Save a design playlist's rendered cover, kept like a custom cover as
-/// `Artwork/playlists/<id>-<title>.png`. Replaces the playlist's previous
+/// `Artwork/playlists/<id>-<title>.jpg`. Replaces the playlist's previous
 /// cover files; its previous image goes unless another playlist links it.
 pub fn set_playlist_design_cover(
     conn: &Connection,
     library_root: &Path,
     playlist_id: &PlaylistId,
     title: &str,
-    png: &[u8],
+    jpeg: &[u8],
 ) -> Result<(), String> {
-    check_design_cover(png)?;
-    let hash = sha256_hex(png);
+    check_design_cover(jpeg)?;
+    let hash = sha256_hex(jpeg);
     let dest = playlist_design_cover_path(library_root, playlist_id, title);
     let kept = to_library_relative(library_root, &dest)
         .map(|rel| artwork_registry::file_at(conn, &rel))
@@ -487,7 +487,7 @@ pub fn set_playlist_design_cover(
         .flatten()
         .is_some_and(|f| f.hash == hash && f.is_intact(library_root));
     if !kept {
-        artwork_registry::store(conn, library_root, &dest, png)?;
+        artwork_registry::store(conn, library_root, &dest, jpeg)?;
     }
     let previous = artwork_registry::playlist_art(conn, playlist_id, ArtworkKind::Cover)?;
     let dir = dest.parent().map(Path::to_path_buf).unwrap_or_default();
@@ -505,7 +505,7 @@ fn playlist_design_cover_path(
     title: &str,
 ) -> PathBuf {
     let stem = playlist_artwork_path_stem(library_root, playlist_id, title);
-    PathBuf::from(format!("{}.png", stem.to_string_lossy()))
+    PathBuf::from(format!("{}.jpg", stem.to_string_lossy()))
 }
 
 /// Whether a design playlist's cover image is saved: linked, and its file

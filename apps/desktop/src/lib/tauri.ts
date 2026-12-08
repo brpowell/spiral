@@ -722,9 +722,9 @@ export interface PlaylistImageUpdate {
   coverIcon: string | null;
 }
 
-/** A design cover rendered as PNG, saved as the playlist's cover image. */
+/** A design cover rendered as JPEG, saved as the playlist's cover image. */
 export type DesignCoverRender = {
-  pngBase64: string;
+  jpegBase64: string;
 };
 
 export async function createPlaylist(
