@@ -39,6 +39,7 @@ final class LibrarySession {
     private(set) var artworkProgress: ArtworkProgress?
     let library: LibraryModel
     let artwork: ArtworkStore
+    let player: Player
 
     /// Called once the host refuses the token.
     var onRemoved: (() -> Void)?
@@ -64,10 +65,15 @@ final class LibrarySession {
         self.replica = replica
         transport = HostTransport(host: host)
         engine = SyncEngine(replica: replica, transport: transport)
-        library = LibraryModel(replica: replica)
+        let library = LibraryModel(replica: replica)
+        self.library = library
         artwork = ArtworkStore(transport: transport)
+        player = Player(transport: transport, artwork: artwork) { library.artwork(for: $0) }
         lastSynced = UserDefaults.standard.object(forKey: Self.lastSyncedKey) as? Date
         library.start()
+        // A refused token while streaming: a sync confirms it and shows the
+        // removed state, as when a sync finds it first.
+        player.onUnauthorized = { [weak self] in Task { await self?.sync() } }
     }
 
     /// The same host with new addresses (a reconnect).
@@ -104,7 +110,9 @@ final class LibrarySession {
             guard !closed else { return }
             status = Self.status(after: error)
             switch error {
-            case .unauthorized: onRemoved?()
+            case .unauthorized:
+                player.shutdown()
+                onRemoved?()
             case .busy(let seconds): scheduleRetry(after: seconds)
             default: break
             }
@@ -165,6 +173,7 @@ final class LibrarySession {
         retry?.cancel()
         prefetch?.cancel()
         artworkProgress = nil
+        player.shutdown()
         library.stop()
         Task { await engine.cancel() }
     }

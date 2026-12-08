@@ -68,6 +68,7 @@ struct AlbumDetailView: View {
                 }
             }
             Section {
+                PlayAllButtons(tracks: tracks)
                 ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
                     Button { play(tracks, startingAt: index) } label: {
                         TrackRow(track: track, style: .number)
@@ -162,6 +163,7 @@ private struct ArtistPage: View {
                     .frame(maxWidth: .infinity)
                     .listRowSeparator(.hidden)
             }
+            PlayAllButtons(tracks: queue)
             ForEach(sections, id: \.key) { section in
                 Section {
                     ForEach(section.tracks, id: \.id) { track in
@@ -249,6 +251,7 @@ struct PlaylistDetailView: View {
                     .listRowSeparator(.hidden)
                 }
             }
+            PlayAllButtons(tracks: tracks)
             ForEach(Array(tracks.enumerated()), id: \.offset) { index, track in
                 Button { play(tracks, startingAt: index) } label: {
                     TrackRow(track: track, style: .artwork(library.artwork(for: track)))
@@ -268,11 +271,14 @@ struct SongsView: View {
     @Environment(\.play) private var play
 
     var body: some View {
-        List(Array(library.songs.enumerated()), id: \.element.id) { index, track in
-            Button { play(library.songs, startingAt: index) } label: {
-                TrackRow(track: track, style: .artwork(library.artwork(for: track)))
+        List {
+            PlayAllButtons(tracks: library.songs)
+            ForEach(Array(library.songs.enumerated()), id: \.element.id) { index, track in
+                Button { play(library.songs, startingAt: index) } label: {
+                    TrackRow(track: track, style: .artwork(library.artwork(for: track)))
+                }
+                .tint(.primary)
             }
-            .tint(.primary)
         }
         .listStyle(.plain)
         .navigationTitle("Songs")

@@ -5,20 +5,39 @@ import SwiftUI
 struct LibraryTabs: View {
     let session: LibrarySession
     @ObservedObject var pairing: PairingModel
+    @State private var showsNowPlaying = false
 
     var body: some View {
         // `.tabItem` rather than `Tab`, which needs iOS 18.
         TabView {
             LibraryStack(session: session) { AlbumsView(library: session.library) }
+                .miniPlayer(session: session) { showsNowPlaying = true }
                 .tabItem { Label("Albums", systemImage: "square.stack") }
             LibraryStack(session: session) { ArtistsView(library: session.library) }
+                .miniPlayer(session: session) { showsNowPlaying = true }
                 .tabItem { Label("Artists", systemImage: "music.mic") }
             LibraryStack(session: session) { PlaylistsView(library: session.library) }
+                .miniPlayer(session: session) { showsNowPlaying = true }
                 .tabItem { Label("Playlists", systemImage: "music.note.list") }
             LibraryStack(session: session) { SongsView(library: session.library) }
+                .miniPlayer(session: session) { showsNowPlaying = true }
                 .tabItem { Label("Songs", systemImage: "music.note") }
             PairingView(model: pairing, session: session)
+                .miniPlayer(session: session) { showsNowPlaying = true }
                 .tabItem { Label("Computer", systemImage: "desktopcomputer") }
+        }
+        .sheet(isPresented: $showsNowPlaying) {
+            NowPlayingView(player: session.player, library: session.library, hostName: session.host.hostName)
+                .environment(\.artworkStore, session.artwork)
+        }
+    }
+}
+
+private extension View {
+    /// The mini player above the tab bar, on each tab.
+    func miniPlayer(session: LibrarySession, open: @escaping () -> Void) -> some View {
+        safeAreaInset(edge: .bottom, spacing: 0) {
+            MiniPlayer(player: session.player, library: session.library, open: open)
         }
     }
 }

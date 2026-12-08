@@ -23,6 +23,7 @@ const IN_ABSOLUTE: &str = "018d0000-0000-7000-8000-000000000002";
 const DOT_DOT: &str = "018d0000-0000-7000-8000-000000000003";
 const SYMLINK_OUT: &str = "018d0000-0000-7000-8000-000000000004";
 const MISSING: &str = "018d0000-0000-7000-8000-000000000005";
+const M4A: &str = "018d0000-0000-7000-8000-000000000006";
 const UNKNOWN: &str = "018d0000-0000-7000-8000-0000000000ff";
 
 /// An opaque 800x400 PNG.
@@ -86,6 +87,7 @@ impl Host {
         fs::create_dir_all(&abs_root).unwrap();
         fs::write(spiral.join("Music/Album/a.flac"), audio_bytes(1)).unwrap();
         fs::write(abs_root.join("b.mp3"), audio_bytes(2)).unwrap();
+        fs::write(spiral.join("Music/Album/c.M4A"), audio_bytes(3)).unwrap();
         // Reachable by `..` from the Music root, and by the symlink.
         fs::write(spiral.join("secret.flac"), b"not yours").unwrap();
         fs::write(outside.join("secret.flac"), b"not yours").unwrap();
@@ -111,6 +113,7 @@ impl Host {
             (DOT_DOT, 1, "../secret.flac"),
             (SYMLINK_OUT, 1, "Album/link.flac"),
             (MISSING, 1, "Album/gone.flac"),
+            (M4A, 1, "Album/c.M4A"),
         ] {
             conn.execute(
                 "INSERT INTO tracks (id, title, source_id, rel_path, date_added)
@@ -285,6 +288,27 @@ fn audio_uri(id: &str) -> String {
 
 fn decoded(reply: &Reply) -> DynamicImage {
     image::load_from_memory(&reply.body).unwrap()
+}
+
+/// AVPlayer refuses MPEG-4 audio labelled `audio/m4a` (the guess for `.m4a`),
+/// so it goes out as `audio/mp4`, whole or in ranges. Other types keep the guess.
+#[tokio::test]
+async fn audio_content_types() {
+    let host = Host::new();
+    let app = host.router().await;
+    let whole = get(&app, &audio_uri(M4A)).await;
+    assert_eq!(whole.status, StatusCode::OK);
+    assert_eq!(whole.header("content-type"), Some("audio/mp4"));
+    assert_eq!(whole.body, audio_bytes(3));
+    let ranged = send(&app, &audio_uri(M4A), &[("range", "bytes=0-1")], true).await;
+    assert_eq!(ranged.status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(ranged.header("content-type"), Some("audio/mp4"));
+    assert_eq!(ranged.header("content-range"), Some("bytes 0-1/10000"));
+
+    let flac = get(&app, &audio_uri(IN_MUSIC)).await;
+    assert_eq!(flac.header("content-type"), Some("audio/flac"));
+    let mp3 = get(&app, &audio_uri(IN_ABSOLUTE)).await;
+    assert_eq!(mp3.header("content-type"), Some("audio/mpeg"));
 }
 
 #[tokio::test]
