@@ -37,6 +37,7 @@
 //! - `GET /v1/sync/changes?library_id=&since=`: the
 //!   [`ChangesResponse`](spiral_sync::ChangesResponse) for that cursor.
 //! - `GET /v1/tracks/{id}/audio`: the track's audio file, with range requests.
+//!   MPEG-4 audio (`.m4a`, AAC or ALAC) is sent as `audio/mp4`.
 //! - `GET /v1/artwork/{hash}?max=N`: an image, the original or resized to
 //!   120, 300, 600 or 1200 px on the longer side.
 //! - `DELETE /v1/devices/self`: the calling device unpairs itself, with

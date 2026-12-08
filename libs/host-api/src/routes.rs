@@ -651,8 +651,28 @@ async fn track_audio(
         .track_file(&id)
         .await?
         .ok_or(ApiError::NotFound)?;
-    let response = serve_file(path, request).await?;
+    let content_type = audio_content_type(&path);
+    let mut response = serve_file(path, request).await?;
+    if let Some(content_type) = content_type {
+        if response.status().is_success() {
+            response
+                .headers_mut()
+                .insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
+        }
+    }
     Ok(limits::hold_until_sent(response, permit))
+}
+
+/// The `Content-Type` to send for audio whose guessed type players refuse.
+/// `ServeFile` names `.m4a` `audio/m4a`, which is not a registered type, and
+/// AVPlayer won't play a stream labelled with it. MPEG-4 audio (AAC or ALAC
+/// in an MP4 container) is `audio/mp4` (RFC 4337). `None` keeps the guess.
+fn audio_content_type(path: &Path) -> Option<&'static str> {
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    match extension.as_str() {
+        "m4a" | "m4b" | "m4p" | "mp4" | "alac" => Some("audio/mp4"),
+        _ => None,
+    }
 }
 
 /// Serves `path` with `ServeFile`: ranges (`206`, `Content-Range`, `If-Range`)
