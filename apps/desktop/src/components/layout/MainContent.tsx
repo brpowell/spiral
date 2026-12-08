@@ -5,6 +5,7 @@ import { applyArtistImages } from "@/lib/artists/artistArt";
 import { groupTracksIntoGenres } from "@/lib/genres/genres";
 import { artistsForMode } from "@/lib/artists/artists";
 import { useLibraryGroups } from "@/store/useLibraryGroupingStore";
+import { mainContentKey } from "@/lib/ui/mainContentKey";
 import { viewTransition } from "@/lib/ui/motion";
 import { useArtistImageStore } from "@/store/useArtistImageStore";
 import { useNavigationStore } from "@/store/useNavigationStore";
@@ -53,20 +54,15 @@ export function MainContent() {
     [groups, imagesByKey],
   );
 
-  const contentKey =
-    deviceId != null
-      ? `device-${deviceId}`
-      : cdDriveId != null
-        ? `cd-${cdDriveId}`
-        : playlistId != null
-          ? `playlist-${playlistId}`
-          : albumKey != null
-            ? `album-${albumKey}`
-            : artistKey != null
-              ? `artist-${artistKey}`
-              : view === "genres" && genreKey != null
-                ? `genre-${genreKey}`
-                : view;
+  const contentKey = mainContentKey({
+    view,
+    albumKey,
+    artistKey,
+    genreKey,
+    playlistId,
+    cdDriveId,
+    deviceId,
+  });
 
   const mainRef = useRef<HTMLElement>(null);
   const scrollTopRef = useRef(0);
