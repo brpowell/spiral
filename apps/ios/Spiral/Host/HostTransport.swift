@@ -112,6 +112,22 @@ actor HostTransport: SyncTransport, ArtworkTransport, DownloadHost {
         try await get("/v1/artwork/\(hash)", query: [URLQueryItem(name: "max", value: String(max))], timeout: 20)
     }
 
+    /// Opens the live channel, at the address that last answered, else at each
+    /// saved address in turn.
+    func openLive() async throws(TransportError) -> any LiveSocket {
+        let token = host.token
+        let answer = try await reach(timeout: 10) { client, base, wait in
+            try await client.openLive(at: base, token: token, timeout: wait)
+        }
+        switch answer {
+        case .open(let socket): return socket
+        case .refused(let response):
+            _ = try Self.check(response, Data())
+            // A 200 isn't a WebSocket either.
+            throw .status(response.statusCode, "")
+        }
+    }
+
     // MARK: Downloads
 
     func hello(deviceName: String, freeBytes: UInt64?) async throws(TransportError) {
@@ -161,6 +177,19 @@ actor HostTransport: SyncTransport, ArtworkTransport, DownloadHost {
         _ method: String, _ path: String, query: [URLQueryItem] = [], body: Data? = nil,
         headers: [String: String] = [:], timeout: TimeInterval
     ) async throws(TransportError) -> (HTTPURLResponse, Data) {
+        let token = host.token
+        return try await reach(timeout: timeout) { client, base, wait in
+            try await client.request(
+                method, path, query: query, to: base, token: token, body: body, headers: headers, timeout: wait)
+        }
+    }
+
+    /// Makes one attempt at the address that last answered, else at each saved
+    /// address in turn, each with its timeout, until one gets an answer.
+    private func reach<Answer>(
+        timeout: TimeInterval,
+        _ attempt: (_ client: HostClient, _ base: URL, _ timeout: TimeInterval) async throws -> Answer
+    ) async throws(TransportError) -> Answer {
         let saved = host.addresses.hosts.map { HostClient.baseURL(host: $0, port: host.addresses.port) }
         let candidates = last.candidates(saved)
         var failure = Failure.noAddresses
@@ -169,11 +198,9 @@ actor HostTransport: SyncTransport, ArtworkTransport, DownloadHost {
             let wait = url == last.url ? timeout : min(timeout, 6)
             let otherKeysBefore = client.delegate.otherKeys
             do {
-                let (response, data) = try await client.request(
-                    method, path, query: query, to: url, token: host.token, body: body, headers: headers,
-                    timeout: wait)
+                let answer = try await attempt(client, url, wait)
                 last.answered(url)
-                return (response, data)
+                return answer
             } catch HostError.unreachable(let error) {
                 last.failed(url)
                 switch Self.classify(

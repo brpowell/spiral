@@ -13,7 +13,9 @@ import UIKit
 final class Player {
     private(set) var queue: PlayQueue?
     /// Playing, or waiting for audio to play.
-    private(set) var isPlaying = false
+    private(set) var isPlaying = false {
+        didSet { if isPlaying != oldValue { onPlayingChanged?(isPlaying) } }
+    }
     /// Waiting for audio: starting, after a seek, or stalled.
     private(set) var isBuffering = false
     private(set) var elapsed: Double = 0
@@ -25,6 +27,8 @@ final class Player {
 
     /// Called when the host refuses this device's token while streaming.
     var onUnauthorized: (() -> Void)?
+    /// Called when `isPlaying` changes.
+    var onPlayingChanged: ((Bool) -> Void)?
     /// Called when the last item of the queue has played to its end.
     var onEnded: (() -> Void)?
     /// Called when a held file was missing from disk (and recorded so).

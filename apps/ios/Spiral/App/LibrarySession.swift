@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import Observation
 import OSLog
 import SpiralCore
@@ -49,6 +50,8 @@ final class LibrarySession {
     let downloadsModel: DownloadsModel
     let artwork: ArtworkStore
     let player: Player
+    /// Shows this phone as connected on the host while the app is in use.
+    let live: LiveConnection
 
     /// Called once the host refuses the token.
     var onRemoved: (() -> Void)?
@@ -67,6 +70,7 @@ final class LibrarySession {
     /// changes; while it's unset, each sync tries again.
     private var artworkComplete = false
     private var closed = false
+    private let paths = NWPathMonitor()
     /// Progress and ends of downloads, in the order the session told them.
     private let downloadUpdates: AsyncStream<DownloadUpdate>.Continuation
 
@@ -122,11 +126,20 @@ final class LibrarySession {
         player = Player(
             transport: transport, artwork: artwork, files: HeldFiles(replica: replica, folder: .standard),
             artworkHash: { library.artwork(for: $0) })
+        let transport = transport
+        let live = LiveConnection { () async throws(TransportError) in try await transport.openLive() }
+        self.live = live
         lastSynced = UserDefaults.standard.object(forKey: Self.lastSyncedKey) as? Date
         library.start()
         // A refused token while streaming: a sync confirms it and shows the
         // removed state, as when a sync finds it first.
         player.onUnauthorized = { [weak self] in Task { await self?.sync() } }
+        player.onPlayingChanged = { live.isPlaying = $0 }
+        // A refused token on the live channel: the same.
+        live.onRefused = { [weak self] in Task { await self?.sync() } }
+        live.onClosing = { Self.finishInBackground($0) }
+        paths.pathUpdateHandler = { _ in Task { @MainActor in live.nudge() } }
+        paths.start(queue: .main)
         // Syncing after playback ends is one of the times the design asks for.
         player.onEnded = { [weak self] in Task { await self?.sync() } }
         // A held file was missing: download it again.
@@ -160,7 +173,24 @@ final class LibrarySession {
     /// The same host with new addresses (a reconnect).
     func update(_ host: SavedHost) {
         self.host = host
-        Task { await transport.update(host) }
+        Task {
+            await transport.update(host)
+            if !closed { live.resume() }
+        }
+    }
+
+    /// Asks iOS to hold off suspending the app until `work` is done.
+    private static func finishInBackground(_ work: Task<Void, Never>) {
+        var id = UIBackgroundTaskIdentifier.invalid
+        func end() {
+            UIApplication.shared.endBackgroundTask(id)
+            id = .invalid
+        }
+        id = UIApplication.shared.beginBackgroundTask(withName: "Close live channel") { end() }
+        Task {
+            await work.value
+            end()
+        }
     }
 
     /// Syncs now, or joins the sync already running. Returns when it's done,
@@ -194,6 +224,7 @@ final class LibrarySession {
             switch error {
             case .unauthorized:
                 player.shutdown()
+                live.stop()
                 onRemoved?()
             case .busy(let seconds): scheduleRetry(after: seconds)
             default:
@@ -261,6 +292,8 @@ final class LibrarySession {
         prefetch?.cancel()
         artworkProgress = nil
         player.shutdown()
+        live.stop()
+        paths.cancel()
         library.stop()
         downloadUpdates.finish()
         let downloads = downloads

@@ -13,6 +13,8 @@
 //! [`DownloadPlan`], [`wanted_set`] and [`HeldSet`] are offline downloads:
 //! which tracks a device should store, and which it does; [`download_status`]
 //! says where one track stands on one device.
+//! `DeviceMessage` is what a device says on the live channel it holds open to
+//! its host.
 //! [`discovery`] is how a paired client finds its host again on the LAN: a
 //! hint only, never trusted as identity.
 //!
@@ -29,6 +31,8 @@ mod downloads;
 #[cfg(feature = "host")]
 pub mod host_db;
 mod ids;
+#[cfg(feature = "host")]
+mod live;
 mod pairing;
 mod plan;
 mod protocol;
@@ -43,6 +47,8 @@ pub use downloads::{
     HELD_SET_HASH_CONTEXT,
 };
 pub use ids::{LibraryId, Rev};
+#[cfg(feature = "host")]
+pub use live::{DeviceMessage, LIVE_VERSION};
 pub use pairing::{
     clean_device_name, local_host_name, pairing_check_code, same_device_name, unique_device_name,
     DeviceHello, DeviceInstallId, HostAddresses, InviteError, PairClaimResponse, PairRefused,

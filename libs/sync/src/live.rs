@@ -1,0 +1,101 @@
+//! Messages on the live channel: the WebSocket a device holds open to its
+//! host (`/v1/devices/self/live`) while it can.
+//!
+//! The channel itself is what says the device is connected. Beyond that it
+//! carries small notices, one JSON object per text message:
+//!
+//! ```json
+//! {"v":1,"type":"subscribe","types":[]}
+//! ```
+//!
+//! Data never travels on it: a notice says something happened, and the
+//! reader fetches what it needs over the HTTP routes, from its saved cursor.
+//!
+//! Both ends ignore a message whose `v` or `type` they don't know, so either
+//! can be updated first. A host sends a device only the types it subscribed
+//! to. There are none yet: liveness needs only the WebSocket's own pings
+//! and close frames.
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+
+/// The live channel's message version, carried as `v`.
+pub const LIVE_VERSION: u32 = 1;
+
+/// What a device tells its host on the live channel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum DeviceMessage {
+    /// The message types the device wants from now on, replacing what it
+    /// asked for before. Names the host doesn't know are fine.
+    Subscribe { types: BTreeSet<String> },
+    /// A type this version doesn't know.
+    #[serde(other, skip_serializing)]
+    Unknown,
+}
+
+impl DeviceMessage {
+    /// Reads one text message. `Ok(None)` is a message to ignore: another
+    /// version's, or a type this one doesn't know.
+    pub fn parse(text: &str) -> Result<Option<Self>, serde_json::Error> {
+        #[derive(Deserialize)]
+        struct Header {
+            v: u32,
+        }
+        // The version first: another one's fields may not read as this one's.
+        let Header { v } = serde_json::from_str(text)?;
+        if v != LIVE_VERSION {
+            return Ok(None);
+        }
+        Ok(match serde_json::from_str(text)? {
+            DeviceMessage::Unknown => None,
+            message => Some(message),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_a_subscription() {
+        let read = DeviceMessage::parse(r#"{"v":1,"type":"subscribe","types":["a","b"]}"#);
+        assert_eq!(
+            read.unwrap(),
+            Some(DeviceMessage::Subscribe {
+                types: ["a", "b"].map(String::from).into()
+            })
+        );
+        // What the iOS app sends now.
+        assert_eq!(
+            DeviceMessage::parse(r#"{"v":1,"type":"subscribe","types":[]}"#).unwrap(),
+            Some(DeviceMessage::Subscribe {
+                types: BTreeSet::new()
+            })
+        );
+    }
+
+    #[test]
+    fn ignores_what_it_does_not_know() {
+        for text in [
+            r#"{"v":1,"type":"from_the_future","n":1}"#,
+            r#"{"v":2,"type":"subscribe","types":"another shape"}"#,
+        ] {
+            assert_eq!(DeviceMessage::parse(text).unwrap(), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn rejects_what_is_not_a_message() {
+        for text in [
+            "",
+            "hi",
+            "[]",
+            r#"{"type":"subscribe","types":[]}"#,
+            r#"{"v":1}"#,
+        ] {
+            assert!(DeviceMessage::parse(text).is_err(), "{text}");
+        }
+    }
+}
