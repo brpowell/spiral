@@ -2,6 +2,7 @@ import Foundation
 import Observation
 import OSLog
 import SpiralCore
+import UIKit
 
 /// Where syncing stands, for the toolbar.
 enum SyncStatus: Equatable {
@@ -24,6 +25,12 @@ enum SyncFailure: Equatable {
     case other(String)
 }
 
+/// A download's progress or end, as the background session tells them.
+private enum DownloadUpdate: Sendable {
+    case progress(DownloadProgress)
+    case ended(String)
+}
+
 /// Everything that depends on one paired host: its replica, the sync engine,
 /// the lists and artwork. The app makes one when a host is saved and closes it
 /// when the host is forgotten.
@@ -38,6 +45,8 @@ final class LibrarySession {
     /// Set while covers are downloading after a sync.
     private(set) var artworkProgress: ArtworkProgress?
     let library: LibraryModel
+    /// Download statuses, progress and the plan, for the controls.
+    let downloadsModel: DownloadsModel
     let artwork: ArtworkStore
     let player: Player
 
@@ -46,6 +55,7 @@ final class LibrarySession {
 
     private let transport: HostTransport
     private let engine: SyncEngine
+    let downloads: DownloadEngine
     private let replica: Replica
     private var retry: Task<Void, Never>?
     /// The sync under way: launch and becoming active both ask for one, and
@@ -57,10 +67,14 @@ final class LibrarySession {
     /// changes; while it's unset, each sync tries again.
     private var artworkComplete = false
     private var closed = false
+    /// Progress and ends of downloads, in the order the session told them.
+    private let downloadUpdates: AsyncStream<DownloadUpdate>.Continuation
 
     static let lastSyncedKey = "lastSynced"
 
-    init(host: SavedHost, replica: Replica) {
+    /// `after`: the previous pairing's downloads being deleted; downloads
+    /// wait for it.
+    init(host: SavedHost, replica: Replica, after: Task<Void, Never>? = nil) {
         self.host = host
         self.replica = replica
         transport = HostTransport(host: host)
@@ -68,12 +82,79 @@ final class LibrarySession {
         let library = LibraryModel(replica: replica)
         self.library = library
         artwork = ArtworkStore(transport: transport)
-        player = Player(transport: transport, artwork: artwork) { library.artwork(for: $0) }
+        let session = BackgroundDownloads.shared
+        let downloads = DownloadEngine(
+            replica: replica, replicaId: host.replicaId, host: transport, downloader: session,
+            deviceName: UIDevice.current.name, after: after)
+        self.downloads = downloads
+        let downloadsModel = DownloadsModel(replica: replica) { kick in
+            switch kick {
+            case .planEdited:
+                // Start at once: PATCH the edit, then download or delete.
+                await downloads.run(.full)
+            case .cellularChanged:
+                // Requests carry the setting from when they started.
+                await session.cancelAll()
+                await downloads.run(.files)
+            }
+        }
+        self.downloadsModel = downloadsModel
+        library.onTracksChanged = { Task { await downloadsModel.reload() } }
+        Task {
+            await downloads.observe { state in
+                Task { @MainActor in await downloadsModel.engineChanged(state) }
+            }
+            await downloadsModel.reload()
+        }
+        // Progress and ends arrive in order on the session's delegate queue;
+        // one stream keeps that order, so late progress can't follow an end.
+        let (updates, downloadUpdates) = AsyncStream.makeStream(of: DownloadUpdate.self)
+        self.downloadUpdates = downloadUpdates
+        Task { @MainActor in
+            for await update in updates {
+                switch update {
+                case .progress(let progress): downloadsModel.progressed(progress)
+                case .ended(let trackId): downloadsModel.ended(trackId)
+                }
+            }
+        }
+        session.onProgress = { downloadUpdates.yield(.progress($0)) }
+        player = Player(
+            transport: transport, artwork: artwork, files: HeldFiles(replica: replica, folder: .standard),
+            artworkHash: { library.artwork(for: $0) })
         lastSynced = UserDefaults.standard.object(forKey: Self.lastSyncedKey) as? Date
         library.start()
         // A refused token while streaming: a sync confirms it and shows the
         // removed state, as when a sync finds it first.
         player.onUnauthorized = { [weak self] in Task { await self?.sync() } }
+        // Syncing after playback ends is one of the times the design asks for.
+        player.onEnded = { [weak self] in Task { await self?.sync() } }
+        // A held file was missing: download it again.
+        player.onMissingFile = { Task { await downloads.run(.files) } }
+        session.onEvent = { event in
+            switch event {
+            case .finished(let download): downloadUpdates.yield(.ended(download.trackId))
+            case .failed(let download?, _): downloadUpdates.yield(.ended(download.trackId))
+            default: break
+            }
+            Task {
+                switch event {
+                case .finished:
+                    await downloads.run(.files)
+                case .failed(let download, let cancelled):
+                    if let download {
+                        await downloads.failed(trackId: download.trackId, cancelled: cancelled)
+                    }
+                    // Start the next one; no plan sync per failure.
+                    await downloads.run(.files)
+                case .eventsDelivered:
+                    // A background launch: record what arrived and start the
+                    // next downloads, but hand control back to iOS in time.
+                    await downloads.run(.files, waitingAtMost: 8)
+                    session.finishedHandlingEvents()
+                }
+            }
+        }
     }
 
     /// The same host with new addresses (a reconnect).
@@ -106,6 +187,7 @@ final class LibrarySession {
             status = .idle
             lastSynced = .now
             if case .upToDate = result, artworkComplete {} else { prefetchArtwork() }
+            await downloads.run(.full)
         } catch {
             guard !closed else { return }
             status = Self.status(after: error)
@@ -114,7 +196,9 @@ final class LibrarySession {
                 player.shutdown()
                 onRemoved?()
             case .busy(let seconds): scheduleRetry(after: seconds)
-            default: break
+            default:
+                // Offline: still record files that finished meanwhile.
+                await downloads.run(.record)
             }
         }
     }
@@ -168,13 +252,21 @@ final class LibrarySession {
     }
 
     /// Stops syncing and listening. The replica closes once nothing holds it.
-    func close() {
+    /// Returns once the download engine has stopped, so the caller can
+    /// delete the downloads without a pass recreating them.
+    @discardableResult
+    func close() -> Task<Void, Never> {
         closed = true
         retry?.cancel()
         prefetch?.cancel()
         artworkProgress = nil
         player.shutdown()
         library.stop()
-        Task { await engine.cancel() }
+        downloadUpdates.finish()
+        let downloads = downloads
+        return Task {
+            await engine.cancel()
+            await downloads.close()
+        }
     }
 }

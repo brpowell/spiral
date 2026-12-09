@@ -57,6 +57,47 @@ final class SmokeTests: XCTestCase {
         )
     }
 
+    /// Download bookkeeping as the download engine drives it: pin, download, report, remove.
+    func testDownloadBookkeeping() throws {
+        let replica = try Replica.open(path: dir.appendingPathComponent("replica.db").path)
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "snapshot", withExtension: "json"))
+        _ = try replica.applySnapshotJson(json: try Data(contentsOf: url))
+        try replica.storeDownloadPlanJson(json: Data(#"{"auto":false}"#.utf8))
+
+        try replica.editDownloadPlan(edit: .pin(trackIds: ["t2"]))
+        XCTAssertEqual(try replica.downloadPlan().pinned, ["t2"])
+        let queued = try replica.downloadQueue()
+        XCTAssertEqual(queued.map(\.trackId), ["t2"])
+        XCTAssertEqual(queued.first?.fileSize, 1000)
+        XCTAssertNotNil(try replica.pendingPlanPatch())
+
+        let file = HeldFile(trackId: "t2", audioVersion: "1", byteSize: 1000, fileName: "t2.flac")
+        XCTAssertNil(try replica.recordDownload(file: file))
+        XCTAssertEqual(try replica.heldFile(trackId: "t2"), file)
+        XCTAssertTrue(try replica.downloadQueue().isEmpty)
+
+        let report = try replica.nextHeldReport()
+        XCTAssertFalse(report.isInventory)
+        XCTAssertEqual(
+            try replica.heldReportAnsweredJson(sent: report.body, response: Data(#"{"status":"ok"}"#.utf8)),
+            .acknowledged
+        )
+
+        try replica.editDownloadPlan(edit: .exclude(trackIds: ["t2"]))
+        XCTAssertEqual(try replica.pendingRemovals().map(\.reason), [.notWanted])
+        XCTAssertEqual(try replica.recordRemoval(trackId: "t2"), "t2.flac")
+
+        XCTAssertThrowsError(
+            try replica.recordDownload(
+                file: HeldFile(trackId: "t1", audioVersion: "1", byteSize: 5, fileName: "t1.flac")
+            )
+        ) { error in
+            guard case SpiralError.SizeMismatch(_, 1000, 5) = error else {
+                return XCTFail("\(error)")
+            }
+        }
+    }
+
     func testBadBytesThrow() throws {
         let replica = try Replica.open(path: dir.appendingPathComponent("replica.db").path)
         XCTAssertThrowsError(try replica.applySnapshotJson(json: Data("{".utf8))) { error in

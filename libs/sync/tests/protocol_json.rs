@@ -40,6 +40,7 @@ fn track() -> Track {
         album_artist_mbids: vec![],
         file_size: Some(8_000_000),
         file_mtime_ms: Some(1_700_000_000_000),
+        audio_version: "2".into(),
     }
 }
 
@@ -104,6 +105,7 @@ fn records_are_tagged_with_their_entity() {
             "album_artist_mbids": [],
             "file_size": 8000000,
             "file_mtime_ms": 1700000000000i64,
+            "audio_version": "2",
         }),
     );
     pins(
@@ -496,4 +498,198 @@ fn the_check_code_is_pinned() {
         ),
         "6551"
     );
+}
+
+#[test]
+fn a_track_from_a_host_without_audio_versions_reads_as_empty() {
+    let mut body = serde_json::to_value(track()).unwrap();
+    body.as_object_mut().unwrap().remove("audio_version");
+    let read: Track = serde_json::from_value(body).unwrap();
+    assert_eq!(read.audio_version, "");
+    assert_eq!(
+        read,
+        Track {
+            audio_version: String::new(),
+            ..track()
+        }
+    );
+}
+
+#[test]
+fn device_hello_with_and_without_downloads() {
+    pins(
+        &DeviceHello {
+            device_name: "iPhone".into(),
+            supports_downloads: true,
+            free_bytes: Some(64_000_000_000),
+        },
+        json!({
+            "device_name": "iPhone",
+            "supports_downloads": true,
+            "free_bytes": 64000000000u64,
+        }),
+    );
+    // An older client sends only its name: no downloads, free space unknown.
+    pins(
+        &DeviceHello {
+            device_name: "iPhone".into(),
+            supports_downloads: false,
+            free_bytes: None,
+        },
+        json!({ "device_name": "iPhone" }),
+    );
+}
+
+#[test]
+fn download_plan_body() {
+    let mut plan = DownloadPlan {
+        auto: true,
+        auto_at_ms: 1_700_000_000_000,
+        pins_cleared_at_ms: 0,
+        exclusions_cleared_at_ms: 5,
+        ..DownloadPlan::default()
+    };
+    plan.tracks.insert(
+        "t1".into(),
+        TrackOverride {
+            state: OverrideState::Pinned,
+            at_ms: 7,
+        },
+    );
+    plan.tracks.insert(
+        "t2".into(),
+        TrackOverride {
+            state: OverrideState::Excluded,
+            at_ms: 8,
+        },
+    );
+    pins(
+        &plan,
+        json!({
+            "auto": true,
+            "auto_at_ms": 1700000000000i64,
+            "pins_cleared_at_ms": 0,
+            "exclusions_cleared_at_ms": 5,
+            "tracks": {
+                "t1": { "state": "pinned", "at_ms": 7 },
+                "t2": { "state": "excluded", "at_ms": 8 },
+            },
+        }),
+    );
+    // A plan that was never edited may leave the times and tracks out.
+    let empty: DownloadPlan = serde_json::from_value(json!({ "auto": false })).unwrap();
+    assert_eq!(empty, DownloadPlan::default());
+}
+
+#[test]
+fn plan_patch_carries_every_edit() {
+    pins(
+        &PlanPatch {
+            edits: vec![
+                PlanEdit::Pin {
+                    track_ids: vec!["t1".into(), "t2".into()],
+                    at_ms: 1,
+                },
+                PlanEdit::Exclude {
+                    track_ids: vec!["t3".into()],
+                    at_ms: 2,
+                },
+                PlanEdit::SwitchOn {
+                    clear_exclusions: true,
+                    at_ms: 3,
+                },
+                PlanEdit::SwitchOff {
+                    downloaded: SwitchOffChoice::Keep,
+                    at_ms: 4,
+                },
+                PlanEdit::SwitchOff {
+                    downloaded: SwitchOffChoice::RemoveAll,
+                    at_ms: 5,
+                },
+            ],
+        },
+        json!({
+            "edits": [
+                { "op": "pin", "track_ids": ["t1", "t2"], "at_ms": 1 },
+                { "op": "exclude", "track_ids": ["t3"], "at_ms": 2 },
+                { "op": "switch_on", "clear_exclusions": true, "at_ms": 3 },
+                { "op": "switch_off", "downloaded": "keep", "at_ms": 4 },
+                { "op": "switch_off", "downloaded": "remove_all", "at_ms": 5 },
+            ],
+        }),
+    );
+}
+
+#[test]
+fn held_reports_and_answers() {
+    let held = |id: &str, v: &str| HeldTrack {
+        track_id: id.into(),
+        audio_version: v.into(),
+    };
+    pins(
+        &HeldReport::Delta(HeldDelta {
+            added: vec![held("t1", "2")],
+            removed: vec!["t2".into()],
+            hash: "ab".into(),
+        }),
+        json!({
+            "type": "delta",
+            "added": [{ "track_id": "t1", "audio_version": "2" }],
+            "removed": ["t2"],
+            "hash": "ab",
+        }),
+    );
+    pins(
+        &HeldReport::Inventory(HeldInventory {
+            held: vec![held("t1", "2"), held("t3", "1")],
+        }),
+        json!({
+            "type": "inventory",
+            "held": [
+                { "track_id": "t1", "audio_version": "2" },
+                { "track_id": "t3", "audio_version": "1" },
+            ],
+        }),
+    );
+    pins(&HeldReportResponse::Ok, json!({ "status": "ok" }));
+    pins(
+        &HeldReportResponse::InventoryNeeded,
+        json!({ "status": "inventory_needed" }),
+    );
+}
+
+#[test]
+fn a_held_set_round_trips_through_an_inventory_and_a_delta() {
+    let mut device = HeldSet::new();
+    device.insert("t1", "1");
+    device.insert("t2", "1");
+    let mut host = device.to_inventory().into_set();
+    assert_eq!(host.hash(), device.hash());
+
+    // Replaced audio for t1, t2 removed, t3 added.
+    device.insert("t1", "2");
+    device.remove("t2");
+    device.insert("t3", "1");
+    let delta = HeldDelta {
+        added: vec![
+            HeldTrack {
+                track_id: "t1".into(),
+                audio_version: "2".into(),
+            },
+            HeldTrack {
+                track_id: "t3".into(),
+                audio_version: "1".into(),
+            },
+        ],
+        removed: vec!["t2".into()],
+        hash: device.hash(),
+    };
+    let wire: HeldReport =
+        serde_json::from_value(serde_json::to_value(HeldReport::Delta(delta)).unwrap()).unwrap();
+    let HeldReport::Delta(delta) = wire else {
+        panic!("expected a delta");
+    };
+    host.apply_delta(&delta);
+    assert_eq!(host.hash(), delta.hash);
+    assert_eq!(host, device);
 }

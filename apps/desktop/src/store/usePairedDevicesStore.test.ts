@@ -29,6 +29,8 @@ function device(id: string, name: string): PairedDevice {
     lastSeenAtMs: 1,
     lastSyncedAtMs: null,
     lastSyncedRev: null,
+    supportsDownloads: false,
+    freeBytes: null,
   };
 }
 

@@ -9,6 +9,7 @@ import {
   resetPairedDevicesForTests,
   usePairedDevicesStore,
 } from "@/store/usePairedDevicesStore";
+import { getDeviceDownloads } from "@/lib/tauri";
 import type { PairedDevice } from "@/types/libraryHost";
 import { DeviceDetailView } from "./DeviceDetailView";
 
@@ -19,6 +20,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 vi.mock("@/lib/tauri", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/tauri")>()),
   getConnectedDevices: vi.fn(() => new Promise(() => {})),
+  getDeviceDownloads: vi.fn(() => new Promise(() => {})),
   listPairedDevices: vi.fn(() => new Promise(() => {})),
 }));
 
@@ -29,6 +31,8 @@ const phone: PairedDevice = {
   lastSeenAtMs: Date.UTC(2026, 10, 20, 12),
   lastSyncedAtMs: Date.UTC(2026, 10, 20, 11, 30),
   lastSyncedRev: 5,
+  supportsDownloads: false,
+  freeBytes: null,
 };
 
 function showDevices(devices: PairedDevice[], connected: string[] = []) {
@@ -81,6 +85,40 @@ describe("DeviceDetailView", () => {
     showDevices([{ ...phone, lastSeenAtMs: null }]);
     render(<DeviceDetailView deviceId="phone" />);
     expect(screen.getByText(/^Last seen Mar 3, 2026/)).toBeInTheDocument();
+  });
+
+  it("says when a device doesn't support downloads", () => {
+    showDevices([phone]);
+    render(<DeviceDetailView deviceId="phone" />);
+    expect(
+      screen.getByText("This device doesn't support downloads."),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("switch")).toBeNull();
+  });
+
+  it("waits for a device that hasn't connected since pairing", () => {
+    showDevices([{ ...phone, lastSyncedAtMs: null, lastSyncedRev: null }]);
+    render(<DeviceDetailView deviceId="phone" />);
+    expect(
+      screen.getByText(
+        "Waiting for Kitchen iPhone to connect. Downloads show here once it does.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText("This device doesn't support downloads."),
+    ).toBeNull();
+  });
+
+  it("shows downloads for a device that supports them", () => {
+    showDevices([{ ...phone, supportsDownloads: true }]);
+    render(<DeviceDetailView deviceId="phone" />);
+    expect(
+      screen.queryByText("This device doesn't support downloads."),
+    ).toBeNull();
+    expect(getDeviceDownloads).toHaveBeenCalledWith("phone", {
+      status: null,
+      ranges: [{ offset: 0, limit: 200 }],
+    });
   });
 
   it("closes when the device is revoked", () => {

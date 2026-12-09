@@ -54,6 +54,7 @@ import {
 } from "@/components/icons";
 import { MODAL_ENTER_MS } from "@/lib/ui/motion";
 import { DeviceName } from "@/components/DeviceName/DeviceName";
+import { useNavigationStore } from "@/store/useNavigationStore";
 import { HostQrCode } from "./HostQrCode";
 import "./ConnectDeviceDialog.css";
 
@@ -248,7 +249,11 @@ export function ConnectDeviceDialog({
                 null,
               ),
             )
-            .then((newest) => newest?.name ?? asked)
+            .then((newest) => {
+              if (newest != null)
+                useNavigationStore.getState().openDevice(newest.id);
+              return newest?.name ?? asked;
+            })
             .catch(() => asked)
             .then(showDevicePairedToast);
           onCloseRef.current();

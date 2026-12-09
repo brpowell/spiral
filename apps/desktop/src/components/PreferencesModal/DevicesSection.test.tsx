@@ -76,6 +76,8 @@ const phone: PairedDevice = {
   lastSeenAtMs: Date.UTC(2026, 2, 4, 12, 0),
   lastSyncedAtMs: null,
   lastSyncedRev: null,
+  supportsDownloads: false,
+  freeBytes: null,
 };
 
 /** Paired, but it never connected since. */
@@ -86,6 +88,8 @@ const neverSeen: PairedDevice = {
   lastSeenAtMs: null,
   lastSyncedAtMs: null,
   lastSyncedRev: null,
+  supportsDownloads: false,
+  freeBytes: null,
 };
 
 function emitStatus(status: LibraryHostStatus) {

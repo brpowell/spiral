@@ -8,7 +8,7 @@ The HTTP API a Spiral library host serves to its clients, such as the iOS app.
 | --- | --- |
 | `HostLibrary` | Where the data comes from. `SqliteHostLibrary` reads a `Library.db`, read-only. |
 | `Authenticator` | Decides which bearer tokens are valid. `DeviceAuth` accepts paired devices' tokens. |
-| `DeviceStore` | The paired devices, in `devices.db`. Add, list, revoke. |
+| `DeviceStore` | The paired devices, in `devices.db`. Add, list, revoke; each device's download plan and held set. |
 | `PairingWindow` | The closed-by-default window during which a device may pair. |
 | `PairingConfirm` | The host's "Pair <name>?" prompt. |
 | `Pairing` | The window, store and prompt, set with `HostApi::with_pairing`. |
@@ -332,9 +332,18 @@ never takes a slot.
 | Snapshots at once | 2 | Each counts until its body is sent or dropped. |
 | Audio responses at once | 32 | Each counts until its body is sent or dropped. |
 | Request body | 4 KiB | Larger is 413, checked before auth. |
+| Download request body | 16 MiB | `PUT /v1/devices/self/downloads` and `PATCH /v1/devices/self/downloads/plan` only (see below). |
+| Download requests at once | 2 | The two routes above, across all devices. One more is 503 before its body is read. |
 | Name changes | 1 per 10 s per device | `PUT /v1/devices/self` with a new name sooner is 429 with `Retry-After`. |
 
 A request over a count limit gets 503 `busy` with `Retry-After` at once. It is never queued.
+
+A held-set inventory lists every track a device holds: about 75 bytes a track, so some 7.5 MB
+for a 100,000-track library. The two download routes that take a body get their own limit for
+that (`max_downloads_body_bytes`). The check before auth lets those two paths declare up to it,
+but nothing reads a body before auth: without a valid token the answer is 401 and the body is
+never read. Inside auth the routes check their limit again, and take one of
+`max_downloads_requests` before reading, so at most that many large bodies are in memory at once.
 
 ## Endpoints
 
@@ -352,6 +361,9 @@ Sync routes (`/v1/sync/*`) let a client mirror the catalog. Content routes serve
 | `PUT /v1/devices/self` | 204: the calling device says its name now (see below) |
 | `DELETE /v1/devices/self` | 204: the calling device unpairs itself (see below) |
 | `PUT /v1/devices/self/sync` | 204: the calling device holds the library up to a rev (see below) |
+| `GET /v1/devices/self/downloads/plan` | The calling device's download plan, with an `ETag` (see below) |
+| `PATCH /v1/devices/self/downloads/plan` | The whole plan, after the device's edits |
+| `PUT /v1/devices/self/downloads` | `ok`, or `inventory_needed`: what the calling device holds |
 
 ### Saying hello
 
@@ -366,6 +378,10 @@ every 10 s (`HostLimits::rename_interval`): a change sooner is 429 with `Retry-A
 dropped, and the name it sends on its next connection wins. The name it has already is always
 204.
 
+The hello may also say `"supports_downloads": true` and `"free_bytes": N`. The host stores them
+in `devices.db` whatever happens to the name, 429 included, for its device page. Leaving them out
+means no downloads and unknown free space.
+
 ### Reporting a sync
 
 After a sync, a device sends `PUT /v1/devices/self/sync` with the cursor it holds now,
@@ -376,6 +392,30 @@ or fail to apply. The host keeps the time and rev in `devices.db` (`last_synced_
 cursor for another library, or past the latest rev, is 409 and isn't kept. A new rev is stored at
 once; the same rev again refreshes the time at most once a minute. Each stored sync tells the
 host's UI to reload its device list (`DeviceStore::subscribe`). Pairing again clears it.
+
+### Offline downloads
+
+The host keeps a download plan per device (`spiral_sync::DownloadPlan`): the auto-download
+switch, and pinned or excluded tracks. The device alone says what it holds: the held set, each
+track with its audio version. Both live in `devices.db`, keyed by device. A revoke or unpair
+deletes them; pairing again with the same install id keeps them, since the device may still hold
+the files.
+
+- `GET /v1/devices/self/downloads/plan` answers the plan with a strong `ETag` and
+  `Cache-Control: private, no-cache`. `If-None-Match` with the current tag is 304. A device that
+  never edited it gets the default: auto off, no overrides.
+- `PATCH /v1/devices/self/downloads/plan` takes `{ "edits": [...] }` (`PlanPatch`), applies them
+  in order and answers the whole plan with its tag. An edit time ahead of the host's clock is
+  clamped to it. Switching off with `"downloaded": "keep"` pins the held set the host has, so a
+  device reports what it holds first.
+- `PUT /v1/devices/self/downloads` takes a `HeldReport`. A `delta` is applied to the host's copy
+  and the result hashed (`HeldSet::hash`): a match answers `{ "status": "ok" }` and is kept; a
+  mismatch answers `{ "status": "inventory_needed" }` and changes nothing, and the device sends
+  an `inventory`, which replaces the host's copy.
+
+The host's own UI reads and edits plans through `DeviceStore` (`download_plan`, `held_set`,
+`edit_download_plan_as_host`, whose edits carry the host's clock now) and hears of changes with
+`DeviceStore::subscribe_downloads`. `spiral_sync::download_status` says where one track stands.
 
 ### Unpairing
 

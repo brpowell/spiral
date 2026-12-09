@@ -24,7 +24,8 @@
       "artist_mbids": [],
       "album_artist_mbids": [],
       "file_size": 1000,
-      "file_mtime_ms": 1
+      "file_mtime_ms": 1,
+      "audio_version": "1"
     },
     {
       "id": "t2",
@@ -48,7 +49,8 @@
       "artist_mbids": [],
       "album_artist_mbids": [],
       "file_size": 1000,
-      "file_mtime_ms": 1
+      "file_mtime_ms": 1,
+      "audio_version": "1"
     },
     {
       "id": "t3",
@@ -72,7 +74,8 @@
       "artist_mbids": [],
       "album_artist_mbids": [],
       "file_size": 1000,
-      "file_mtime_ms": 1
+      "file_mtime_ms": 1,
+      "audio_version": "1"
     },
     {
       "id": "t4",
@@ -96,7 +99,8 @@
       "artist_mbids": [],
       "album_artist_mbids": [],
       "file_size": 1000,
-      "file_mtime_ms": 1
+      "file_mtime_ms": 1,
+      "audio_version": "1"
     },
     {
       "id": "t5",
@@ -120,7 +124,8 @@
       "artist_mbids": [],
       "album_artist_mbids": [],
       "file_size": 1000,
-      "file_mtime_ms": 1
+      "file_mtime_ms": 1,
+      "audio_version": "1"
     }
   ],
   "playlists": [

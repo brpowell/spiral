@@ -134,7 +134,8 @@ fn artist_tracks_sort_by_album_then_album_order() {
                 "record": {
                     "entity": "track", "id": "t0", "title": "Zzz", "artist": "Björk",
                     "album": "Debut", "track_number": 9, "date_added": "2024-01-01T00:00:00Z",
-                    "artist_mbids": [], "album_artist_mbids": []
+                    "artist_mbids": [], "album_artist_mbids": [],
+                    "audio_version": "1"
                 }
             }]),
         ))
@@ -157,7 +158,8 @@ fn same_titled_albums_of_one_performer_stay_apart() {
                 "entity": "track", "id": id, "title": id, "artist": "Guest",
                 "album": album, "album_artist": album_artist, "track_number": number,
                 "date_added": "2024-01-01T00:00:00Z",
-                "artist_mbids": [], "album_artist_mbids": []
+                "artist_mbids": [], "album_artist_mbids": [],
+                    "audio_version": "1"
             }
         })
     };

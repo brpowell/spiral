@@ -702,3 +702,67 @@ fn upserts_carry_every_field() {
     assert_eq!(b.album_artist_mbids, vec![MBID.to_string(), "b".into()]);
     assert_eq!(held.tracks[1], *b);
 }
+
+#[test]
+fn the_audio_version_survives_snapshots_and_changes() {
+    let host = Host::seeded();
+    host.run(&format!(
+        "UPDATE tracks SET audio_version = 5 WHERE id = '{TRACK_B}';"
+    ));
+    let mut client = Client::synced_to(&host);
+    let audio_versions = |client: &Client| -> Vec<String> {
+        client
+            .replica
+            .read_tracks()
+            .unwrap()
+            .into_iter()
+            .map(|t| t.audio_version)
+            .collect()
+    };
+    // Tracks are in id order: A, then B.
+    assert_eq!(audio_versions(&client), ["1", "5"]);
+
+    host.run(&format!(
+        "UPDATE tracks SET audio_version = 6 WHERE id = '{TRACK_B}';"
+    ));
+    client.sync(&host);
+    assert_eq!(audio_versions(&client), ["1", "6"]);
+    assert_eq!(client.contents(), host.snapshot());
+}
+
+#[test]
+fn a_replica_from_before_audio_versions_takes_a_snapshot() {
+    let host = Host::seeded();
+    let client = Client::synced_to(&host);
+    let path = client.path();
+    let Client { dir, replica, .. } = client;
+    drop(replica);
+    // Put the file back as schema version 1 left it: synced, no audio versions.
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "ALTER TABLE tracks DROP COLUMN audio_version;
+             DROP TABLE held_files;
+             DROP TABLE held_reported;
+             DROP TABLE download_state;
+             DROP TABLE plan_outbox;
+             PRAGMA user_version = 1;",
+        )
+        .unwrap();
+    }
+
+    let reopened = Replica::open(&path).unwrap();
+    assert_eq!(reopened.cursor().unwrap(), None);
+    assert_eq!(
+        reopened.plan(&host.state()).unwrap(),
+        SyncAction::Resnapshot {
+            reason: ResnapshotReason::NeverSynced
+        }
+    );
+    // Rows stay readable until the snapshot replaces them.
+    let tracks = reopened.read_tracks().unwrap();
+    assert_eq!(tracks.len(), 2);
+    assert!(tracks.iter().all(|t| t.audio_version.is_empty()));
+    drop(reopened);
+    drop(dir);
+}

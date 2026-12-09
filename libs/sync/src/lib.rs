@@ -10,6 +10,9 @@
 //! gets the host's key pin and its own bearer token in the first place. A
 //! fresh invite also tells a paired client where its host is now, without
 //! pairing again.
+//! [`DownloadPlan`], [`wanted_set`] and [`HeldSet`] are offline downloads:
+//! which tracks a device should store, and which it does; [`download_status`]
+//! says where one track stands on one device.
 //! [`discovery`] is how a paired client finds its host again on the LAN: a
 //! hint only, never trusted as identity.
 //!
@@ -21,6 +24,8 @@
 //! off.
 
 pub mod discovery;
+mod download_status;
+mod downloads;
 #[cfg(feature = "host")]
 pub mod host_db;
 mod ids;
@@ -31,6 +36,12 @@ mod records;
 #[cfg(feature = "client")]
 pub mod replica;
 
+pub use download_status::{download_status, DownloadStatus, GroupCoverage, GroupDownloadStatus};
+pub use downloads::{
+    wanted_set, DownloadPlan, EditTimeMs, HeldDelta, HeldInventory, HeldReport, HeldReportResponse,
+    HeldSet, HeldTrack, OverrideState, PlanEdit, PlanPatch, SwitchOffChoice, TrackOverride,
+    HELD_SET_HASH_CONTEXT,
+};
 pub use ids::{LibraryId, Rev};
 pub use pairing::{
     clean_device_name, local_host_name, pairing_check_code, same_device_name, unique_device_name,

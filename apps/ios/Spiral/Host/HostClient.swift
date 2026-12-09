@@ -74,6 +74,18 @@ enum PairRefusedReason: Equatable {
     }
 }
 
+/// `DeviceHello` in `libs/sync/src/pairing.rs`. This app keeps downloads,
+/// so it always says so, with the free space when iOS can tell.
+struct DeviceHello: Encodable, Equatable {
+    let deviceName: String
+    let supportsDownloads = true
+    let freeBytes: UInt64?
+
+    enum CodingKeys: String, CodingKey {
+        case deviceName = "device_name", supportsDownloads = "supports_downloads", freeBytes = "free_bytes"
+    }
+}
+
 enum HostError: Error {
     /// The request never got an answer: no route, refused, timed out, or the
     /// TLS key didn't match the pin.
@@ -140,6 +152,7 @@ final class HostClient: Sendable {
         token: String? = nil,
         json: [String: String]? = nil,
         body: Data? = nil,
+        headers: [String: String] = [:],
         timeout: TimeInterval
     ) async throws -> (HTTPURLResponse, Data) {
         var url = base.appending(path: path)
@@ -157,6 +170,7 @@ final class HostClient: Sendable {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = body
         }
+        for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
         do {
             let (data, response) = try await session.data(for: request)
             return (response as! HTTPURLResponse, data)
@@ -224,12 +238,13 @@ final class HostClient: Sendable {
     }
 
     /// `PUT /v1/devices/self`: tells the host this device's name now, as it
-    /// does each time it connects. 204 once taken.
-    func hello(_ base: URL, token: String, deviceName: String) async throws -> Int {
-        try await send(
-            "PUT", "/v1/devices/self", to: base, token: token,
-            json: ["device_name": deviceName], timeout: 10
-        ).0
+    /// does each time it connects, that it can keep downloads and how much
+    /// room it has for them. 204 once taken.
+    func hello(_ base: URL, token: String, deviceName: String, freeBytes: UInt64?) async throws -> Int {
+        let body = try JSONEncoder().encode(DeviceHello(deviceName: deviceName, freeBytes: freeBytes))
+        return try await request(
+            "PUT", "/v1/devices/self", to: base, token: token, body: body, timeout: 10
+        ).0.statusCode
     }
 
     /// `POST /v1/devices/self/reconnect`: shows the host the secret of the

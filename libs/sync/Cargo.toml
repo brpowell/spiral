@@ -46,3 +46,8 @@ required-features = ["host"]
 [[test]]
 name = "replica"
 required-features = ["client", "host"]
+
+# The device's download bookkeeping in the replica.
+[[test]]
+name = "replica_downloads"
+required-features = ["client"]

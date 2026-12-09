@@ -289,7 +289,7 @@ final class PlaylistCoversTests: XCTestCase {
             id: id, title: id, artist: nil, album: nil, albumArtist: nil, trackNumber: nil, totalTracks: nil,
             discNumber: nil, totalDiscs: nil, year: nil, genre: nil, durationSeconds: nil, sampleRate: nil,
             bitrate: nil, codec: nil, dateAdded: "2024-01-01T00:00:00Z", albumKey: album, albumArtistKey: "",
-            performerKeys: [], frontArtwork: art)
+            performerKeys: [], frontArtwork: art, audioVersion: "1")
     }
 
     func testTheMosaicTakesOneCoverPerAlbumInPlaylistOrder() {

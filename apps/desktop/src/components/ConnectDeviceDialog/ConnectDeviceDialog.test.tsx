@@ -13,6 +13,7 @@ import type {
   PairingRequestEvent,
   PairingWindowEvent,
 } from "@/types/libraryHost";
+import { useNavigationStore } from "@/store/useNavigationStore";
 import { ConnectDeviceDialog } from "./ConnectDeviceDialog";
 
 const tauri = vi.hoisted(() => ({
@@ -87,6 +88,8 @@ const phone: PairedDevice = {
   lastSeenAtMs: null,
   lastSyncedAtMs: null,
   lastSyncedRev: null,
+  supportsDownloads: false,
+  freeBytes: null,
 };
 
 /** Closes that leave a result; the rest go back to step 1 or close. */
@@ -129,10 +132,12 @@ describe("ConnectDeviceDialog", () => {
     tauri.closePairingWindow.mockResolvedValue(true);
     tauri.answerPairingRequest.mockResolvedValue(true);
     tauri.listPairedDevices.mockResolvedValue([phone]);
+    useNavigationStore.getState().closeDevice();
   });
 
   afterEach(() => {
     vi.useRealTimers();
+    useNavigationStore.getState().closeDevice();
   });
 
   it("opens the window and shows its QR code, without a countdown", async () => {
@@ -460,6 +465,8 @@ describe("ConnectDeviceDialog", () => {
           "Kitchen iPad (2)",
         ),
       );
+      // Its page opens, to set up downloads.
+      expect(useNavigationStore.getState().deviceId).toBe("dev-2");
     });
 
     it("names the device as asked when the list can't be read", async () => {
@@ -477,6 +484,7 @@ describe("ConnectDeviceDialog", () => {
       await waitFor(() =>
         expect(toast.showDevicePairedToast).toHaveBeenCalledWith("Phone"),
       );
+      expect(useNavigationStore.getState().deviceId).toBeNull();
     });
 
     it("waits for a device: empty code boxes and Approve off", async () => {

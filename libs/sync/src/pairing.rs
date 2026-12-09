@@ -647,6 +647,13 @@ pub struct DeviceHello {
     /// The device's name now. The host cleans it with
     /// [`clean_device_name`].
     pub device_name: String,
+    /// The device can store tracks for offline playback. Older clients
+    /// leave it out: they can't.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_downloads: bool,
+    /// Free space for downloads on the device, in bytes, when it knows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub free_bytes: Option<u64>,
 }
 
 /// The body of `POST /v1/devices/self/reconnect`, sent with the device's

@@ -399,6 +399,8 @@ pub fn run() {
             commands::library_host::open_pairing_window,
             commands::library_host::close_pairing_window,
             commands::library_host::answer_pairing_request,
+            commands::library_host::get_device_downloads,
+            commands::library_host::edit_device_downloads,
             commands::playback_session::get_playback_session,
             commands::playback_session::save_playback_session,
             commands::track_list_preferences::get_track_list_preferences,
