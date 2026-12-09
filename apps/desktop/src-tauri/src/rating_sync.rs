@@ -1,14 +1,16 @@
 use crate::activity_log::{self, LogLevel};
+use crate::commands::library::DbState;
 use crate::ids::TrackId;
 use crate::metadata_writer::MetadataWriteError;
 use crate::rating_tags;
+use crate::source_scan;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 
 const DEBOUNCE_MS: u64 = 500;
 const RETRY_DELAY_MS: u64 = 2_000;
@@ -95,7 +97,12 @@ fn run_file_write(
     canonical: u8,
     is_retry: bool,
 ) {
-    let result = rating_tags::write_rating_to_file(file_path, canonical);
+    let write = || rating_tags::write_rating_to_file(file_path, canonical);
+    // Recorded as Spiral's own write, so the track keeps its audio_version.
+    let result = match app.try_state::<DbState>() {
+        Some(db) => source_scan::own_write(&db.0, track_id, file_path, write),
+        None => write(),
+    };
 
     match result {
         Ok(()) => {}

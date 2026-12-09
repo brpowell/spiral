@@ -16,6 +16,7 @@ use crate::models::TrackInput;
 use crate::models::{Track, TrackMetadataUpdate};
 use crate::path_scope;
 use crate::settings;
+use crate::source_scan;
 use crate::sources;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -484,14 +485,22 @@ fn organize_for_track(
 
 /// Write tags to a track's file and, when its source is organized (`organize`
 /// holds the source root and format), move it into the organized layout.
-/// Returns the new path when it moved.
+/// Returns the new path when it moved. With `own`, the write is recorded as
+/// Spiral's against that track before the file moves, so the track keeps its
+/// `audio_version` and its row can follow the move.
 fn write_track_file(
     path: &Path,
     metadata: &TrackMetadataUpdate,
     organize: Option<(&Path, &str)>,
     move_lyrics_sidecar: bool,
+    own: Option<(&Mutex<rusqlite::Connection>, &TrackId)>,
 ) -> Result<Option<PathBuf>, String> {
-    metadata_writer::write_track_metadata(path, metadata).map_err(|e| e.into_message())?;
+    let write = || metadata_writer::write_track_metadata(path, metadata);
+    match own {
+        Some((db, track_id)) => source_scan::own_write(db, track_id, path, write),
+        None => write(),
+    }
+    .map_err(|e| e.into_message())?;
     let Some((root, format)) = organize else {
         return Ok(None);
     };
@@ -543,6 +552,7 @@ pub fn write_track_metadata(
             .as_ref()
             .map(|(root, format)| (root.as_path(), format.as_str())),
         library.lyrics_sidecar_sync_enabled,
+        Some((&state.0, track_id)),
     )? {
         final_path = new_path.to_string_lossy().into_owned();
         let app_data = app_data_dir(&app)?;
@@ -691,7 +701,7 @@ mod tests {
         let tmp = TempDir::new("edit-organized");
         let root = tmp.dir("Collection");
         let file = ogg::copy_minimal(&root, "a.ogg");
-        let moved = write_track_file(&file, &edit(), Some((&root, FORMAT)), false)
+        let moved = write_track_file(&file, &edit(), Some((&root, FORMAT)), false, None)
             .unwrap()
             .expect("organized file moves");
         assert!(!file.exists());
@@ -703,7 +713,10 @@ mod tests {
     fn unorganized_edit_writes_tags_without_moving() {
         let tmp = TempDir::new("edit-unorganized");
         let file = ogg::copy_minimal(&tmp.0, "a.ogg");
-        assert_eq!(write_track_file(&file, &edit(), None, false).unwrap(), None);
+        assert_eq!(
+            write_track_file(&file, &edit(), None, false, None).unwrap(),
+            None
+        );
         assert_eq!(title_on_disk(&file).as_deref(), Some("New Title"));
     }
 

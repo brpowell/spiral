@@ -19,6 +19,14 @@
 //! this file's size and modification time, that row follows the file, keeping
 //! its play count and playlist entries. Moves between sources aren't detected.
 //!
+//! A track's `audio_version` tells devices holding a download whether their
+//! copy is still its audio. A file re-read because its size or modification
+//! time changed was changed outside Spiral, so its version goes up. Spiral's
+//! own writes into a file (tags, ratings, lyrics) go through [`own_write`],
+//! which records the new stat, so they leave the version alone; a move, a
+//! respelling or a file back from missing unchanged keeps the stat and so the
+//! version.
+//!
 //! Reconciling is idempotent and serialized, so the startup pass, a manual
 //! rescan and the file watcher can all call it. Files are read without holding
 //! the database lock, and the lock is taken briefly for each write.
@@ -130,6 +138,111 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// reconcile of those moves afterwards finds nothing to change.
 pub fn exclusive() -> std::sync::MutexGuard<'static, ()> {
     lock(&RECONCILE_LOCK)
+}
+
+/// Files Spiral is writing into, or wrote into while a reconcile ran, by
+/// [`track_identity::path_key`]. A reconcile leaves these alone: the writer
+/// records the file's new stat itself, and a reconcile that saw the file
+/// mid-write would take Spiral's own write for an outside change.
+#[derive(Default)]
+struct OwnWrites {
+    /// Bumped as each write begins.
+    seq: u64,
+    /// Writes still running, per file.
+    in_flight: HashMap<String, usize>,
+    /// The `seq` each file's latest write began at.
+    began: HashMap<String, u64>,
+}
+
+static OWN_WRITES: Mutex<Option<OwnWrites>> = Mutex::new(None);
+
+fn own_writes<R>(f: impl FnOnce(&mut OwnWrites) -> R) -> R {
+    f(lock(&OWN_WRITES).get_or_insert_with(OwnWrites::default))
+}
+
+/// Where a reconcile pass starts in [`OWN_WRITES`]. Writes that finished
+/// before it recorded their stat already, so they are forgotten.
+fn own_writes_mark() -> u64 {
+    own_writes(|w| {
+        let in_flight = &w.in_flight;
+        w.began.retain(|key, _| in_flight.contains_key(key));
+        w.seq
+    })
+}
+
+/// True when Spiral is writing into `path`, or began writing into it after
+/// `mark`.
+fn written_by_spiral(path: &str, mark: u64) -> bool {
+    let key = track_identity::path_key(path);
+    own_writes(|w| w.in_flight.contains_key(&key) || w.began.get(&key).is_some_and(|&s| s > mark))
+}
+
+/// Write into track `track_id`'s file at `path` as Spiral (tags, a rating,
+/// lyrics), then record the file's new size and modification time, so a
+/// later reconcile sees no outside change and leaves `audio_version` alone. A
+/// reconcile running meanwhile skips the file. Don't hold `db` when calling.
+pub fn own_write<T, E>(
+    db: &Mutex<Connection>,
+    track_id: &TrackId,
+    path: &Path,
+    write: impl FnOnce() -> Result<T, E>,
+) -> Result<T, E> {
+    let key = track_identity::path_key(&path.to_string_lossy());
+    own_writes(|w| {
+        w.seq += 1;
+        *w.in_flight.entry(key.clone()).or_default() += 1;
+        w.began.insert(key.clone(), w.seq);
+    });
+    let result = write();
+    if result.is_ok() {
+        if let Err(err) = record_stat(&lock(db), track_id, path, false) {
+            eprintln!("record stat of {}: {err}", path.display());
+        }
+    }
+    own_writes(|w| {
+        if let Some(n) = w.in_flight.get_mut(&key) {
+            *n -= 1;
+            if *n == 0 {
+                w.in_flight.remove(&key);
+            }
+        }
+    });
+    result
+}
+
+/// Record the stat of the file track `track_id` now uses at `path`. With
+/// `new_audio` (Spiral replaced or converted the track's file) its
+/// `audio_version` goes up too, so devices fetch the new audio.
+pub fn record_stat(
+    conn: &Connection,
+    track_id: &TrackId,
+    path: &Path,
+    new_audio: bool,
+) -> Result<(), String> {
+    let stat = file_stat(path);
+    conn.execute(
+        "UPDATE tracks SET file_size = COALESCE(?1, file_size),
+                file_mtime_ms = COALESCE(?2, file_mtime_ms),
+                audio_version = audio_version + ?3
+         WHERE id = ?4",
+        params![
+            stat.map(|s| s.0),
+            stat.map(|s| s.1),
+            i64::from(new_audio),
+            track_id
+        ],
+    )
+    .map(|_| ())
+    .map_err(|e| e.to_string())
+}
+
+fn bump_audio_version(conn: &Connection, id: &TrackId) -> Result<(), String> {
+    conn.execute(
+        "UPDATE tracks SET audio_version = audio_version + 1 WHERE id = ?1",
+        params![id],
+    )
+    .map(|_| ())
+    .map_err(|e| e.to_string())
 }
 
 /// Size and modification time (ms since the epoch) of a regular file.
@@ -473,6 +586,7 @@ fn reconcile_watched(
     found.sort();
     found.dedup();
 
+    let own_mark = own_writes_mark();
     let mut known = known_tracks(&lock(db), source_id, Some(&coverage))?;
     // Files the user removed from the library but left on disk: a file with
     // no row that is one of these is not added back.
@@ -503,6 +617,11 @@ fn reconcile_watched(
                 continue;
             };
             let mut row = known.remove(&path);
+            // Spiral is writing it and records its stat itself.
+            if written_by_spiral(&path, own_mark) {
+                done += 1;
+                continue;
+            }
             let mut moved = false;
             let mut repoint = None;
             if row.is_none() {
@@ -586,6 +705,10 @@ fn reconcile_watched(
         let mut staged = Vec::new();
         done += finished_reads.load(Ordering::Relaxed);
         for (job, read) in jobs.into_iter().zip(reads) {
+            // Spiral wrote into it since it was looked at: its stat is stale.
+            if written_by_spiral(&job.path, own_mark) {
+                continue;
+            }
             if let Some(track_id) = job.repoint {
                 set_path(&tx, source_id, &track_id, &job.path)?;
             }
@@ -600,6 +723,13 @@ fn reconcile_watched(
                             }
                             Err(err) => summary.fail(&job.path, err),
                         }
+                    }
+                    // The file changed since it was read, and not by Spiral
+                    // (its writes record the new stat): new audio, as far as
+                    // devices can tell. A move or a respelling keeps the
+                    // stat, so it keeps the version.
+                    if job.read {
+                        bump_audio_version(&tx, &track.id)?;
                     }
                     if job.moved {
                         summary.moved += 1;
@@ -650,9 +780,9 @@ fn reconcile_watched(
     drop(conn);
 
     let gone: Vec<TrackId> = known
-        .values()
-        .filter(|t| !t.missing)
-        .map(|t| t.id.clone())
+        .iter()
+        .filter(|(path, t)| !t.missing && !written_by_spiral(path, own_mark))
+        .map(|(_, t)| t.id.clone())
         .collect();
     let conn = lock(db);
     for id in &gone {
@@ -1345,6 +1475,160 @@ mod tests {
         assert_eq!(fx.reconcile(id), summary(id, 0, 1, 0, 1));
         let track = db::get_track_by_id(&lock(&fx.db), &a_id).unwrap().unwrap();
         assert_eq!(track.missing_since, None);
+    }
+
+    fn audio_version(fx: &Fixture, id: &TrackId) -> i64 {
+        lock(&fx.db)
+            .query_row(
+                "SELECT audio_version FROM tracks WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn an_outside_rewrite_bumps_the_audio_version_once() {
+        let fx = Fixture::new("version-outside");
+        let id = fx.watch("Collection");
+        let a = fx.wav("Collection/a.wav");
+        let b = fx.wav("Collection/b.wav");
+        fx.reconcile(id);
+        let (a_id, b_id) = (fx.track_id(&a), fx.track_id(&b));
+        assert_eq!(audio_version(&fx, &a_id), 1);
+
+        fs::copy(wav::tagged_fixture_path(), &a).unwrap();
+        fx.reconcile(id);
+        assert_eq!(audio_version(&fx, &a_id), 2);
+        assert_eq!(
+            audio_version(&fx, &b_id),
+            1,
+            "an untouched file keeps its version"
+        );
+        fx.reconcile(id);
+        assert_eq!(
+            audio_version(&fx, &a_id),
+            2,
+            "a rescan of the same file is no change"
+        );
+
+        // A touch alone is still a change Spiral can't tell from new audio.
+        fx.set_mtime(&b, 1_000_000);
+        fx.reconcile(id);
+        assert_eq!(audio_version(&fx, &b_id), 2);
+    }
+
+    #[test]
+    fn spirals_own_writes_keep_the_audio_version() {
+        let fx = Fixture::new("version-own");
+        let id = fx.watch("Collection");
+        let a = fx.wav("Collection/a.wav");
+        fx.reconcile(id);
+        let a_id = fx.track_id(&a);
+        let before = file_stat(&a);
+
+        let metadata = crate::models::TrackMetadataUpdate {
+            title: "Edited".into(),
+            ..Default::default()
+        };
+        own_write(&fx.db, &a_id, &a, || {
+            crate::metadata_writer::write_track_metadata(&a, &metadata)
+        })
+        .unwrap();
+        own_write(&fx.db, &a_id, &a, || {
+            crate::rating_tags::write_rating_to_file(&a, 204)
+        })
+        .unwrap();
+        let lyrics = crate::lyrics_tags::track_lyrics_input_from_plain("la la");
+        own_write(&fx.db, &a_id, &a, || {
+            crate::metadata_writer::write_lyrics_projection(&a, Some(&lyrics))
+        })
+        .unwrap();
+        assert_ne!(file_stat(&a), before, "the writes changed the file");
+
+        assert_eq!(fx.reconcile(id), summary(id, 0, 0, 0, 0));
+        assert_eq!(audio_version(&fx, &a_id), 1);
+        let stored = lock(&fx.db)
+            .query_row(
+                "SELECT file_size, file_mtime_ms FROM tracks WHERE id = ?1",
+                params![a_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(Some(stored), file_stat(&a));
+    }
+
+    #[test]
+    fn a_reconcile_during_spirals_write_leaves_the_file_alone() {
+        let fx = Fixture::new("version-race");
+        let id = fx.watch("Collection");
+        let a = fx.wav("Collection/a.wav");
+        fx.reconcile(id);
+        let a_id = fx.track_id(&a);
+
+        own_write(&fx.db, &a_id, &a, || {
+            crate::rating_tags::write_rating_to_file(&a, 204)?;
+            // The watcher's reconcile, between the write and its record.
+            assert_eq!(fx.reconcile(id), summary(id, 0, 0, 0, 0));
+            assert_eq!(
+                fx.reconcile_paths(id, std::slice::from_ref(&a)),
+                summary(id, 0, 0, 0, 0)
+            );
+            Ok::<_, crate::metadata_writer::MetadataWriteError>(())
+        })
+        .unwrap();
+        assert_eq!(audio_version(&fx, &a_id), 1);
+        assert_eq!(fx.reconcile(id), summary(id, 0, 0, 0, 0));
+        assert_eq!(audio_version(&fx, &a_id), 1);
+        assert!(!fx.tracks(id)[0].2, "not marked missing");
+    }
+
+    #[test]
+    fn a_moved_or_respelled_file_keeps_its_audio_version() {
+        let fx = Fixture::new("version-move");
+        let id = fx.watch("Collection");
+        let a = fx.wav("Collection/a.wav");
+        fx.reconcile(id);
+        let a_id = fx.track_id(&a);
+
+        let moved_to = fx.path("Collection/Sub/a.wav");
+        fs::create_dir_all(moved_to.parent().unwrap()).unwrap();
+        fs::rename(&a, &moved_to).unwrap();
+        assert_eq!(fx.reconcile(id), moved(id, 1));
+        assert_eq!(fx.track_id(&moved_to), a_id);
+        assert_eq!(audio_version(&fx, &a_id), 1);
+
+        // A case-only rename: a respelling on a case-insensitive volume, a
+        // move on a case-sensitive one. Either way the audio is the same.
+        let respelled = fx.path("Collection/Sub/A.wav");
+        fs::rename(&moved_to, &respelled).unwrap();
+        fx.reconcile(id);
+        assert_eq!(fx.tracks(id).len(), 1);
+        assert_eq!(audio_version(&fx, &a_id), 1);
+    }
+
+    #[test]
+    fn a_file_back_from_missing_bumps_only_when_it_changed() {
+        let fx = Fixture::new("version-missing");
+        let id = fx.watch("Collection");
+        let a = fx.wav("Collection/a.wav");
+        fx.reconcile(id);
+        let a_id = fx.track_id(&a);
+
+        // Away and back as it was (a rename keeps size and mtime).
+        let away = fx.path("away.wav");
+        fs::rename(&a, &away).unwrap();
+        assert_eq!(fx.reconcile(id), summary(id, 0, 0, 1, 0));
+        fs::rename(&away, &a).unwrap();
+        assert_eq!(fx.reconcile(id), summary(id, 0, 0, 0, 1));
+        assert_eq!(audio_version(&fx, &a_id), 1);
+
+        // Away and back changed.
+        fs::remove_file(&a).unwrap();
+        fx.reconcile(id);
+        fs::copy(wav::tagged_fixture_path(), &a).unwrap();
+        assert_eq!(fx.reconcile(id), summary(id, 0, 1, 0, 1));
+        assert_eq!(audio_version(&fx, &a_id), 2);
     }
 
     /// An unplugged drive's folder is offline, not empty: its tracks aren't
