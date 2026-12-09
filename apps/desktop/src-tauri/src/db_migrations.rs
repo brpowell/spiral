@@ -88,6 +88,11 @@ const MIGRATIONS: &[Migration] = &[
         name: "artist_artwork_grouping_keys",
         up: artist_artwork_grouping_keys,
     },
+    Migration {
+        version: 12,
+        name: "track_audio_version",
+        up: track_audio_version,
+    },
 ];
 
 fn latest_version() -> i64 {
@@ -1946,6 +1951,42 @@ fn artist_artwork_grouping_keys(conn: &Connection) -> Result<(), rusqlite::Error
     Ok(())
 }
 
+/// v12: `tracks.audio_version`, a track's audio identity for offline
+/// downloads. It starts at 1 for every track; the app bumps it when a file's
+/// audio changes outside Spiral (not when Spiral writes tags). Clients get it
+/// as opaque text and compare it only for equality.
+///
+/// The track update trigger is rebuilt so a bump is logged like any other
+/// track change. Its body is v10's with `audio_version` added.
+fn track_audio_version(conn: &Connection) -> Result<(), rusqlite::Error> {
+    conn.execute_batch(
+        "ALTER TABLE tracks ADD COLUMN audio_version INTEGER NOT NULL DEFAULT 1;
+        DROP TRIGGER change_log_tracks_update;
+        CREATE TRIGGER change_log_tracks_update AFTER UPDATE ON tracks
+            WHEN OLD.title IS NOT NEW.title OR OLD.artist IS NOT NEW.artist
+              OR OLD.album IS NOT NEW.album OR OLD.album_artist IS NOT NEW.album_artist
+              OR OLD.track_number IS NOT NEW.track_number
+              OR OLD.total_tracks IS NOT NEW.total_tracks
+              OR OLD.disc_number IS NOT NEW.disc_number OR OLD.total_discs IS NOT NEW.total_discs
+              OR OLD.year IS NOT NEW.year OR OLD.genre IS NOT NEW.genre
+              OR OLD.duration_seconds IS NOT NEW.duration_seconds
+              OR OLD.sample_rate IS NOT NEW.sample_rate OR OLD.bitrate IS NOT NEW.bitrate
+              OR OLD.codec IS NOT NEW.codec OR OLD.rating IS NOT NEW.rating
+              OR OLD.recording_mbid IS NOT NEW.recording_mbid
+              OR OLD.release_mbid IS NOT NEW.release_mbid
+              OR OLD.artist_mbids IS NOT NEW.artist_mbids
+              OR OLD.album_artist_mbids IS NOT NEW.album_artist_mbids
+              OR OLD.file_size IS NOT NEW.file_size OR OLD.file_mtime_ms IS NOT NEW.file_mtime_ms
+              OR OLD.audio_version IS NOT NEW.audio_version
+            BEGIN
+                UPDATE library_meta SET rev = rev + 1;
+                DELETE FROM change_log WHERE entity = 'track' AND entity_id = NEW.id;
+                INSERT INTO change_log (rev, entity, entity_id, op)
+                    SELECT rev, 'track', NEW.id, 'upsert' FROM library_meta;
+            END;",
+    )
+}
+
 /// The Spiral folder `db::open` recorded for this connection, if any. Spelled
 /// out here rather than shared with `sources`, so later changes there can't
 /// alter what migration 3 does.
@@ -2771,6 +2812,7 @@ mod tests {
                     ("album_artist_mbids", "'t'"),
                     ("file_size", "7"),
                     ("file_mtime_ms", "7"),
+                    ("audio_version", "7"),
                 ],
             ),
             (
@@ -3634,5 +3676,51 @@ mod tests {
                     .unwrap(),
             0
         );
+    }
+
+    #[test]
+    fn existing_tracks_start_at_audio_version_1_and_a_bump_is_logged() {
+        let conn = load_fixture(11);
+        let tracks: i64 = conn
+            .query_row("SELECT COUNT(*) FROM tracks", [], |r| r.get(0))
+            .unwrap();
+        assert!(tracks > 0);
+        run(&conn, None).unwrap();
+        let at_1: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM tracks WHERE audio_version = 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(at_1, tracks);
+
+        let rev = |conn: &Connection| -> i64 {
+            conn.query_row("SELECT rev FROM library_meta", [], |r| r.get(0))
+                .unwrap()
+        };
+        let before = rev(&conn);
+        conn.execute(
+            "UPDATE tracks SET audio_version = audio_version + 1 WHERE id = ?1",
+            [TRACK_A],
+        )
+        .unwrap();
+        assert_eq!(rev(&conn), before + 1);
+        let logged: String = conn
+            .query_row(
+                "SELECT entity_id FROM change_log WHERE rev = ?1 AND entity = 'track'",
+                [before + 1],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(logged, TRACK_A);
+
+        // Columns the trigger always logged still are.
+        conn.execute(
+            "UPDATE tracks SET title = 'Renamed' WHERE id = ?1",
+            [TRACK_A],
+        )
+        .unwrap();
+        assert_eq!(rev(&conn), before + 2);
     }
 }

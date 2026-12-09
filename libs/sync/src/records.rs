@@ -37,6 +37,10 @@ pub struct Track {
     pub album_artist_mbids: Vec<String>,
     pub file_size: Option<i64>,
     pub file_mtime_ms: Option<i64>,
+    /// The track's audio identity: it changes when the audio file changes
+    /// outside Spiral, and stays the same when the host writes tags into it.
+    /// Opaque: compare it only for equality, never order or parse it.
+    pub audio_version: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

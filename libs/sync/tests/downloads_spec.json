@@ -1,0 +1,289 @@
+{
+  "about": [
+    "Offline download rules as test cases. Every implementation and binding of spiral-sync's downloads runs this file.",
+    "Plans are DownloadPlan JSON. Missing *_at_ms fields are 0 and missing tracks is {}. Times are Unix milliseconds.",
+    "wanted: the plan resolved against catalog (the ids of tracks not deleted) gives wanted, in any order.",
+    "merge: from plan (default: the empty plan, auto off), apply each of edits (PlanEdit JSON) in order with held as the",
+    "  device's held set ([track_id, audio_version] pairs), and get expect.",
+    "hash: held ([track_id, audio_version] pairs, in any order) hashes to hash (HeldSet::hash, lowercase hex).",
+    "Text uses \\u escapes where the exact code points matter."
+  ],
+  "wanted": [
+    {
+      "name": "empty_plan_wants_nothing",
+      "about": "Auto-download is off by default and nothing is pinned.",
+      "plan": { "auto": false },
+      "catalog": ["a", "b"],
+      "wanted": []
+    },
+    {
+      "name": "auto_off_wants_pinned_tracks_only",
+      "about": "Exclusions and cleared overrides want nothing with auto off.",
+      "plan": {
+        "auto": false,
+        "tracks": {
+          "a": { "state": "pinned", "at_ms": 1 },
+          "b": { "state": "excluded", "at_ms": 1 },
+          "c": { "state": "cleared", "at_ms": 2 }
+        }
+      },
+      "catalog": ["a", "b", "c", "d"],
+      "wanted": ["a"]
+    },
+    {
+      "name": "auto_on_wants_everything_but_exclusions",
+      "about": "A cleared override is no override: the switch decides.",
+      "plan": {
+        "auto": true,
+        "tracks": {
+          "a": { "state": "pinned", "at_ms": 1 },
+          "b": { "state": "excluded", "at_ms": 1 },
+          "c": { "state": "cleared", "at_ms": 2 }
+        }
+      },
+      "catalog": ["a", "b", "c", "d"],
+      "wanted": ["a", "c", "d"]
+    },
+    {
+      "name": "deleted_tracks_are_never_wanted_with_auto_off",
+      "about": "A pinned track the host deleted is not in the catalog.",
+      "plan": { "auto": false, "tracks": { "gone": { "state": "pinned", "at_ms": 1 } } },
+      "catalog": ["a"],
+      "wanted": []
+    },
+    {
+      "name": "deleted_tracks_are_never_wanted_with_auto_on",
+      "about": "Auto wants the catalog, not the plan's ids.",
+      "plan": { "auto": true, "tracks": { "gone": { "state": "pinned", "at_ms": 1 } } },
+      "catalog": ["a"],
+      "wanted": ["a"]
+    }
+  ],
+  "merge": [
+    {
+      "name": "adding_pins_and_clears_an_exclusion",
+      "about": "One override per track: the pin replaces the exclusion.",
+      "plan": { "auto": false, "tracks": { "a": { "state": "excluded", "at_ms": 1 } } },
+      "held": [],
+      "edits": [{ "op": "pin", "track_ids": ["a", "b"], "at_ms": 2 }],
+      "expect": {
+        "auto": false,
+        "tracks": {
+          "a": { "state": "pinned", "at_ms": 2 },
+          "b": { "state": "pinned", "at_ms": 2 }
+        }
+      }
+    },
+    {
+      "name": "removing_excludes_and_clears_a_pin",
+      "about": "In either mode.",
+      "plan": { "auto": true, "auto_at_ms": 1, "tracks": { "a": { "state": "pinned", "at_ms": 1 } } },
+      "held": [],
+      "edits": [{ "op": "exclude", "track_ids": ["a"], "at_ms": 2 }],
+      "expect": { "auto": true, "auto_at_ms": 1, "tracks": { "a": { "state": "excluded", "at_ms": 2 } } }
+    },
+    {
+      "name": "an_older_edit_arriving_late_loses",
+      "about": "The device edited at 3 while offline; the host's edit at 5 is later.",
+      "plan": { "auto": false, "tracks": { "a": { "state": "pinned", "at_ms": 5 } } },
+      "held": [],
+      "edits": [{ "op": "exclude", "track_ids": ["a"], "at_ms": 3 }],
+      "expect": { "auto": false, "tracks": { "a": { "state": "pinned", "at_ms": 5 } } }
+    },
+    {
+      "name": "a_tie_goes_to_the_edit_applied_last",
+      "about": "Edits at the same time: the later one in order wins.",
+      "held": [],
+      "edits": [
+        { "op": "pin", "track_ids": ["a"], "at_ms": 5 },
+        { "op": "exclude", "track_ids": ["a"], "at_ms": 5 }
+      ],
+      "expect": { "auto": false, "tracks": { "a": { "state": "excluded", "at_ms": 5 } } }
+    },
+    {
+      "name": "switching_modes_never_clears_overrides",
+      "about": "Switching on without Include them too, then off with Keep and nothing held.",
+      "plan": {
+        "auto": false,
+        "tracks": {
+          "a": { "state": "pinned", "at_ms": 1 },
+          "b": { "state": "excluded", "at_ms": 1 }
+        }
+      },
+      "held": [],
+      "edits": [
+        { "op": "switch_on", "clear_exclusions": false, "at_ms": 10 },
+        { "op": "switch_off", "downloaded": "keep", "at_ms": 20 }
+      ],
+      "expect": {
+        "auto": false,
+        "auto_at_ms": 20,
+        "tracks": {
+          "a": { "state": "pinned", "at_ms": 1 },
+          "b": { "state": "excluded", "at_ms": 1 }
+        }
+      }
+    },
+    {
+      "name": "switching_off_with_keep_pins_every_held_track",
+      "about": "c's older exclusion gives way to the pin; b was excluded after the switch, so it stays excluded.",
+      "plan": {
+        "auto": true,
+        "auto_at_ms": 1,
+        "tracks": {
+          "b": { "state": "excluded", "at_ms": 25 },
+          "c": { "state": "excluded", "at_ms": 15 }
+        }
+      },
+      "held": [["a", "1"], ["b", "1"], ["c", "2"]],
+      "edits": [{ "op": "switch_off", "downloaded": "keep", "at_ms": 20 }],
+      "expect": {
+        "auto": false,
+        "auto_at_ms": 20,
+        "tracks": {
+          "a": { "state": "pinned", "at_ms": 20 },
+          "b": { "state": "excluded", "at_ms": 25 },
+          "c": { "state": "pinned", "at_ms": 20 }
+        }
+      }
+    },
+    {
+      "name": "switching_off_with_remove_all_clears_pins",
+      "about": "Pins made before the switch clear; a later pin and every exclusion stay.",
+      "plan": {
+        "auto": true,
+        "auto_at_ms": 1,
+        "tracks": {
+          "a": { "state": "pinned", "at_ms": 5 },
+          "b": { "state": "pinned", "at_ms": 30 },
+          "e": { "state": "excluded", "at_ms": 5 }
+        }
+      },
+      "held": [["a", "1"]],
+      "edits": [{ "op": "switch_off", "downloaded": "remove_all", "at_ms": 20 }],
+      "expect": {
+        "auto": false,
+        "auto_at_ms": 20,
+        "pins_cleared_at_ms": 20,
+        "tracks": {
+          "a": { "state": "cleared", "at_ms": 20 },
+          "b": { "state": "pinned", "at_ms": 30 },
+          "e": { "state": "excluded", "at_ms": 5 }
+        }
+      }
+    },
+    {
+      "name": "a_pin_older_than_remove_all_is_ignored",
+      "about": "Even for a track the plan had no override for when the pins were cleared.",
+      "plan": { "auto": false, "auto_at_ms": 20, "pins_cleared_at_ms": 20 },
+      "held": [],
+      "edits": [
+        { "op": "pin", "track_ids": ["x"], "at_ms": 10 },
+        { "op": "pin", "track_ids": ["y"], "at_ms": 20 }
+      ],
+      "expect": {
+        "auto": false,
+        "auto_at_ms": 20,
+        "pins_cleared_at_ms": 20,
+        "tracks": { "y": { "state": "pinned", "at_ms": 20 } }
+      }
+    },
+    {
+      "name": "switching_on_with_include_them_too_clears_exclusions",
+      "about": "Exclusions made before the switch clear, a later one stays, and an older exclusion arriving late is ignored.",
+      "plan": {
+        "auto": false,
+        "tracks": {
+          "a": { "state": "excluded", "at_ms": 5 },
+          "b": { "state": "excluded", "at_ms": 30 },
+          "p": { "state": "pinned", "at_ms": 5 }
+        }
+      },
+      "held": [],
+      "edits": [
+        { "op": "switch_on", "clear_exclusions": true, "at_ms": 20 },
+        { "op": "exclude", "track_ids": ["c"], "at_ms": 10 }
+      ],
+      "expect": {
+        "auto": true,
+        "auto_at_ms": 20,
+        "exclusions_cleared_at_ms": 20,
+        "tracks": {
+          "a": { "state": "cleared", "at_ms": 20 },
+          "b": { "state": "excluded", "at_ms": 30 },
+          "p": { "state": "pinned", "at_ms": 5 }
+        }
+      }
+    },
+    {
+      "name": "a_cleared_override_beats_an_older_edit",
+      "about": "a was pinned at 4, excluded at 8, and the exclusions cleared at 20. The pin arriving late stays beaten.",
+      "plan": {
+        "auto": true,
+        "auto_at_ms": 20,
+        "exclusions_cleared_at_ms": 20,
+        "tracks": { "a": { "state": "cleared", "at_ms": 20 } }
+      },
+      "held": [],
+      "edits": [{ "op": "pin", "track_ids": ["a"], "at_ms": 4 }],
+      "expect": {
+        "auto": true,
+        "auto_at_ms": 20,
+        "exclusions_cleared_at_ms": 20,
+        "tracks": { "a": { "state": "cleared", "at_ms": 20 } }
+      }
+    },
+    {
+      "name": "a_stale_switch_does_nothing",
+      "about": "Switched on at 10; a switch off made at 5 arrives late. Its Remove all doesn't clear pins either.",
+      "plan": { "auto": true, "auto_at_ms": 10, "tracks": { "a": { "state": "pinned", "at_ms": 1 } } },
+      "held": [],
+      "edits": [{ "op": "switch_off", "downloaded": "remove_all", "at_ms": 5 }],
+      "expect": { "auto": true, "auto_at_ms": 10, "tracks": { "a": { "state": "pinned", "at_ms": 1 } } }
+    }
+  ],
+  "hash": [
+    {
+      "name": "empty",
+      "about": "The context alone.",
+      "held": [],
+      "hash": "f2edd5c915c25be100a48b8a7e4ab3b3b8802abc7fc361dbf299b362437cdd58"
+    },
+    {
+      "name": "one_track",
+      "about": "",
+      "held": [["t1", "1"]],
+      "hash": "df2b8a444c582e8b506de4d65c5a9ca124b090f0fd26ad03fceb7b4911e680f7"
+    },
+    {
+      "name": "sorted_by_id",
+      "about": "Listed out of order; hashed in id order.",
+      "held": [["b", "2"], ["a", "1"]],
+      "hash": "8b6eaa45e8fbe772766f7faa719ef667781a3da01f5b52b786b07f6b208a59f4"
+    },
+    {
+      "name": "length_prefixed_left",
+      "about": "With the next case: the same bytes split differently hash differently.",
+      "held": [["ab", "c"]],
+      "hash": "b659fcae7ba9b27fd947b629f113640a0b8d1dc42bfa052a3ddb271091aa6fde"
+    },
+    {
+      "name": "length_prefixed_right",
+      "about": "",
+      "held": [["a", "bc"]],
+      "hash": "314b5215ff14ab821ab016dcf2db59e3ed921337fa673b4f5a48d4822dbebcb0"
+    },
+    {
+      "name": "byte_order_not_locale_order",
+      "about": "'Z' (0x5A) before 'a' (0x61) before 'é' (UTF-8 0xC3 0xA9).",
+      "held": [["é", "1"], ["a", "1"], ["Z", "1"]],
+      "hash": "3f827c562f62c3f72f7c278eb84ad9d88acb881018509a06c818eee95495d7c8"
+    },
+    {
+      "name": "empty_audio_version",
+      "about": "An empty version is still hashed, as length 0.",
+      "held": [["t1", ""]],
+      "hash": "920cf50c4f5f38de65c5865c348635f62f8515770a696f0d00299cdc17548f08"
+    }
+  ]
+}
