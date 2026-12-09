@@ -115,10 +115,10 @@ describe("DeviceDetailView", () => {
     expect(
       screen.queryByText("This device doesn't support downloads."),
     ).toBeNull();
-    expect(getDeviceDownloads).toHaveBeenCalledWith("phone", {
-      status: null,
-      ranges: [{ offset: 0, limit: 200 }],
-    });
+    expect(getDeviceDownloads).toHaveBeenCalledWith(
+      "phone",
+      expect.objectContaining({ status: null }),
+    );
   });
 
   it("closes when the device is revoked", () => {

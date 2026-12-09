@@ -21,7 +21,8 @@ export type TrackListColumnId =
   | "sampleRate"
   | "bitrate"
   | "lyrics"
-  | "source";
+  | "source"
+  | "size";
 
 export type TrackListSortField = Extract<
   TrackListColumnId,
@@ -42,11 +43,13 @@ export type TrackListSortField = Extract<
   | "bitrate"
   | "lyrics"
   | "source"
+  | "size"
 >;
 
 export type TrackListSortDir = "asc" | "desc";
 
-export type TrackListPresetId = "library" | "album" | "playlist" | "cd";
+export type TrackListPresetId =
+  "library" | "album" | "playlist" | "cd" | "device";
 
 export interface TrackListColumnDef {
   id: TrackListColumnId;
@@ -261,6 +264,16 @@ const SOURCE_COL: TrackListColumnDef = {
   secondary: true,
 };
 
+const SIZE_COL: TrackListColumnDef = {
+  id: "size",
+  label: t("library:columns.size"),
+  sortable: true,
+  resizable: true,
+  hideable: true,
+  align: "right",
+  secondary: true,
+};
+
 const LIBRARY_COLUMNS: TrackListColumnDef[] = [
   INDEX_COL,
   TITLE_COL,
@@ -281,6 +294,7 @@ const LIBRARY_COLUMNS: TrackListColumnDef[] = [
   BITRATE_COL,
   LYRICS_COL,
   SOURCE_COL,
+  SIZE_COL,
   DURATION_COL,
 ];
 
@@ -313,6 +327,11 @@ export const TRACK_LIST_PRESETS: Record<TrackListPresetId, TrackListPreset> = {
     indexColumn: "trackNumber",
     columns: [TRACK_NUM_COL, TITLE_COL, ARTIST_COL, DURATION_COL],
   },
+  device: {
+    id: "device",
+    indexColumn: "index",
+    columns: LIBRARY_COLUMNS,
+  },
 };
 
 export const DEFAULT_COLUMN_WIDTHS: Partial<Record<TrackListColumnId, number>> =
@@ -338,6 +357,7 @@ export const DEFAULT_COLUMN_WIDTHS: Partial<Record<TrackListColumnId, number>> =
     bitrate: 72,
     lyrics: 64,
     source: 140,
+    size: 80,
   };
 
 export const MIN_COLUMN_WIDTHS: Partial<Record<TrackListColumnId, number>> = {
@@ -361,6 +381,7 @@ export const MIN_COLUMN_WIDTHS: Partial<Record<TrackListColumnId, number>> = {
   bitrate: 64,
   lyrics: 56,
   source: 72,
+  size: 64,
 };
 
 const LIBRARY_DEFAULT_HIDDEN: TrackListColumnId[] = [
@@ -379,6 +400,7 @@ const LIBRARY_DEFAULT_HIDDEN: TrackListColumnId[] = [
   "bitrate",
   "lyrics",
   "source",
+  "size",
 ];
 
 const PLAYLIST_DEFAULT_HIDDEN: TrackListColumnId[] = [
@@ -390,11 +412,16 @@ const ALBUM_DEFAULT_HIDDEN: TrackListColumnId[] = LIBRARY_DEFAULT_HIDDEN.filter(
   (id) => id !== "trackNumber",
 );
 
+/** A device's page leads with what takes up room on it. */
+const DEVICE_DEFAULT_HIDDEN: TrackListColumnId[] =
+  LIBRARY_DEFAULT_HIDDEN.filter((id) => id !== "size");
+
 export function defaultHiddenColumns(
   presetId: TrackListPresetId,
 ): TrackListColumnId[] {
   if (presetId === "library") return [...LIBRARY_DEFAULT_HIDDEN];
   if (presetId === "playlist") return [...PLAYLIST_DEFAULT_HIDDEN];
   if (presetId === "album") return [...ALBUM_DEFAULT_HIDDEN];
+  if (presetId === "device") return [...DEVICE_DEFAULT_HIDDEN];
   return [];
 }

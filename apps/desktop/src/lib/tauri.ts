@@ -185,6 +185,10 @@ function normalizeTrack(raw: Record<string, unknown>): Track {
       (raw.missingSince as string | null | undefined) ??
       (raw.missing_since as string | null | undefined) ??
       null,
+    fileSize:
+      (raw.fileSize as number | null | undefined) ??
+      (raw.file_size as number | null | undefined) ??
+      null,
   };
 }
 
@@ -1910,6 +1914,8 @@ export interface TrackListPreferencesPayload {
   columnOrderByPreset: Partial<
     Record<"library" | "album" | "playlist" | "cd", string[]>
   >;
+  /** Columns added later that the saved hidden columns already account for. */
+  seenColumns?: string[];
 }
 
 function normalizeTrackListPreferences(
@@ -1966,7 +1972,19 @@ function normalizeTrackListPreferences(
     }
   }
 
-  return { columnWidths, hiddenColumnsByPreset, columnOrderByPreset };
+  const seenRaw =
+    (raw.seenColumns as unknown[] | undefined) ??
+    (raw.seen_columns as unknown[] | undefined);
+  const seenColumns = Array.isArray(seenRaw)
+    ? seenRaw.filter((v): v is string => typeof v === "string")
+    : [];
+
+  return {
+    columnWidths,
+    hiddenColumnsByPreset,
+    columnOrderByPreset,
+    seenColumns,
+  };
 }
 
 export async function getTrackListPreferences(): Promise<TrackListPreferencesPayload> {

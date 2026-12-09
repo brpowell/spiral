@@ -268,3 +268,15 @@ describe("compareTracks source", () => {
     expect(desc.map((t) => t.sourceId)).toEqual([4, 3, 2, 1]);
   });
 });
+
+describe("compareTracks size", () => {
+  it("orders by file size, an unmeasured file first", () => {
+    const big = track({ id: "big", fileSize: 9_000_000 });
+    const small = track({ id: "small", fileSize: 3_000_000 });
+    const unknown = track({ id: "unknown", fileSize: null });
+    const sorted = [big, unknown, small].sort((a, b) =>
+      compareTracks(a, b, "size", "asc"),
+    );
+    expect(sorted.map((t) => t.id)).toEqual(["unknown", "small", "big"]);
+  });
+});

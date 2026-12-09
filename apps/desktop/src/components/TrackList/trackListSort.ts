@@ -94,6 +94,9 @@ export function compareTracks(
     case "source":
       cmp = sourceSortRank(a.sourceId) - sourceSortRank(b.sourceId);
       break;
+    case "size":
+      cmp = (a.fileSize ?? 0) - (b.fileSize ?? 0);
+      break;
   }
 
   return dir === "asc" ? cmp : -cmp;

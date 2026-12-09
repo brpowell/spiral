@@ -42,6 +42,9 @@ pub struct Track {
     /// When the file was found missing on disk; `None` while it is present.
     #[serde(default)]
     pub missing_since: Option<String>,
+    /// The file's size in bytes; `None` until the scanner measures it.
+    #[serde(default)]
+    pub file_size: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
