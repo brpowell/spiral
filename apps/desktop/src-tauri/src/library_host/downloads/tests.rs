@@ -42,13 +42,16 @@ fn plan(edits: &[PlanEdit], held: &HeldSet) -> DownloadPlan {
 fn all() -> DownloadsQuery {
     DownloadsQuery {
         status: None,
-        offset: 0,
-        limit: MAX_PAGE,
+        ranges: vec![PageRange {
+            offset: 0,
+            limit: MAX_PAGE,
+        }],
     }
 }
 
 fn statuses(page: &DeviceDownloads) -> Vec<(&str, TrackDownloadStatus)> {
-    page.tracks
+    page.pages[0]
+        .tracks
         .iter()
         .map(|t| (t.id.as_str(), t.status))
         .collect()
@@ -89,7 +92,10 @@ fn each_track_has_its_status() {
             ("gone", Removing),
         ]
     );
-    assert_eq!(page.tracks[4].title, None, "a deleted track has no title");
+    assert_eq!(
+        page.pages[0].tracks[4].title, None,
+        "a deleted track has no title"
+    );
     assert_eq!(
         page.counts,
         StatusCounts {
@@ -121,20 +127,36 @@ fn a_filter_pages_through_matching_tracks_and_counts_stay_whole() {
         &held,
         &DownloadsQuery {
             status: Some(TrackDownloadStatus::Queued),
-            offset: 1,
-            limit: 2,
+            ranges: vec![
+                PageRange {
+                    offset: 1,
+                    limit: 2,
+                },
+                PageRange {
+                    offset: 3,
+                    limit: 5,
+                },
+                PageRange {
+                    offset: 9,
+                    limit: 5,
+                },
+            ],
         },
     );
     assert_eq!(page.total, 4);
-    assert_eq!(page.offset, 1);
-    let page_ids: Vec<_> = page.tracks.iter().map(|t| t.id.as_str()).collect();
-    assert_eq!(page_ids, ["t3", "t5"]);
+    let ids =
+        |i: usize| -> Vec<&str> { page.pages[i].tracks.iter().map(|t| t.id.as_str()).collect() };
+    // Several pages from one read, each where it was asked for.
+    assert_eq!(page.pages[0].offset, 1);
+    assert_eq!(ids(0), ["t3", "t5"]);
+    assert_eq!(ids(1), ["t7"]);
+    assert!(ids(2).is_empty(), "past the end");
     assert_eq!(page.counts.queued, 4);
     assert_eq!(page.counts.not_downloaded, 6);
 }
 
 #[test]
-fn a_page_is_never_longer_than_the_cap() {
+fn pages_and_ranges_are_capped() {
     let catalog: Vec<CatalogTrack> = (0..MAX_PAGE + 5)
         .map(|i| track(&format!("t{i:05}"), "1", 1))
         .collect();
@@ -144,11 +166,17 @@ fn a_page_is_never_longer_than_the_cap() {
         &HeldSet::default(),
         &DownloadsQuery {
             status: None,
-            offset: 0,
-            limit: usize::MAX,
+            ranges: vec![
+                PageRange {
+                    offset: 0,
+                    limit: usize::MAX,
+                };
+                MAX_RANGES + 3
+            ],
         },
     );
-    assert_eq!(page.tracks.len(), MAX_PAGE);
+    assert_eq!(page.pages.len(), MAX_RANGES);
+    assert_eq!(page.pages[0].tracks.len(), MAX_PAGE);
     assert_eq!(page.total, MAX_PAGE + 5);
 }
 
@@ -239,13 +267,21 @@ fn the_page_serializes_as_the_ui_reads_it() {
         &all(),
     );
     let json = serde_json::to_value(&page).unwrap();
-    assert_eq!(json["tracks"][0]["status"], "notDownloaded");
-    assert_eq!(json["tracks"][0]["fileSize"], 5);
+    assert_eq!(json["pages"][0]["tracks"][0]["status"], "notDownloaded");
+    assert_eq!(json["pages"][0]["tracks"][0]["fileSize"], 5);
     assert_eq!(json["counts"]["outOfDate"], 0);
     assert_eq!(json["switchOn"]["tracksWithExcluded"], 1);
     let query: DownloadsQuery =
-        serde_json::from_str(r#"{"status":"outOfDate","offset":0,"limit":50}"#).unwrap();
+        serde_json::from_str(r#"{"status":"outOfDate","ranges":[{"offset":0,"limit":50}]}"#)
+            .unwrap();
     assert_eq!(query.status, Some(TrackDownloadStatus::OutOfDate));
+    assert_eq!(
+        query.ranges,
+        [PageRange {
+            offset: 0,
+            limit: 50
+        }]
+    );
 }
 
 fn insert(

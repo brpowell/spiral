@@ -78,7 +78,10 @@ export function DeviceDetailView({ deviceId }: { deviceId: string }) {
           <DeviceDownloads device={device} scrollRef={scrollRef} />
         ) : (
           <p className="device-detail__unsupported">
-            {t("library:device.downloads.unsupported")}
+            {/* Until it first syncs, it hasn't said whether it can. */}
+            {device.lastSyncedAtMs == null
+              ? t("library:device.downloads.waiting", { name: device.name })
+              : t("library:device.downloads.unsupported")}
           </p>
         )}
       </div>

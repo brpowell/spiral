@@ -22,6 +22,10 @@ pub const DOWNLOADS_EVENT: &str = "library-host://downloads";
 /// The most rows one page carries.
 pub const MAX_PAGE: usize = 1000;
 
+/// The most pages one read returns: the page's reload asks for the pages
+/// on screen and those holding selected rows, in one catalog read.
+pub const MAX_RANGES: usize = 64;
+
 /// A track in the library, as the device page lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CatalogTrack {
@@ -85,15 +89,31 @@ impl From<DownloadStatus> for TrackDownloadStatus {
     }
 }
 
-/// Which page of a device's tracks to read.
+/// Which pages of a device's tracks to read, all from one catalog read.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DownloadsQuery {
     /// Only tracks with this status; all of them when `None`.
     pub status: Option<TrackDownloadStatus>,
+    /// At most [`MAX_RANGES`]; any past it are left out.
+    pub ranges: Vec<PageRange>,
+}
+
+/// A run of rows in the filtered list.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageRange {
     pub offset: usize,
     /// At most [`MAX_PAGE`].
     pub limit: usize,
+}
+
+/// The rows of one [`PageRange`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadsPage {
+    pub offset: usize,
+    pub tracks: Vec<DownloadTrack>,
 }
 
 /// One row of the device page.
@@ -162,9 +182,8 @@ pub struct DeviceDownloads {
     pub counts: StatusCounts,
     /// Tracks matching the filter: the length of the whole list.
     pub total: usize,
-    /// Where `tracks` starts in that list.
-    pub offset: usize,
-    pub tracks: Vec<DownloadTrack>,
+    /// One per range asked for, in the same order.
+    pub pages: Vec<DownloadsPage>,
     pub switch_on: SwitchOnPreview,
 }
 
@@ -177,18 +196,34 @@ pub fn device_downloads(
     held: &HeldSet,
     query: &DownloadsQuery,
 ) -> DeviceDownloads {
-    let limit = query.limit.min(MAX_PAGE);
+    let ranges: Vec<PageRange> = query
+        .ranges
+        .iter()
+        .take(MAX_RANGES)
+        .map(|range| PageRange {
+            offset: range.offset,
+            limit: range.limit.min(MAX_PAGE),
+        })
+        .collect();
+    let mut pages: Vec<DownloadsPage> = ranges
+        .iter()
+        .map(|range| DownloadsPage {
+            offset: range.offset,
+            tracks: Vec::new(),
+        })
+        .collect();
     let mut counts = StatusCounts::default();
     let mut switch_on = SwitchOnPreview::default();
     let mut total = 0;
-    let mut tracks = Vec::new();
     let mut page = |row: DownloadTrack| {
         counts.add(row.status);
         if query.status.is_some_and(|wanted| wanted != row.status) {
             return;
         }
-        if total >= query.offset && tracks.len() < limit {
-            tracks.push(row);
+        for (range, page) in ranges.iter().zip(pages.iter_mut()) {
+            if total >= range.offset && total - range.offset < range.limit {
+                page.tracks.push(row.clone());
+            }
         }
         total += 1;
     };
@@ -239,8 +274,7 @@ pub fn device_downloads(
         auto: plan.auto,
         counts,
         total,
-        offset: query.offset,
-        tracks,
+        pages,
         switch_on,
     }
 }

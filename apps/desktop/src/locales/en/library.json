@@ -430,6 +430,7 @@
     "neverSynced": "Not synced yet",
     "downloads": {
       "unsupported": "This device doesn't support downloads.",
+      "waiting": "Waiting for {{name}} to connect. Downloads show here once it does.",
       "auto": "Download the whole library",
       "autoOnDescription": "Every track stays on this device, except the ones you remove.",
       "autoOffDescription": "Only the tracks you send stay on this device.",

@@ -24,7 +24,10 @@ const listeners = vi.hoisted(() => new Map<string, () => void>());
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn((event: string, handler: () => void) => {
     listeners.set(event, handler);
-    return Promise.resolve(() => listeners.delete(event));
+    // A late unsubscribe leaves a newer handler alone.
+    return Promise.resolve(() => {
+      if (listeners.get(event) === handler) listeners.delete(event);
+    });
   }),
 }));
 
@@ -82,8 +85,10 @@ function answer(query: DownloadsQuery): Page {
     auto,
     counts,
     total: matching.length,
-    offset: query.offset,
-    tracks: matching.slice(query.offset, query.offset + query.limit),
+    pages: query.ranges.map(({ offset, limit }) => ({
+      offset,
+      tracks: matching.slice(offset, offset + limit),
+    })),
     switchOn,
   };
 }
@@ -190,9 +195,59 @@ describe("DeviceDownloads", () => {
     expect(screen.getByText("Song d")).toBeInTheDocument();
     expect(getDeviceDownloads).toHaveBeenLastCalledWith("phone", {
       status: "notDownloaded",
-      offset: 0,
-      limit: 200,
+      ranges: [{ offset: 0, limit: 200 }],
     });
+  });
+
+  it("shows the list when the phone reports before a new filter's answer", async () => {
+    renderPage();
+    await screen.findByText("Song a");
+    // Hold the filter's first answer until after the event's reload.
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    vi.mocked(getDeviceDownloads).mockImplementationOnce(async (_id, query) => {
+      await held;
+      return answer(query);
+    });
+    fireEvent.click(screen.getByRole("tab", { name: /Not downloaded/ }));
+    fireDownloadsChanged();
+    expect(await screen.findByText("Song c")).toBeInTheDocument();
+    await act(async () => release());
+    expect(screen.getByText("Song d")).toBeInTheDocument();
+    expect(screen.queryByText("Song a")).toBeNull();
+  });
+
+  it("clears the selection when the filter changes", async () => {
+    renderPage();
+    fireEvent.click(await screen.findByLabelText("Select Song a"));
+    expect(screen.getByText("1 track selected")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: /Not downloaded/ }));
+    fireEvent.click(await screen.findByLabelText("Select Song c"));
+    expect(screen.getByText("1 track selected")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Remove/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Download 1 track" }));
+    expect(editDeviceDownloads).toHaveBeenCalledWith("phone", {
+      op: "pin",
+      trackIds: ["c"],
+    });
+  });
+
+  it("drops a selected track that leaves the filtered list", async () => {
+    renderPage();
+    await screen.findByText("Song a");
+    fireEvent.click(screen.getByRole("tab", { name: /Not downloaded/ }));
+    fireEvent.click(await screen.findByLabelText("Select Song c"));
+    fireEvent.click(screen.getByLabelText("Select Song d"));
+    // Sent from elsewhere: c is queued now, so it leaves this filter.
+    rows = rows.map((row) =>
+      row.id === "c" ? { ...row, status: "queued" } : row,
+    );
+    fireDownloadsChanged();
+    await waitFor(() => expect(screen.queryByText("Song c")).toBeNull());
+    expect(screen.getByText("1 track selected")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Download 1 track" }),
+    ).toBeInTheDocument();
   });
 
   it("sends selected tracks as one batch", async () => {

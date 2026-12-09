@@ -46,11 +46,19 @@ import "./DeviceDownloads.css";
 /** Rows fetched at a time as the list scrolls. */
 export const DOWNLOADS_PAGE_SIZE = 200;
 const ROW_HEIGHT = 52;
+/** The most pages one read asks for, as the host allows. */
+const MAX_RANGES = 64;
 /** Lets the list render rows before it is measured (and in tests). */
 const INITIAL_RECT = { width: 800, height: 800 };
 
-type Summary = Omit<DeviceDownloadsPage, "tracks" | "offset">;
+type Summary = Omit<DeviceDownloadsPage, "pages">;
 type Filter = TrackDownloadStatus | "all";
+
+/** A selected track: its status, and the page it was on. */
+interface Selected {
+  status: TrackDownloadStatus;
+  page: number;
+}
 
 interface Loaded {
   summary: Summary;
@@ -82,61 +90,68 @@ export function DeviceDownloads({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [prompt, setPrompt] = useState<"on" | "off" | null>(null);
-  const [selected, setSelected] = useState<
-    ReadonlyMap<string, TrackDownloadStatus>
-  >(new Map());
+  const [selected, setSelected] = useState<ReadonlyMap<string, Selected>>(
+    new Map(),
+  );
 
   // Bumped by each reload and filter change: an older answer is dropped.
   const generation = useRef(0);
   const requested = useRef(new Set<string>());
-  const loadedRef = useRef(loaded);
-  loadedRef.current = loaded;
+  const selectedRef = useRef(selected);
+  selectedRef.current = selected;
+  /** The first and last page on screen, as of the last render. */
+  const visibleRef = useRef<[number, number]>([0, 0]);
 
   const status = filter === "all" ? null : filter;
-  const fetchPage = useCallback(
-    (page: number) =>
+  const fetchPages = useCallback(
+    (pages: number[]) =>
       getDeviceDownloads(device.id, {
         status,
-        offset: page * DOWNLOADS_PAGE_SIZE,
-        limit: DOWNLOADS_PAGE_SIZE,
+        ranges: pages.map((page) => ({
+          offset: page * DOWNLOADS_PAGE_SIZE,
+          limit: DOWNLOADS_PAGE_SIZE,
+        })),
       }),
     [device.id, status],
   );
 
-  /** Fetches `pages` again and replaces every page with them. */
+  /**
+   * Fetches `pages` in one read and replaces every page with them; the rest
+   * load again as they scroll into view.
+   */
   const reload = useCallback(
     async (pages: number[]) => {
       const mine = ++generation.current;
       requested.current.clear();
       try {
-        const answers = await Promise.all(pages.map(fetchPage));
+        const answer = await fetchPages(pages);
         if (mine !== generation.current) return;
+        // Null: the device was revoked, and the page closes itself.
+        if (answer == null) return;
         const next = new Map<number, DownloadTrack[]>();
-        let summary: Summary | null = null;
-        answers.forEach((answer, i) => {
-          if (answer == null) return;
-          next.set(pages[i], answer.tracks);
-          summary = {
+        answer.pages.forEach((page, i) => next.set(pages[i], page.tracks));
+        setLoaded({
+          summary: {
             auto: answer.auto,
             counts: answer.counts,
             total: answer.total,
             switchOn: answer.switchOn,
-          };
+          },
+          pages: next,
         });
-        // Null: the device was revoked, and the page closes itself.
-        if (summary == null) return;
-        setLoaded({ summary, pages: next });
         setError(null);
-        // Selected tracks keep their place in the new answer.
-        const statuses = new Map<string, TrackDownloadStatus>();
-        for (const rows of next.values()) {
-          for (const row of rows) statuses.set(row.id, row.status);
+        // A selected track takes its new status, or leaves the selection
+        // when it left the list (its status no longer matches the filter).
+        const now = new Map<string, Selected>();
+        for (const [page, rows] of next) {
+          for (const row of rows) now.set(row.id, { status: row.status, page });
         }
         setSelected((current) => {
           if (current.size === 0) return current;
-          const updated = new Map<string, TrackDownloadStatus>();
-          for (const [id, was] of current) {
-            updated.set(id, statuses.get(id) ?? was);
+          const updated = new Map<string, Selected>();
+          for (const id of current.keys()) {
+            const found = now.get(id);
+            if (found) updated.set(id, found);
           }
           return updated;
         });
@@ -146,13 +161,24 @@ export function DeviceDownloads({
         }
       }
     },
-    [fetchPage],
+    [fetchPages],
   );
 
-  const loadedPages = () => [...(loadedRef.current?.pages.keys() ?? [0])];
+  /**
+   * What a reload fetches: the pages on screen, then those holding selected
+   * rows. Never none, so a reload always brings the list back.
+   */
+  const pagesToReload = () => {
+    const [first, last] = visibleRef.current;
+    const pages = new Set<number>();
+    for (let page = first; page <= last; page++) pages.add(page);
+    for (const { page } of selectedRef.current.values()) pages.add(page);
+    return [...pages].slice(0, MAX_RANGES);
+  };
 
-  // A new device or filter starts from the top.
+  // A new device or filter starts from the top, with nothing selected.
   useEffect(() => {
+    setSelected(new Map());
     setLoaded(
       (current) => current && { summary: current.summary, pages: new Map() },
     );
@@ -163,7 +189,7 @@ export function DeviceDownloads({
   useEffect(() => {
     let active = true;
     const unlisten = listen(LIBRARY_HOST_DOWNLOADS_EVENT, () => {
-      if (active) void reload(loadedPages());
+      if (active) void reload(pagesToReload());
     });
     return () => {
       active = false;
@@ -187,6 +213,7 @@ export function DeviceDownloads({
   const lastPage = Math.floor(
     (items[items.length - 1]?.index ?? 0) / DOWNLOADS_PAGE_SIZE,
   );
+  visibleRef.current = [firstPage, lastPage];
 
   // Fetch the pages scrolled into view.
   useEffect(() => {
@@ -196,14 +223,17 @@ export function DeviceDownloads({
       const key = `${mine}:${page}`;
       if (loaded.pages.has(page) || requested.current.has(key)) continue;
       requested.current.add(key);
-      void fetchPage(page)
+      void fetchPages([page])
         .then((answer) => {
           if (answer == null || mine !== generation.current) return;
           setLoaded(
             (current) =>
               current && {
                 summary: { ...current.summary, total: answer.total },
-                pages: new Map(current.pages).set(page, answer.tracks),
+                pages: new Map(current.pages).set(
+                  page,
+                  answer.pages[0]?.tracks ?? [],
+                ),
               },
           );
         })
@@ -213,7 +243,7 @@ export function DeviceDownloads({
           }
         });
     }
-  }, [loaded, firstPage, lastPage, fetchPage]);
+  }, [loaded, firstPage, lastPage, fetchPages]);
 
   const rowAt = (index: number): DownloadTrack | undefined =>
     loaded?.pages.get(Math.floor(index / DOWNLOADS_PAGE_SIZE))?.[
@@ -226,7 +256,7 @@ export function DeviceDownloads({
     try {
       await editDeviceDownloads(device.id, change);
       setSelected(new Map());
-      await reload(loadedPages());
+      await reload(pagesToReload());
     } catch (err) {
       setError(describeDevicesCommandError(err));
     } finally {
@@ -234,17 +264,18 @@ export function DeviceDownloads({
     }
   };
 
-  const toggleRow = (row: DownloadTrack, on: boolean) => {
+  const toggleRow = (row: DownloadTrack, index: number, on: boolean) => {
     setSelected((current) => {
       const next = new Map(current);
-      if (on) next.set(row.id, row.status);
+      const page = Math.floor(index / DOWNLOADS_PAGE_SIZE);
+      if (on) next.set(row.id, { status: row.status, page });
       else next.delete(row.id);
       return next;
     });
   };
 
-  const toSend = [...selected].filter(([, s]) => canSendTrack(s));
-  const toRemove = [...selected].filter(([, s]) => canRemoveTrack(s));
+  const toSend = [...selected].filter(([, s]) => canSendTrack(s.status));
+  const toRemove = [...selected].filter(([, s]) => canRemoveTrack(s.status));
   const summary = loaded?.summary;
   const counts = summary?.counts;
   const pending = (counts?.queued ?? 0) + (counts?.removing ?? 0) > 0;
@@ -273,7 +304,7 @@ export function DeviceDownloads({
               <DownloadRow
                 row={row}
                 checked={selected.has(row.id)}
-                onToggle={(on) => toggleRow(row, on)}
+                onToggle={(on) => toggleRow(row, item.index, on)}
               />
             ) : null}
           </div>

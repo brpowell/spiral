@@ -96,6 +96,19 @@ describe("DeviceDetailView", () => {
     expect(screen.queryByRole("switch")).toBeNull();
   });
 
+  it("waits for a device that hasn't connected since pairing", () => {
+    showDevices([{ ...phone, lastSyncedAtMs: null, lastSyncedRev: null }]);
+    render(<DeviceDetailView deviceId="phone" />);
+    expect(
+      screen.getByText(
+        "Waiting for Kitchen iPhone to connect. Downloads show here once it does.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText("This device doesn't support downloads."),
+    ).toBeNull();
+  });
+
   it("shows downloads for a device that supports them", () => {
     showDevices([{ ...phone, supportsDownloads: true }]);
     render(<DeviceDetailView deviceId="phone" />);
@@ -104,8 +117,7 @@ describe("DeviceDetailView", () => {
     ).toBeNull();
     expect(getDeviceDownloads).toHaveBeenCalledWith("phone", {
       status: null,
-      offset: 0,
-      limit: 200,
+      ranges: [{ offset: 0, limit: 200 }],
     });
   });
 

@@ -1821,8 +1821,9 @@ export async function answerPairingRequest(
 export const LIBRARY_HOST_DOWNLOADS_EVENT = "library-host://downloads";
 
 /**
- * A page of a device's tracks with their download status. Null for a device
- * that isn't paired. Rejects with a `LibraryHostError`.
+ * Pages of a device's tracks with their download status, from one read of
+ * the library. Null for a device that isn't paired. Rejects with a
+ * `LibraryHostError`.
  */
 export async function getDeviceDownloads(
   deviceId: string,

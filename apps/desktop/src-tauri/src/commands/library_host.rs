@@ -88,7 +88,7 @@ pub fn answer_pairing_request(
     Ok(confirm.answer(id, approved))
 }
 
-/// A page of a device's tracks with their download status, and the totals
+/// Pages of a device's tracks with their download status, and the totals
 /// its page shows. `None` for a device that isn't paired. Changes follow on
 /// [`DOWNLOADS_EVENT`](crate::library_host::DOWNLOADS_EVENT).
 #[tauri::command]

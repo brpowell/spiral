@@ -156,7 +156,7 @@ export interface SwitchOnPreview {
   bytesWithExcluded: number;
 }
 
-/** A page of a device's tracks, with the totals its page shows. */
+/** Pages of a device's tracks, with the totals its page shows. */
 export interface DeviceDownloads {
   /** The auto-download switch. */
   auto: boolean;
@@ -164,17 +164,30 @@ export interface DeviceDownloads {
   counts: DownloadStatusCounts;
   /** Tracks matching the filter. */
   total: number;
-  offset: number;
-  tracks: DownloadTrack[];
+  /** One per range asked for, in the same order. */
+  pages: DownloadsPage[];
   switchOn: SwitchOnPreview;
 }
 
-export interface DownloadsQuery {
-  /** Only tracks with this status; all when null. */
-  status: TrackDownloadStatus | null;
+/** The rows of one {@link PageRange}. */
+export interface DownloadsPage {
+  offset: number;
+  tracks: DownloadTrack[];
+}
+
+/** A run of rows in the filtered list. */
+export interface PageRange {
   offset: number;
   /** At most 1000. */
   limit: number;
+}
+
+/** Which pages to read, all from one read of the library. */
+export interface DownloadsQuery {
+  /** Only tracks with this status; all when null. */
+  status: TrackDownloadStatus | null;
+  /** At most 64. */
+  ranges: PageRange[];
 }
 
 /** An edit from a device's page. The host stamps it with its clock. */
