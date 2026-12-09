@@ -1,5 +1,6 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
+import { DeviceDownloads } from "@/components/DeviceDownloads/DeviceDownloads";
 import { IconSmartphone } from "@/components/icons";
 import { formatDeviceTime } from "@/lib/devices/libraryHost";
 import { useIsDeviceConnected } from "@/store/useConnectedDevicesStore";
@@ -12,8 +13,9 @@ import "./DeviceDetailView.css";
 
 /**
  * A paired device's page, where its relationship with this library is
- * managed. For now it is the header: the device, whether it's connected and
- * when it last synced. Closes itself when the device is revoked.
+ * managed: the device, whether it's connected and when it last synced, then
+ * its downloads, or a line saying it can't store any. Closes itself when the
+ * device is revoked.
  *
  * The device chose its name, so it is only ever rendered as text.
  */
@@ -25,6 +27,7 @@ export function DeviceDetailView({ deviceId }: { deviceId: string }) {
   const loaded = usePairedDevicesStore((s) => s.loaded);
   const connected = useIsDeviceConnected(deviceId);
   const closeDevice = useNavigationStore((s) => s.closeDevice);
+  const scrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     void startPairedDevices();
@@ -41,7 +44,7 @@ export function DeviceDetailView({ deviceId }: { deviceId: string }) {
 
   return (
     <div className="device-detail detail-view">
-      <div className="detail-view__body">
+      <div className="detail-view__body" ref={scrollRef}>
         <div className="detail-view__chrome">
           <section className="device-detail__hero">
             <div className="device-detail__tile" aria-hidden>
@@ -71,6 +74,16 @@ export function DeviceDetailView({ deviceId }: { deviceId: string }) {
             </div>
           </section>
         </div>
+        {device.supportsDownloads ? (
+          <DeviceDownloads device={device} scrollRef={scrollRef} />
+        ) : (
+          <p className="device-detail__unsupported">
+            {/* Until it first syncs, it hasn't said whether it can. */}
+            {device.lastSyncedAtMs == null
+              ? t("library:device.downloads.waiting", { name: device.name })
+              : t("library:device.downloads.unsupported")}
+          </p>
+        )}
       </div>
     </div>
   );

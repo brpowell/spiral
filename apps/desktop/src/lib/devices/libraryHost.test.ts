@@ -89,6 +89,8 @@ describe("sortDevices", () => {
     lastSeenAtMs: null,
     lastSyncedAtMs: null,
     lastSyncedRev: null,
+    supportsDownloads: false,
+    freeBytes: null,
   });
   const names = (list: string[]) =>
     sortDevices(list.map((name) => device(name))).map((d) => d.name);

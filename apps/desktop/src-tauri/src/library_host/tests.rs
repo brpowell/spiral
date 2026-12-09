@@ -68,6 +68,8 @@ struct Fixture {
     devices_events: Arc<std::sync::atomic::AtomicUsize>,
     /// Every presence change the listener was told of.
     presence: AsyncMutex<tokio::sync::mpsc::UnboundedReceiver<ConnectedDevices>>,
+    /// Notified on every download plan or held-set change.
+    downloads_changed: Arc<tokio::sync::Notify>,
 }
 
 impl Fixture {
@@ -111,6 +113,7 @@ impl Fixture {
         let devices_changed = Arc::new(tokio::sync::Notify::new());
         let devices_events = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let (presence_sink, presence) = tokio::sync::mpsc::unbounded_channel();
+        let downloads_changed = Arc::new(tokio::sync::Notify::new());
         let host = Arc::new(
             LibraryHost::new(
                 config,
@@ -130,9 +133,14 @@ impl Fixture {
             })
             .with_presence_listener(move |connected: &ConnectedDevices| {
                 let _ = presence_sink.send(connected.clone());
+            })
+            .with_downloads_listener({
+                let changed = Arc::clone(&downloads_changed);
+                move || changed.notify_one()
             }),
         );
         Fixture {
+            downloads_changed,
             devices_changed,
             devices_events,
             presence: AsyncMutex::new(presence),
@@ -507,6 +515,8 @@ async fn revoke_goes_through_the_one_shared_store() {
             last_seen_at_ms: Some(issued.device.created_at_ms),
             last_synced_at_ms: None,
             last_synced_rev: None,
+            supports_downloads: false,
+            free_bytes: None,
         }]
     );
     let auth = DeviceAuth::new(Arc::clone(&store));
@@ -526,6 +536,120 @@ async fn revoke_goes_through_the_one_shared_store() {
     assert!(fx.host.list_devices().await.unwrap().is_empty());
     assert!(auth.authenticate(&issued.token).await.is_none());
     assert!(!fx.host.revoke_device(issued.device.id).await.unwrap());
+}
+
+/// The device page reads a device's plan and held set through the shared
+/// store, and its edits land there, stamped by the host. Each change, the
+/// page's or the device's own report, reaches the downloads listener.
+#[tokio::test]
+async fn the_device_page_reads_and_edits_downloads_through_the_store() {
+    use spiral_sync::{HeldInventory, HeldReport, HeldTrack, OverrideState};
+    let fx = Fixture::new("downloads");
+    let store = fx.host.devices().await.unwrap();
+    let id = store.issue("iPhone", None).unwrap().device.id;
+    store.store_hello(&id, true, Some(5_000)).unwrap();
+    let listed = fx.host.list_devices().await.unwrap();
+    assert!(listed[0].supports_downloads);
+    assert_eq!(listed[0].free_bytes, Some(5_000));
+
+    let (plan, held) = fx.host.download_state(id.clone()).await.unwrap().unwrap();
+    assert!(!plan.auto);
+    assert_eq!(held.len(), 0);
+
+    let changed = || tokio::time::timeout(Duration::from_secs(2), fx.downloads_changed.notified());
+    let before = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    assert!(fx
+        .host
+        .edit_downloads(
+            id.clone(),
+            vec![
+                PlanEdit::Pin {
+                    track_ids: vec!["a".into(), "b".into()],
+                    at_ms: 0,
+                },
+                PlanEdit::Exclude {
+                    track_ids: vec!["b".into()],
+                    at_ms: 0,
+                },
+            ],
+        )
+        .await
+        .unwrap());
+    changed().await.expect("told of the page's edit");
+    let (plan, _) = fx.host.download_state(id.clone()).await.unwrap().unwrap();
+    assert_eq!(plan.override_for("a"), Some(OverrideState::Pinned));
+    assert_eq!(plan.override_for("b"), Some(OverrideState::Excluded));
+    // Stamped with the host's clock, not the placeholder.
+    assert!(plan.tracks["a"].at_ms >= before);
+
+    // The phone confirms what it holds.
+    store
+        .report_held(
+            &id,
+            &HeldReport::Inventory(HeldInventory {
+                held: vec![HeldTrack {
+                    track_id: "a".into(),
+                    audio_version: "1".into(),
+                }],
+            }),
+        )
+        .unwrap();
+    changed().await.expect("told of the device's report");
+    let (_, held) = fx.host.download_state(id.clone()).await.unwrap().unwrap();
+    assert_eq!(held.audio_version("a"), Some("1"));
+
+    // Switching on, with "Include them too".
+    assert!(fx
+        .host
+        .edit_downloads(
+            id.clone(),
+            vec![PlanEdit::SwitchOn {
+                clear_exclusions: true,
+                at_ms: 0,
+            },],
+        )
+        .await
+        .unwrap());
+    let (plan, _) = fx.host.download_state(id.clone()).await.unwrap().unwrap();
+    assert!(plan.auto);
+    assert_eq!(plan.override_for("b"), None, "Include them too clears it");
+}
+
+#[tokio::test]
+async fn downloads_of_an_unknown_device_are_none() {
+    let fx = Fixture::new("downloads-unknown");
+    // No store yet: nothing is created to answer.
+    assert_eq!(fx.host.download_state("nope".into()).await.unwrap(), None);
+    assert!(!fx.host_dir().join(DEVICES_FILE).exists());
+    fx.host.devices().await.unwrap();
+    assert_eq!(fx.host.download_state("nope".into()).await.unwrap(), None);
+    assert!(!fx
+        .host
+        .edit_downloads(
+            "nope".into(),
+            vec![PlanEdit::Pin {
+                track_ids: vec!["a".into()],
+                at_ms: 0,
+            }],
+        )
+        .await
+        .unwrap());
+}
+
+#[tokio::test]
+async fn without_devices_downloads_refuse() {
+    let fx = Fixture::build("downloads-disabled", |_| {}, false);
+    assert_eq!(
+        fx.host.download_state("x".into()).await,
+        Err(HostError::Disabled)
+    );
+    assert_eq!(
+        fx.host.edit_downloads("x".into(), Vec::new()).await,
+        Err(HostError::Disabled)
+    );
 }
 
 /// Settings reloads its list whenever a device comes or goes, whoever did
