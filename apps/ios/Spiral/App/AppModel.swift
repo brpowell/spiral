@@ -27,6 +27,12 @@ final class AppModel {
         Task { await session.sync() }
     }
 
+    /// Background app refresh: sync, which runs the downloads after it.
+    func refresh() async {
+        guard let session, !removed else { return }
+        await session.sync()
+    }
+
     private func savedHostChanged(_ host: SavedHost?) {
         guard let host else {
             forgetLibrary()
@@ -44,6 +50,9 @@ final class AppModel {
         if session != nil { forgetLibrary() }
         do {
             let replica = try files.open(for: host.replicaId)
+            #if DEBUG
+            DownloadDebug.apply(to: replica)
+            #endif
             let session = LibrarySession(host: host, replica: replica)
             session.onRemoved = { [weak self] in self?.hostRemoved() }
             self.session = session
@@ -72,6 +81,10 @@ final class AppModel {
         removed = false
         files.delete()
         ArtworkStore.deleteAll()
+        BackgroundDownloads.shared.onEvent = nil
+        BackgroundDownloads.shared.cancelAll()
+        DownloadFolder.standard.delete()
+        ETagStore().removeAll()
         UserDefaults.standard.removeObject(forKey: LibrarySession.lastSyncedKey)
     }
 }

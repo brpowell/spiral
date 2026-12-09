@@ -301,7 +301,8 @@ final class PairingModel: ObservableObject {
         let name = deviceName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return }
         do {
-            let status = try await client.hello(base, token: token, deviceName: name)
+            let status = try await client.hello(
+                base, token: token, deviceName: name, freeBytes: DownloadFolder.standard.freeBytes())
             note(status == 204
                 ? "PUT /v1/devices/self: sent this phone's name, \u{201C}\(name)\u{201D}."
                 : "PUT /v1/devices/self answered \(status).")

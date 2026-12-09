@@ -3,7 +3,8 @@
 The Spiral app for iPhone. It pairs with a Spiral library host on the LAN (the desktop app, or
 `dev-host` from `libs/host-api`), keeps a copy of that library on the phone and lets you browse it:
 albums with covers, artists (Discography or Performers), playlists and songs. It works offline
-from its copy and catches up whenever it can reach the host. It streams playback from the host.
+from its copy and catches up whenever it can reach the host. It plays tracks it has downloaded from
+the phone and streams the rest from the host.
 
 ## Build and test
 
@@ -52,14 +53,22 @@ cargo run -p spiral-host-api --features dev-host --bin dev-host -- \
   --db /tmp/SpiralCopy/Library.db --pair --addr 127.0.0.1:47481
 ```
 
-The simulator reaches the Mac at `127.0.0.1`. Copy the `invite:` line dev-host prints, press Paste
+The simulator reaches the Mac at `127.0.0.1`. dev-host reads `tracks.audio_version`, which the
+desktop app adds (migration v12) the first time a build with it opens the library. If dev-host
+answers 500 with "no such column: audio_version", add it to the copy:
+
+```bash
+sqlite3 /tmp/SpiralCopy/Library.db \
+  "ALTER TABLE tracks ADD COLUMN audio_version INTEGER NOT NULL DEFAULT 1"
+```
+ Copy the `invite:` line dev-host prints, press Paste
 in the app, check that both show the same code and answer `y` in the terminal. On a phone, give
 dev-host a LAN address (`--addr 0.0.0.0:47481`) and scan or paste its invite.
 
 ## Playback
 
-Tracks stream from `GET /v1/tracks/{id}/audio` with range requests, over the same pinned
-`HostClient` session as sync (TLS 1.3, the SPKI pin, the bearer token). The player's items use a
+Tracks not downloaded (see Downloads) stream from `GET /v1/tracks/{id}/audio` with range
+requests, over the same pinned `HostClient` session as sync (TLS 1.3, the SPKI pin, the bearer token). The player's items use a
 `spiral-stream://track/<id>` URL that only the app's `AVAssetResourceLoaderDelegate`
 (`Playback/StreamLoader.swift`) understands: it turns each loading request into a ranged GET of at
 most 1 MiB. Nothing listens on a socket, and AirPlay gets decoded audio from the phone, never a URL.
@@ -70,6 +79,56 @@ Audio plays in the background (`UIBackgroundModes` `audio`, the `.playback` cate
 when headphones are unplugged. If the host stops answering, refuses the token or presents another
 key, the loader fails every open request, refuses new ones without asking the host, and the
 player stops with the reason. Nothing retries on its own: Play tries again once per tap.
+
+## Downloads
+
+The host keeps each phone's download plan (an auto-download switch, plus per-track pins and
+exclusions) and the phone alone reports which files it holds. The replica in Rust decides what to
+download, delete and report (`libs/ffi/src/downloads.rs`); `DownloadEngine`
+(`Downloads/DownloadEngine.swift`) does the networking and file work and records each step there.
+After every sync (launch, foreground, pull to refresh, background app refresh, and when the queue
+plays to its end), one pass:
+
+1. Records files that finished (`recordDownload`), then deletes the file each one replaced.
+2. Once per launch, deletes files in the downloads folder that `heldFiles()` doesn't list.
+3. Records pending removals (`recordRemoval`), then deletes their files.
+4. Says hello (`supports_downloads: true`, `free_bytes`), reports the held set
+   (`PUT /v1/devices/self/downloads`: a delta with the set's hash, or the whole set when the host
+   answers `inventory_needed`), PATCHes plan edits made here, then GETs the plan with
+   `If-None-Match`. The held set goes first, so a switch-off with Keep pins what the phone holds.
+5. Cancels downloads no longer wanted and starts the next ones in queue order, at most 3 at once,
+   leaving 1 GiB free.
+
+Files download on a background `URLSession` (`Downloads/BackgroundDownloads.swift`), Wi-Fi only
+(`allowsCellularAccess` is off until there's a setting), with the bearer token on each request.
+Its delegate checks the host's key against the pin saved in the Keychain, as `PinningDelegate`
+does, and that holds when iOS relaunches the app in the background to deliver the session's
+events: the app delegate recreates the session at launch, the pin is read at each challenge, and a
+wrong key cancels the task before the token is sent. A finished file is moved to
+`Application Support/Downloads/Incoming` with a sidecar naming its track, version and pairing,
+since the replica may not be open yet; the engine records it and moves it up a level under a new
+`<uuid>.<ext>` name, so a replacement never overwrites the file still playing. The folder is
+excluded from backups and is never in Caches. Forget host deletes it.
+
+`Player` plays the held file when the replica holds one and it's on disk, whatever its audio
+version, and streams otherwise. A held file missing from disk is recorded with `recordMissing`,
+streamed, and downloaded again. A downloaded track starts without waiting for the host, and keeps
+playing if the host can't be reached for the tracks after it.
+
+There are no download controls yet. Debug builds read `SPIRAL_DEBUG_DOWNLOADS` at launch and make
+one plan edit as a tap would (`pin:<n>` or `exclude:<n>` for the first n tracks by id, `auto`,
+`off-keep`, `off-remove`); the next sync PATCHes it to the host:
+
+```bash
+SIMCTL_CHILD_SPIRAL_DEBUG_DOWNLOADS=pin:5 xcrun simctl launch booted com.spiralpowered.music
+```
+
+Logs are under the `downloads` category:
+
+```bash
+xcrun simctl spawn booted log stream --level info \
+  --predicate 'subsystem == "com.spiralpowered.music" AND category == "downloads"'
+```
 
 ## How sync works
 
@@ -87,8 +146,8 @@ and applies the bytes. Swift never decodes the catalog.
    check, so the computer can show when this phone last synced. A failed acknowledgement doesn't
    fail the sync.
 
-It syncs at launch, on returning to the foreground, on pull to refresh and from Sync Now, one sync
-at a time (`SyncEngine`, an actor). Applies and reads run on their own queue, off the main actor.
+It syncs at launch, on returning to the foreground, on pull to refresh, from Sync Now, during
+background app refresh (when iOS grants it) and when the play queue ends, one sync at a time (`SyncEngine`, an actor). Applies and reads run on their own queue, off the main actor.
 A host that can't be reached leaves the library as it was; a `Retry-After` (429, or 503 busy) is
 waited out before trying again; a 401 or 403 means the host removed this phone, so the app goes
 back to pairing and keeps the library until you forget the host.
