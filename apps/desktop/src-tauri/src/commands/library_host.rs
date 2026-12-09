@@ -5,12 +5,16 @@
 //! every command but [`get_devices_available`] refuses with
 //! [`HostError::Disabled`].
 
+use crate::commands::library::DbState;
+use crate::library_host::downloads::{
+    device_downloads, read_catalog, DeviceDownloads, DownloadsEdit, DownloadsQuery,
+};
 use crate::library_host::{
     self, ConfirmBridge, ConnectedDevices, HostError, HostStatus, PairedDeviceInfo,
     PairingInviteInfo,
 };
 use crate::settings;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 
 /// Whether to show Settings › Devices. The one devices command that never
 /// refuses.
@@ -82,4 +86,47 @@ pub fn answer_pairing_request(
 ) -> Result<bool, HostError> {
     library_host::host(&app)?;
     Ok(confirm.answer(id, approved))
+}
+
+/// A page of a device's tracks with their download status, and the totals
+/// its page shows. `None` for a device that isn't paired. Changes follow on
+/// [`DOWNLOADS_EVENT`](crate::library_host::DOWNLOADS_EVENT).
+#[tauri::command]
+pub async fn get_device_downloads(
+    app: AppHandle,
+    device_id: String,
+    query: DownloadsQuery,
+) -> Result<Option<DeviceDownloads>, HostError> {
+    let Some((plan, held)) = library_host::host(&app)?.download_state(device_id).await? else {
+        return Ok(None);
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let catalog = {
+            let db = app.state::<DbState>();
+            let conn = db.0.lock().map_err(|_| HostError::Other {
+                message: "the library database is unavailable".into(),
+            })?;
+            read_catalog(&conn).map_err(|e| HostError::Other {
+                message: e.to_string(),
+            })?
+        };
+        Ok(Some(device_downloads(&catalog, &plan, &held, &query)))
+    })
+    .await
+    .map_err(|e| HostError::Other {
+        message: e.to_string(),
+    })?
+}
+
+/// An edit from a device's page: send or remove tracks, or flip its
+/// auto-download switch. `false` for a device that isn't paired.
+#[tauri::command]
+pub async fn edit_device_downloads(
+    app: AppHandle,
+    device_id: String,
+    edit: DownloadsEdit,
+) -> Result<bool, HostError> {
+    library_host::host(&app)?
+        .edit_downloads(device_id, vec![edit.into_plan_edit()])
+        .await
 }

@@ -40,6 +40,10 @@ export interface PairedDevice {
   lastSyncedAtMs: number | null;
   /** The library rev it holds, as of `lastSyncedAtMs`. */
   lastSyncedRev: number | null;
+  /** It can store tracks for offline playback, as its last hello said. */
+  supportsDownloads: boolean;
+  /** Free space for downloads in bytes, as its last hello said. */
+  freeBytes: number | null;
 }
 
 /**
@@ -117,3 +121,65 @@ export type PairingRequestEvent =
       expiresInMs: number;
     }
   | { kind: "dismiss"; id: number };
+
+/**
+ * Where a track stands on a device. Downloaded only once the device has
+ * confirmed it holds the current audio; an edit made while the device is
+ * away shows as queued or removing until it syncs.
+ */
+export type TrackDownloadStatus =
+  "downloaded" | "queued" | "removing" | "outOfDate" | "notDownloaded";
+
+/** One row of a device's page. */
+export interface DownloadTrack {
+  id: string;
+  /** Null for a track deleted from the library that the device still holds. */
+  title: string | null;
+  artist: string | null;
+  album: string | null;
+  fileSize: number | null;
+  status: TrackDownloadStatus;
+}
+
+/** How many tracks have each status. */
+export type DownloadStatusCounts = Record<TrackDownloadStatus, number>;
+
+/** What switching auto-download on would send. */
+export interface SwitchOnPreview {
+  /** Tracks the user removed earlier, which stay off unless included. */
+  excluded: number;
+  /** Tracks still to download, exclusions kept, and their size in bytes. */
+  tracks: number;
+  bytes: number;
+  /** The same with the exclusions cleared. */
+  tracksWithExcluded: number;
+  bytesWithExcluded: number;
+}
+
+/** A page of a device's tracks, with the totals its page shows. */
+export interface DeviceDownloads {
+  /** The auto-download switch. */
+  auto: boolean;
+  /** Over every track, whatever the filter. */
+  counts: DownloadStatusCounts;
+  /** Tracks matching the filter. */
+  total: number;
+  offset: number;
+  tracks: DownloadTrack[];
+  switchOn: SwitchOnPreview;
+}
+
+export interface DownloadsQuery {
+  /** Only tracks with this status; all when null. */
+  status: TrackDownloadStatus | null;
+  offset: number;
+  /** At most 1000. */
+  limit: number;
+}
+
+/** An edit from a device's page. The host stamps it with its clock. */
+export type DownloadsEdit =
+  | { op: "pin"; trackIds: string[] }
+  | { op: "exclude"; trackIds: string[] }
+  | { op: "switchOn"; clearExclusions: boolean }
+  | { op: "switchOff"; keep: boolean };

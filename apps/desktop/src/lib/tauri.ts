@@ -32,6 +32,9 @@ import type {
 import type {
   ConnectedDevices,
   LibraryHostStatus,
+  DeviceDownloads,
+  DownloadsEdit,
+  DownloadsQuery,
   PairedDevice,
   PairingInvite,
 } from "@/types/libraryHost";
@@ -1809,6 +1812,34 @@ export async function answerPairingRequest(
   approved: boolean,
 ): Promise<boolean> {
   return invoke<boolean>("answer_pairing_request", { id, approved });
+}
+
+/**
+ * Emitted, with no payload, after any change to a device's download plan or
+ * held set: an edit on its page, or the device reporting what it holds.
+ */
+export const LIBRARY_HOST_DOWNLOADS_EVENT = "library-host://downloads";
+
+/**
+ * A page of a device's tracks with their download status. Null for a device
+ * that isn't paired. Rejects with a `LibraryHostError`.
+ */
+export async function getDeviceDownloads(
+  deviceId: string,
+  query: DownloadsQuery,
+): Promise<DeviceDownloads | null> {
+  return invoke<DeviceDownloads | null>("get_device_downloads", {
+    deviceId,
+    query,
+  });
+}
+
+/** Applies an edit from a device's page. False for a device that isn't paired. */
+export async function editDeviceDownloads(
+  deviceId: string,
+  edit: DownloadsEdit,
+): Promise<boolean> {
+  return invoke<boolean>("edit_device_downloads", { deviceId, edit });
 }
 
 function normalizePlaybackSession(

@@ -74,3 +74,9 @@
   font-size: 0.9rem;
   color: var(--color-text-secondary);
 }
+
+.device-detail__unsupported {
+  margin: 0;
+  padding: 0 var(--main-content-padding-x) var(--main-content-padding-y);
+  color: var(--color-text-secondary);
+}

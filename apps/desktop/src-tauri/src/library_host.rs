@@ -30,6 +30,7 @@ use spiral_host_api::{
     IdentityError, PairedDevice, Pairing, PairingConfig, PairingConfirm, PairingWindow,
     ServeConfig, SqliteHostLibrary, DEVICES_FILE,
 };
+use spiral_sync::{DownloadPlan, HeldSet, PlanEdit};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
@@ -42,8 +43,10 @@ use tokio::sync::{oneshot, Mutex as AsyncMutex};
 use tokio::task::JoinHandle;
 
 mod add_device;
+pub mod downloads;
 mod gate;
 pub use add_device::{ConfirmBridge, PairingInviteInfo, PAIRING_EVENT, PAIRING_REQUEST_EVENT};
+pub use downloads::DOWNLOADS_EVENT;
 pub use gate::devices_available;
 
 /// The port the first start tries. Outside the ephemeral range, so an
@@ -178,6 +181,10 @@ pub struct PairedDeviceInfo {
     pub last_synced_at_ms: Option<i64>,
     /// The library rev it holds, as of `last_synced_at_ms`.
     pub last_synced_rev: Option<u64>,
+    /// It can store tracks for offline playback, as its last hello said.
+    pub supports_downloads: bool,
+    /// Free space for downloads, in bytes, as its last hello said.
+    pub free_bytes: Option<u64>,
 }
 
 impl From<PairedDevice> for PairedDeviceInfo {
@@ -189,6 +196,8 @@ impl From<PairedDevice> for PairedDeviceInfo {
             last_seen_at_ms: device.last_seen_at_ms,
             last_synced_at_ms: device.last_synced_at_ms,
             last_synced_rev: device.last_synced_rev,
+            supports_downloads: device.supports_downloads,
+            free_bytes: device.free_bytes,
         }
     }
 }
@@ -281,6 +290,9 @@ pub struct LibraryHost {
     on_devices: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Told when the connected devices change, once the store is open.
     on_presence: Option<Arc<PresenceListener>>,
+    /// Told when a device's download plan or held set changes, once the
+    /// store is open.
+    on_downloads: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Whether this build ships devices. When not, the host never starts
     /// and touches no files.
     available: bool,
@@ -311,6 +323,7 @@ impl LibraryHost {
             on_status: Box::new(on_status),
             on_devices: None,
             on_presence: None,
+            on_downloads: None,
             advertiser: None,
             available: devices_available(),
         }
@@ -350,6 +363,16 @@ impl LibraryHost {
         on_presence: impl Fn(&ConnectedDevices) + Send + Sync + 'static,
     ) -> Self {
         self.on_presence = Some(Arc::new(on_presence));
+        self
+    }
+
+    /// Calls `on_downloads` whenever a device's download plan or held set
+    /// changes: an edit on its page, or the device reporting what it holds.
+    pub fn with_downloads_listener(
+        mut self,
+        on_downloads: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
+        self.on_downloads = Some(Arc::new(on_downloads));
         self
     }
 
@@ -446,6 +469,19 @@ impl LibraryHost {
                 }
             });
         }
+        if let Some(on_downloads) = &self.on_downloads {
+            let on_downloads = Arc::clone(on_downloads);
+            let mut changes = store.subscribe_downloads();
+            // Ends with the store, like the devices listener, and folds a
+            // burst (a device reporting, then patching) into one event.
+            tokio::spawn(async move {
+                while changes.changed().await.is_ok() {
+                    tokio::time::sleep(DEVICES_EVENT_DEBOUNCE).await;
+                    changes.borrow_and_update();
+                    on_downloads();
+                }
+            });
+        }
         if let Some(on_presence) = &self.on_presence {
             let on_presence = Arc::clone(on_presence);
             let mut changes = store.presence().subscribe();
@@ -519,6 +555,47 @@ impl LibraryHost {
                 .await
                 .map_err(|e| HostError::other(e.to_string()))??,
         )
+    }
+
+    /// A device's download plan and the held set it last reported. `None`
+    /// for a device that isn't paired.
+    pub async fn download_state(
+        &self,
+        device_id: String,
+    ) -> Result<Option<(DownloadPlan, HeldSet)>, HostError> {
+        self.ensure_available()?;
+        let Some(store) = self.existing_devices().await? else {
+            return Ok(None);
+        };
+        tokio::task::spawn_blocking(move || {
+            let Some(plan) = store.download_plan(&device_id)? else {
+                return Ok(None);
+            };
+            let held = store.held_set(&device_id)?.unwrap_or_default();
+            Ok(Some((plan, held)))
+        })
+        .await
+        .map_err(|e| HostError::other(e.to_string()))?
+    }
+
+    /// Applies the device page's edits to a device's plan, stamped with this
+    /// computer's clock. The device fetches the plan on its next sync.
+    /// `false` for a device that isn't paired.
+    pub async fn edit_downloads(
+        &self,
+        device_id: String,
+        edits: Vec<PlanEdit>,
+    ) -> Result<bool, HostError> {
+        self.ensure_available()?;
+        let Some(store) = self.existing_devices().await? else {
+            return Ok(false);
+        };
+        let plan = tokio::task::spawn_blocking(move || {
+            store.edit_download_plan_as_host(&device_id, &edits)
+        })
+        .await
+        .map_err(|e| HostError::other(e.to_string()))??;
+        Ok(plan.is_some())
     }
 
     async fn reconcile(&self, restart: bool) -> HostStatus {
@@ -910,6 +987,12 @@ pub fn init(app: &AppHandle) -> Result<(), String> {
             let emitter = app.clone();
             move |connected| {
                 let _ = emitter.emit(PRESENCE_EVENT, connected);
+            }
+        })
+        .with_downloads_listener({
+            let emitter = app.clone();
+            move || {
+                let _ = emitter.emit(DOWNLOADS_EVENT, ());
             }
         }),
     );
