@@ -18,9 +18,15 @@
 //! # Edit times
 //!
 //! Every edit carries `at_ms`, Unix milliseconds on the clock of whoever made
-//! it. A later edit replaces an earlier one; on a tie the edit applied last
-//! wins. Hosts should clamp a time ahead of their own clock to it, so a
-//! device with a fast clock can't make its edits unbeatable.
+//! it. A later edit replaces an earlier one, whatever order they arrive in: a
+//! device that edits while offline and syncs later gets the same plan as if
+//! its edits had arrived on time. Edits at the same time break the tie the
+//! same way in any order: an exclusion beats a pin, switching off beats
+//! switching on, and a bulk clear beats a pin or exclusion it would clear.
+//! Each of these leaves the device storing less.
+//!
+//! Hosts should clamp a time ahead of their own clock to it, so a device with
+//! a fast clock can't make its edits unbeatable.
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -33,7 +39,8 @@ pub type EditTimeMs = i64;
 /// and of the answer to a `PATCH` of it.
 ///
 /// Apply edits with [`DownloadPlan::apply`]; read it with [`wanted_set`] or
-/// [`DownloadPlan::override_for`].
+/// [`DownloadPlan::override_for`]. Applying the same edits in any order gives
+/// the same plan.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DownloadPlan {
     /// The auto-download switch. With it on, the whole library is wanted
@@ -43,15 +50,16 @@ pub struct DownloadPlan {
     #[serde(default)]
     pub auto_at_ms: EditTimeMs,
     /// When pins were last cleared ("Remove all" on switching off; 0 if
-    /// never). A pin made before it is ignored.
+    /// never). A pin made at or before it has no effect.
     #[serde(default)]
     pub pins_cleared_at_ms: EditTimeMs,
     /// When exclusions were last cleared ("Include them too" on switching on;
-    /// 0 if never). An exclusion made before it is ignored.
+    /// 0 if never). An exclusion made at or before it has no effect.
     #[serde(default)]
     pub exclusions_cleared_at_ms: EditTimeMs,
-    /// The latest override edit of each track, by track id. A cleared one is
-    /// kept, so an older edit that arrives late can't bring it back.
+    /// The latest override edit of each track, by track id. An entry older
+    /// than its kind's clear time stays, but has no effect: read overrides
+    /// with [`DownloadPlan::override_for`].
     #[serde(default)]
     pub tracks: BTreeMap<String, TrackOverride>,
 }
@@ -70,8 +78,6 @@ pub enum OverrideState {
     Pinned,
     /// Never wanted, even with auto on.
     Excluded,
-    /// No override: the switch decides. Left by a bulk clear.
-    Cleared,
 }
 
 /// One edit to a download plan.
@@ -90,7 +96,7 @@ pub enum PlanEdit {
         at_ms: EditTimeMs,
     },
     /// Switching auto-download on. `clear_exclusions` is "Include them too":
-    /// it clears every exclusion made before this edit.
+    /// it clears every exclusion made at or before this edit.
     SwitchOn {
         clear_exclusions: bool,
         at_ms: EditTimeMs,
@@ -121,7 +127,8 @@ impl PlanEdit {
 pub enum SwitchOffChoice {
     /// The default: pins every held track, so it stays on the device.
     Keep,
-    /// Clears every pin, so nothing is wanted any more.
+    /// Clears every pin made at or before the switch, so nothing pinned
+    /// then is wanted any more.
     RemoveAll,
 }
 
@@ -133,12 +140,13 @@ pub struct PlanPatch {
 }
 
 impl DownloadPlan {
-    /// Applies one edit, the later edit winning per track (see the module
-    /// docs). `held` is the device's held set as the editor knows it: only
+    /// Applies one edit (see the module docs for which edit wins). `held` is
+    /// the device's held set as the editor knows it: only
     /// [`SwitchOffChoice::Keep`] reads it.
     ///
-    /// A switch older than the latest switch changes nothing, including what
-    /// it would do to pins or exclusions.
+    /// A switch's clear or Keep is an edit at the switch's time, so it takes
+    /// effect even when a later switch has already arrived; only the switch
+    /// position follows the later one.
     pub fn apply(&mut self, edit: &PlanEdit, held: &HeldSet) {
         match edit {
             PlanEdit::Pin { track_ids, at_ms } => {
@@ -155,28 +163,29 @@ impl DownloadPlan {
                 clear_exclusions,
                 at_ms,
             } => {
-                if *at_ms < self.auto_at_ms {
-                    return;
+                // Strictly later: switching off wins a tie.
+                if *at_ms > self.auto_at_ms {
+                    self.auto = true;
+                    self.auto_at_ms = *at_ms;
                 }
-                self.auto = true;
-                self.auto_at_ms = *at_ms;
                 if *clear_exclusions {
-                    self.clear(OverrideState::Excluded, *at_ms);
+                    self.exclusions_cleared_at_ms = self.exclusions_cleared_at_ms.max(*at_ms);
                 }
             }
             PlanEdit::SwitchOff { downloaded, at_ms } => {
-                if *at_ms < self.auto_at_ms {
-                    return;
+                if *at_ms >= self.auto_at_ms {
+                    self.auto = false;
+                    self.auto_at_ms = *at_ms;
                 }
-                self.auto = false;
-                self.auto_at_ms = *at_ms;
                 match downloaded {
                     SwitchOffChoice::Keep => {
                         for id in held.track_ids() {
                             self.set_override(id, OverrideState::Pinned, *at_ms);
                         }
                     }
-                    SwitchOffChoice::RemoveAll => self.clear(OverrideState::Pinned, *at_ms),
+                    SwitchOffChoice::RemoveAll => {
+                        self.pins_cleared_at_ms = self.pins_cleared_at_ms.max(*at_ms);
+                    }
                 }
             }
         }
@@ -189,13 +198,16 @@ impl DownloadPlan {
         }
     }
 
-    /// The track's override in effect: `None` when it has none (or it was
-    /// cleared).
+    /// The track's override in effect: `None` when it has none, or its latest
+    /// edit was cleared since.
     pub fn override_for(&self, track_id: &str) -> Option<OverrideState> {
-        match self.tracks.get(track_id)?.state {
-            OverrideState::Cleared => None,
-            state => Some(state),
-        }
+        let o = self.tracks.get(track_id)?;
+        let cleared_at = match o.state {
+            OverrideState::Pinned => self.pins_cleared_at_ms,
+            OverrideState::Excluded => self.exclusions_cleared_at_ms,
+        };
+        // A clear beats an edit at its own time.
+        (o.at_ms > cleared_at).then_some(o.state)
     }
 
     /// Whether a track that is in the catalog is wanted. Don't ask for a
@@ -204,44 +216,20 @@ impl DownloadPlan {
         match self.override_for(track_id) {
             Some(OverrideState::Pinned) => true,
             Some(OverrideState::Excluded) => false,
-            Some(OverrideState::Cleared) | None => self.auto,
+            None => self.auto,
         }
     }
 
     fn set_override(&mut self, track_id: &str, state: OverrideState, at_ms: EditTimeMs) {
-        let cleared_at = match state {
-            OverrideState::Pinned => self.pins_cleared_at_ms,
-            OverrideState::Excluded => self.exclusions_cleared_at_ms,
-            OverrideState::Cleared => EditTimeMs::MIN,
-        };
-        if at_ms < cleared_at {
-            return;
-        }
         if let Some(current) = self.tracks.get(track_id) {
-            if at_ms < current.at_ms {
+            let wins = at_ms > current.at_ms
+                || (at_ms == current.at_ms && state == OverrideState::Excluded);
+            if !wins {
                 return;
             }
         }
         self.tracks
             .insert(track_id.to_owned(), TrackOverride { state, at_ms });
-    }
-
-    /// Clears every override in `state` made at or before `at_ms`.
-    fn clear(&mut self, state: OverrideState, at_ms: EditTimeMs) {
-        let watermark = match state {
-            OverrideState::Pinned => &mut self.pins_cleared_at_ms,
-            OverrideState::Excluded => &mut self.exclusions_cleared_at_ms,
-            OverrideState::Cleared => return,
-        };
-        *watermark = (*watermark).max(at_ms);
-        for o in self.tracks.values_mut() {
-            if o.state == state && o.at_ms <= at_ms {
-                *o = TrackOverride {
-                    state: OverrideState::Cleared,
-                    at_ms,
-                };
-            }
-        }
     }
 }
 
@@ -433,42 +421,6 @@ mod tests {
                 audio_version: (*v).into(),
             })
             .collect()
-    }
-
-    #[test]
-    fn a_stale_switch_changes_nothing() {
-        let mut plan = DownloadPlan::default();
-        let none = HeldSet::new();
-        plan.apply(
-            &PlanEdit::SwitchOn {
-                clear_exclusions: false,
-                at_ms: 10,
-            },
-            &none,
-        );
-        plan.apply(
-            &PlanEdit::Exclude {
-                track_ids: vec!["a".into()],
-                at_ms: 1,
-            },
-            &none,
-        );
-        let before = plan.clone();
-        plan.apply(
-            &PlanEdit::SwitchOn {
-                clear_exclusions: true,
-                at_ms: 5,
-            },
-            &none,
-        );
-        plan.apply(
-            &PlanEdit::SwitchOff {
-                downloaded: SwitchOffChoice::Keep,
-                at_ms: 9,
-            },
-            &held(&[("b", "1")]),
-        );
-        assert_eq!(plan, before);
     }
 
     #[test]

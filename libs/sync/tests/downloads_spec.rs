@@ -12,7 +12,22 @@ struct Spec {
     about: Vec<String>,
     wanted: Vec<WantedCase>,
     merge: Vec<MergeCase>,
+    orders: Vec<OrderCase>,
     hash: Vec<HashCase>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OrderCase {
+    name: String,
+    #[allow(dead_code)]
+    about: String,
+    #[serde(default)]
+    plan: DownloadPlan,
+    held: Vec<(String, String)>,
+    edits: Vec<PlanEdit>,
+    catalog: Vec<String>,
+    wanted: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -81,6 +96,41 @@ fn plan_merges() {
     }
 }
 
+/// Every order of `0..n`.
+fn permutations(n: usize) -> Vec<Vec<usize>> {
+    if n == 0 {
+        return vec![vec![]];
+    }
+    let mut out = Vec::new();
+    for rest in permutations(n - 1) {
+        for at in 0..=rest.len() {
+            let mut p = rest.clone();
+            p.insert(at, n - 1);
+            out.push(p);
+        }
+    }
+    out
+}
+
+#[test]
+fn arrival_order_does_not_matter() {
+    for case in spec().orders {
+        let held = held(&case.held);
+        let expected: BTreeSet<&str> = case.wanted.iter().map(String::as_str).collect();
+        let mut first: Option<DownloadPlan> = None;
+        for order in permutations(case.edits.len()) {
+            let mut plan = case.plan.clone();
+            plan.apply_all(order.iter().map(|&i| &case.edits[i]), &held);
+            let wanted = wanted_set(&plan, case.catalog.iter().map(String::as_str));
+            assert_eq!(wanted, expected, "{} in order {order:?}", case.name);
+            match &first {
+                None => first = Some(plan),
+                Some(first) => assert_eq!(&plan, first, "{} in order {order:?}", case.name),
+            }
+        }
+    }
+}
+
 #[test]
 fn held_set_hashes() {
     for case in spec().hash {
@@ -96,6 +146,7 @@ fn case_names_are_unique() {
         .iter()
         .map(|c| c.name.as_str())
         .chain(spec.merge.iter().map(|c| c.name.as_str()))
+        .chain(spec.orders.iter().map(|c| c.name.as_str()))
         .chain(spec.hash.iter().map(|c| c.name.as_str()))
         .collect();
     let unique: BTreeSet<&str> = names.iter().copied().collect();

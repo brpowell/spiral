@@ -501,6 +501,21 @@ fn the_check_code_is_pinned() {
 }
 
 #[test]
+fn a_track_from_a_host_without_audio_versions_reads_as_empty() {
+    let mut body = serde_json::to_value(track()).unwrap();
+    body.as_object_mut().unwrap().remove("audio_version");
+    let read: Track = serde_json::from_value(body).unwrap();
+    assert_eq!(read.audio_version, "");
+    assert_eq!(
+        read,
+        Track {
+            audio_version: String::new(),
+            ..track()
+        }
+    );
+}
+
+#[test]
 fn device_hello_with_and_without_downloads() {
     pins(
         &DeviceHello {
@@ -548,13 +563,6 @@ fn download_plan_body() {
             at_ms: 8,
         },
     );
-    plan.tracks.insert(
-        "t3".into(),
-        TrackOverride {
-            state: OverrideState::Cleared,
-            at_ms: 9,
-        },
-    );
     pins(
         &plan,
         json!({
@@ -565,7 +573,6 @@ fn download_plan_body() {
             "tracks": {
                 "t1": { "state": "pinned", "at_ms": 7 },
                 "t2": { "state": "excluded", "at_ms": 8 },
-                "t3": { "state": "cleared", "at_ms": 9 },
             },
         }),
     );

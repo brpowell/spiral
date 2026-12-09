@@ -5,6 +5,8 @@
     "wanted: the plan resolved against catalog (the ids of tracks not deleted) gives wanted, in any order.",
     "merge: from plan (default: the empty plan, auto off), apply each of edits (PlanEdit JSON) in order with held as the",
     "  device's held set ([track_id, audio_version] pairs), and get expect.",
+    "orders: from plan (default: empty) with held, applying edits in every order gives one plan, and it wants wanted",
+    "  out of catalog. A later edit wins whatever order edits arrive in, and ties break the same way every time.",
     "hash: held ([track_id, audio_version] pairs, in any order) hashes to hash (HeldSet::hash, lowercase hex).",
     "Text uses \\u escapes where the exact code points matter."
   ],
@@ -18,13 +20,14 @@
     },
     {
       "name": "auto_off_wants_pinned_tracks_only",
-      "about": "Exclusions and cleared overrides want nothing with auto off.",
+      "about": "Exclusions want nothing with auto off, and nor does a pin made before the pins were cleared.",
       "plan": {
         "auto": false,
+        "pins_cleared_at_ms": 2,
         "tracks": {
-          "a": { "state": "pinned", "at_ms": 1 },
+          "a": { "state": "pinned", "at_ms": 3 },
           "b": { "state": "excluded", "at_ms": 1 },
-          "c": { "state": "cleared", "at_ms": 2 }
+          "c": { "state": "pinned", "at_ms": 2 }
         }
       },
       "catalog": ["a", "b", "c", "d"],
@@ -32,13 +35,14 @@
     },
     {
       "name": "auto_on_wants_everything_but_exclusions",
-      "about": "A cleared override is no override: the switch decides.",
+      "about": "A cleared exclusion is no override: the switch decides.",
       "plan": {
         "auto": true,
+        "exclusions_cleared_at_ms": 2,
         "tracks": {
           "a": { "state": "pinned", "at_ms": 1 },
-          "b": { "state": "excluded", "at_ms": 1 },
-          "c": { "state": "cleared", "at_ms": 2 }
+          "b": { "state": "excluded", "at_ms": 3 },
+          "c": { "state": "excluded", "at_ms": 2 }
         }
       },
       "catalog": ["a", "b", "c", "d"],
@@ -91,14 +95,20 @@
       "expect": { "auto": false, "tracks": { "a": { "state": "pinned", "at_ms": 5 } } }
     },
     {
-      "name": "a_tie_goes_to_the_edit_applied_last",
-      "about": "Edits at the same time: the later one in order wins.",
+      "name": "an_exclusion_wins_a_tie",
+      "about": "A pin at the same time as the exclusion doesn't replace it.",
+      "plan": { "auto": false, "tracks": { "a": { "state": "excluded", "at_ms": 5 } } },
       "held": [],
-      "edits": [
-        { "op": "pin", "track_ids": ["a"], "at_ms": 5 },
-        { "op": "exclude", "track_ids": ["a"], "at_ms": 5 }
-      ],
+      "edits": [{ "op": "pin", "track_ids": ["a"], "at_ms": 5 }],
       "expect": { "auto": false, "tracks": { "a": { "state": "excluded", "at_ms": 5 } } }
+    },
+    {
+      "name": "switching_off_wins_a_tie",
+      "about": "A switch on at the same time as the switch off doesn't replace it.",
+      "plan": { "auto": false, "auto_at_ms": 5 },
+      "held": [],
+      "edits": [{ "op": "switch_on", "clear_exclusions": false, "at_ms": 5 }],
+      "expect": { "auto": false, "auto_at_ms": 5 }
     },
     {
       "name": "switching_modes_never_clears_overrides",
@@ -149,7 +159,7 @@
     },
     {
       "name": "switching_off_with_remove_all_clears_pins",
-      "about": "Pins made before the switch clear; a later pin and every exclusion stay.",
+      "about": "Only the clear time moves. a's pin stays stored but no longer counts; b's later pin and every exclusion still do.",
       "plan": {
         "auto": true,
         "auto_at_ms": 1,
@@ -166,31 +176,15 @@
         "auto_at_ms": 20,
         "pins_cleared_at_ms": 20,
         "tracks": {
-          "a": { "state": "cleared", "at_ms": 20 },
+          "a": { "state": "pinned", "at_ms": 5 },
           "b": { "state": "pinned", "at_ms": 30 },
           "e": { "state": "excluded", "at_ms": 5 }
         }
       }
     },
     {
-      "name": "a_pin_older_than_remove_all_is_ignored",
-      "about": "Even for a track the plan had no override for when the pins were cleared.",
-      "plan": { "auto": false, "auto_at_ms": 20, "pins_cleared_at_ms": 20 },
-      "held": [],
-      "edits": [
-        { "op": "pin", "track_ids": ["x"], "at_ms": 10 },
-        { "op": "pin", "track_ids": ["y"], "at_ms": 20 }
-      ],
-      "expect": {
-        "auto": false,
-        "auto_at_ms": 20,
-        "pins_cleared_at_ms": 20,
-        "tracks": { "y": { "state": "pinned", "at_ms": 20 } }
-      }
-    },
-    {
       "name": "switching_on_with_include_them_too_clears_exclusions",
-      "about": "Exclusions made before the switch clear, a later one stays, and an older exclusion arriving late is ignored.",
+      "about": "Only the clear time moves; a later exclusion still counts.",
       "plan": {
         "auto": false,
         "tracks": {
@@ -200,46 +194,135 @@
         }
       },
       "held": [],
-      "edits": [
-        { "op": "switch_on", "clear_exclusions": true, "at_ms": 20 },
-        { "op": "exclude", "track_ids": ["c"], "at_ms": 10 }
-      ],
+      "edits": [{ "op": "switch_on", "clear_exclusions": true, "at_ms": 20 }],
       "expect": {
         "auto": true,
         "auto_at_ms": 20,
         "exclusions_cleared_at_ms": 20,
         "tracks": {
-          "a": { "state": "cleared", "at_ms": 20 },
+          "a": { "state": "excluded", "at_ms": 5 },
           "b": { "state": "excluded", "at_ms": 30 },
           "p": { "state": "pinned", "at_ms": 5 }
         }
       }
     },
     {
-      "name": "a_cleared_override_beats_an_older_edit",
-      "about": "a was pinned at 4, excluded at 8, and the exclusions cleared at 20. The pin arriving late stays beaten.",
-      "plan": {
-        "auto": true,
-        "auto_at_ms": 20,
-        "exclusions_cleared_at_ms": 20,
-        "tracks": { "a": { "state": "cleared", "at_ms": 20 } }
-      },
-      "held": [],
-      "edits": [{ "op": "pin", "track_ids": ["a"], "at_ms": 4 }],
-      "expect": {
-        "auto": true,
-        "auto_at_ms": 20,
-        "exclusions_cleared_at_ms": 20,
-        "tracks": { "a": { "state": "cleared", "at_ms": 20 } }
-      }
-    },
-    {
-      "name": "a_stale_switch_does_nothing",
-      "about": "Switched on at 10; a switch off made at 5 arrives late. Its Remove all doesn't clear pins either.",
+      "name": "a_stale_switch_still_clears",
+      "about": "Switched on at 10; a switch off with Remove all made at 5 arrives late. The switch stays on, but pins made by 5 are cleared.",
       "plan": { "auto": true, "auto_at_ms": 10, "tracks": { "a": { "state": "pinned", "at_ms": 1 } } },
       "held": [],
       "edits": [{ "op": "switch_off", "downloaded": "remove_all", "at_ms": 5 }],
-      "expect": { "auto": true, "auto_at_ms": 10, "tracks": { "a": { "state": "pinned", "at_ms": 1 } } }
+      "expect": {
+        "auto": true,
+        "auto_at_ms": 10,
+        "pins_cleared_at_ms": 5,
+        "tracks": { "a": { "state": "pinned", "at_ms": 1 } }
+      }
+    }
+  ],
+  "orders": [
+    {
+      "name": "a_pin_between_an_exclusion_and_include_them_too",
+      "about": "Excluded at 1, pinned at 3, exclusions cleared at 5: a stays pinned however the edits arrive.",
+      "held": [],
+      "edits": [
+        { "op": "exclude", "track_ids": ["a"], "at_ms": 1 },
+        { "op": "pin", "track_ids": ["a"], "at_ms": 3 },
+        { "op": "switch_on", "clear_exclusions": true, "at_ms": 5 },
+        { "op": "switch_off", "downloaded": "keep", "at_ms": 7 }
+      ],
+      "catalog": ["a", "b"],
+      "wanted": ["a"]
+    },
+    {
+      "name": "the_same_example_with_auto_left_on",
+      "about": "The example as it stands after the switch on.",
+      "held": [],
+      "edits": [
+        { "op": "exclude", "track_ids": ["a"], "at_ms": 1 },
+        { "op": "pin", "track_ids": ["a"], "at_ms": 3 },
+        { "op": "switch_on", "clear_exclusions": true, "at_ms": 5 }
+      ],
+      "catalog": ["a", "b"],
+      "wanted": ["a", "b"]
+    },
+    {
+      "name": "remove_all_clears_only_earlier_pins",
+      "about": "a was pinned before Remove all, b after.",
+      "plan": { "auto": true, "auto_at_ms": 1 },
+      "held": [],
+      "edits": [
+        { "op": "pin", "track_ids": ["a"], "at_ms": 3 },
+        { "op": "switch_off", "downloaded": "remove_all", "at_ms": 5 },
+        { "op": "pin", "track_ids": ["b"], "at_ms": 8 }
+      ],
+      "catalog": ["a", "b", "c"],
+      "wanted": ["b"]
+    },
+    {
+      "name": "keep_pins_held_tracks_against_earlier_exclusions_only",
+      "about": "c's exclusion is older than Keep and gives way; a's is newer and stays. d was pinned on its own.",
+      "plan": { "auto": true, "auto_at_ms": 1 },
+      "held": [["a", "1"], ["c", "1"]],
+      "edits": [
+        { "op": "exclude", "track_ids": ["c"], "at_ms": 2 },
+        { "op": "pin", "track_ids": ["d"], "at_ms": 4 },
+        { "op": "switch_off", "downloaded": "keep", "at_ms": 5 },
+        { "op": "exclude", "track_ids": ["a"], "at_ms": 9 }
+      ],
+      "catalog": ["a", "b", "c", "d"],
+      "wanted": ["c", "d"]
+    },
+    {
+      "name": "ties_break_the_same_way_in_any_order",
+      "about": "Everything at 5: the exclusion beats the pin, and switching off beats switching on.",
+      "held": [],
+      "edits": [
+        { "op": "pin", "track_ids": ["a", "b"], "at_ms": 5 },
+        { "op": "exclude", "track_ids": ["a"], "at_ms": 5 },
+        { "op": "switch_on", "clear_exclusions": false, "at_ms": 5 },
+        { "op": "switch_off", "downloaded": "keep", "at_ms": 5 }
+      ],
+      "catalog": ["a", "b", "c"],
+      "wanted": ["b"]
+    },
+    {
+      "name": "remove_all_beats_a_pin_at_its_own_time",
+      "about": "A clear beats the edits it would clear at its own time.",
+      "plan": { "auto": true, "auto_at_ms": 1 },
+      "held": [],
+      "edits": [
+        { "op": "pin", "track_ids": ["a"], "at_ms": 5 },
+        { "op": "switch_off", "downloaded": "remove_all", "at_ms": 5 }
+      ],
+      "catalog": ["a", "b"],
+      "wanted": []
+    },
+    {
+      "name": "include_them_too_beats_an_exclusion_at_its_own_time",
+      "about": "A clear beats the edits it would clear at its own time.",
+      "held": [],
+      "edits": [
+        { "op": "exclude", "track_ids": ["a"], "at_ms": 6 },
+        { "op": "switch_on", "clear_exclusions": true, "at_ms": 6 }
+      ],
+      "catalog": ["a", "b"],
+      "wanted": ["a", "b"]
+    },
+    {
+      "name": "stale_switches_still_clear",
+      "about": "On at 10 with Include them too, off at 5 with Remove all, then off at 20 with Keep and nothing held: only b's pin (after 5) counts.",
+      "held": [],
+      "edits": [
+        { "op": "switch_on", "clear_exclusions": true, "at_ms": 10 },
+        { "op": "switch_off", "downloaded": "remove_all", "at_ms": 5 },
+        { "op": "pin", "track_ids": ["a"], "at_ms": 3 },
+        { "op": "pin", "track_ids": ["b"], "at_ms": 7 },
+        { "op": "exclude", "track_ids": ["c"], "at_ms": 8 },
+        { "op": "switch_off", "downloaded": "keep", "at_ms": 20 }
+      ],
+      "catalog": ["a", "b", "c", "d"],
+      "wanted": ["b"]
     }
   ],
   "hash": [

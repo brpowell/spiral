@@ -40,6 +40,8 @@ pub struct Track {
     /// The track's audio identity: it changes when the audio file changes
     /// outside Spiral, and stays the same when the host writes tags into it.
     /// Opaque: compare it only for equality, never order or parse it.
+    /// Empty from a host too old to send one.
+    #[serde(default)]
     pub audio_version: String,
 }
 
