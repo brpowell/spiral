@@ -52,6 +52,22 @@
 //! (`id = 1`): the library and rev the replica holds; none before the first
 //! snapshot. `tracks.audio_version` is opaque text, compared only for
 //! equality.
+//!
+//! Offline downloads add four tables the device writes itself, never a sync
+//! apply (see [`downloads`] for the rules):
+//!
+//! - `held_files`: each audio file the device holds and has verified: its
+//!   track, audio version, size in bytes, and file name relative to the app's
+//!   downloads folder. Use it to play a held track from its file.
+//! - `held_reported`: the held set as the host last acknowledged it, so the
+//!   next report can be a delta.
+//! - `download_state`: one row (`id = 1`): the download plan last received
+//!   from the host as JSON (`NULL` before the first), and whether the host
+//!   asked for a full inventory.
+//! - `plan_outbox`: plan edits made on the device that the host hasn't
+//!   acknowledged yet, as JSON, in `seq` order.
+
+pub mod downloads;
 
 use crate::ids::{LibraryId, Rev};
 use crate::plan::{plan_sync, ResnapshotReason, SyncAction};
@@ -168,6 +184,28 @@ const MIGRATIONS: &[&str] = &[
     // so the cursor goes too: the next sync takes a snapshot that fills it.
     "ALTER TABLE tracks ADD COLUMN audio_version TEXT NOT NULL DEFAULT '';
      DELETE FROM sync_cursor;",
+    // 3: offline download bookkeeping (see `downloads`). The device writes
+    // these; no sync apply touches them.
+    "CREATE TABLE held_files (
+         track_id TEXT PRIMARY KEY NOT NULL,
+         audio_version TEXT NOT NULL,
+         byte_size INTEGER NOT NULL CHECK (byte_size >= 0),
+         file_name TEXT NOT NULL UNIQUE
+     );
+     CREATE TABLE held_reported (
+         track_id TEXT PRIMARY KEY NOT NULL,
+         audio_version TEXT NOT NULL
+     );
+     CREATE TABLE download_state (
+         id INTEGER PRIMARY KEY CHECK (id = 1),
+         plan_json TEXT,
+         inventory_needed INTEGER NOT NULL DEFAULT 0
+     );
+     INSERT INTO download_state (id) VALUES (1);
+     CREATE TABLE plan_outbox (
+         seq INTEGER PRIMARY KEY AUTOINCREMENT,
+         edit_json TEXT NOT NULL
+     );",
 ];
 
 /// Why the replica couldn't be opened, read or written.
@@ -200,6 +238,21 @@ pub enum ReplicaError {
     NotWal {
         mode: String,
     },
+    /// A downloaded file's size differs from the catalog's. Nothing was
+    /// recorded: delete the file and download it again.
+    SizeMismatch {
+        track_id: String,
+        expected: u64,
+        actual: u64,
+    },
+    /// A download for a track the catalog no longer has (deleted while it
+    /// downloaded). Nothing was recorded: delete the file.
+    NotInCatalog {
+        track_id: String,
+    },
+    /// The host answered a full inventory with `inventory_needed`, which a
+    /// host never does. Nothing was recorded.
+    InventoryRefused,
 }
 
 impl ReplicaError {
@@ -239,6 +292,23 @@ impl fmt::Display for ReplicaError {
             ),
             ReplicaError::NotWal { mode } => {
                 write!(f, "replica database is in {mode} journal mode, not WAL")
+            }
+            ReplicaError::SizeMismatch {
+                track_id,
+                expected,
+                actual,
+            } => write!(
+                f,
+                "download of track {track_id} is {actual} bytes, the catalog says {expected}"
+            ),
+            ReplicaError::NotInCatalog { track_id } => {
+                write!(f, "track {track_id} is not in the catalog")
+            }
+            ReplicaError::InventoryRefused => {
+                write!(
+                    f,
+                    "the host asked for an inventory in answer to an inventory"
+                )
             }
         }
     }

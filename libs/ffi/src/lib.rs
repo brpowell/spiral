@@ -6,6 +6,9 @@
 //! - [`Replica`]: the client's copy of a host's catalog
 //!   (`spiral_sync::replica`). The client fetches sync responses over its own
 //!   transport (it owns the pinned TLS) and hands the bytes here.
+//! - Offline download bookkeeping on the same [`Replica`]: the queue, the
+//!   removals, the files held, the plan outbox and held reports. The app
+//!   downloads and deletes files; Rust decides which and keeps the books.
 //! - Reads for the UI: tracks, playlists, albums and artists, grouped on read
 //!   by `spiral-grouping`. Nothing grouped is stored and no client keeps its
 //!   own copy of a grouping rule.
@@ -14,9 +17,14 @@
 //! one callback interface. Errors come back as [`SpiralError`]; nothing
 //! panics across the boundary on bad input.
 
+mod downloads;
 mod library;
 mod replica;
 
+pub use downloads::{
+    DownloadPlanEdit, DownloadPlanInfo, HeldFile, HeldReportOutcome, HeldReportRequest,
+    PendingRemoval, PlanPatchRequest, QueuedDownload, RemovalReason,
+};
 pub use library::{AlbumInfo, ArtistInfo, ArtistMode, PlaylistInfo, TrackInfo};
 pub use replica::{
     ChangesOutcome, HostState, Replica, ReplicaObserver, ReplicaUpdate, SnapshotReason, SyncAction,
@@ -51,6 +59,22 @@ pub enum SpiralError {
     /// so every replica error has a variant.
     #[error("{message}")]
     CursorMismatch { message: String },
+    /// A downloaded file's size isn't the catalog's. Nothing was recorded:
+    /// delete the file and download it again.
+    #[error("download of track {track_id} is {actual} bytes, the catalog says {expected}")]
+    SizeMismatch {
+        track_id: String,
+        expected: u64,
+        actual: u64,
+    },
+    /// A download for a track deleted from the library meanwhile. Nothing was
+    /// recorded: delete the file.
+    #[error("track {track_id} is not in the catalog")]
+    NotInCatalog { track_id: String },
+    /// The host asked for an inventory in answer to an inventory. Nothing was
+    /// recorded; don't resend it in a loop.
+    #[error("the host asked for an inventory in answer to an inventory")]
+    InventoryRefused,
 }
 
 impl From<spiral_sync::replica::ReplicaError> for SpiralError {
@@ -70,6 +94,17 @@ impl From<spiral_sync::replica::ReplicaError> for SpiralError {
             E::RevOutOfRange(rev) => SpiralError::RevOutOfRange { rev: rev.0 },
             E::UnsupportedSchema { version } => SpiralError::UnsupportedSchema { version },
             E::NotWal { mode } => SpiralError::NotWal { mode },
+            E::SizeMismatch {
+                track_id,
+                expected,
+                actual,
+            } => SpiralError::SizeMismatch {
+                track_id,
+                expected,
+                actual,
+            },
+            E::NotInCatalog { track_id } => SpiralError::NotInCatalog { track_id },
+            E::InventoryRefused => SpiralError::InventoryRefused,
             e @ E::CursorMismatch { .. } => SpiralError::CursorMismatch {
                 message: e.to_string(),
             },

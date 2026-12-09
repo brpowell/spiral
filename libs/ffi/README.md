@@ -28,6 +28,20 @@ Android can use it through Kotlin bindings later.
 
   Display fields are `nil` for the unknown placeholder. Show translated text instead.
   `isUnknown(part:)` tests a key part.
+- Offline download bookkeeping, on the same `Replica`. Swift downloads and deletes files; Rust
+  decides which and keeps the books in the replica file:
+  - Plan: `storeDownloadPlanJson(json:)` for `GET /v1/devices/self/downloads/plan`.
+    `editDownloadPlan(edit:)` (`pin`, `exclude`, `switchOn`, `switchOff`) counts at once in
+    `downloadPlan()` and waits in an outbox; send `pendingPlanPatch()` as the `PATCH` body and hand
+    the answer to `planPatchAnsweredJson(throughSeq:json:)`.
+  - Files: `downloadQueue()` (pins first, then catalog order), `recordDownload(file:)` (checks the
+    catalog size; returns a replaced file to delete), `pendingRemovals()` and
+    `recordRemoval(trackId:)` (returns the file to delete), `recordMissing(trackId:)`,
+    `heldFiles()` and `heldFile(trackId:)` for playback. Delete files after the call that names
+    them, and at launch delete files in the downloads folder that `heldFiles()` doesn't name.
+  - Report: send `nextHeldReport()` as the `PUT /v1/devices/self/downloads` body and hand it back
+    with the answer to `heldReportAnsweredJson(sent:response:)`. On `inventoryNeeded`, send
+    `nextHeldReport()` again: it is now a full inventory.
 - Errors are `SpiralError`. Bad input throws and never panics.
 
 ## Building the XCFramework
@@ -63,7 +77,8 @@ cd libs/ffi/swift && xcodebuild test -scheme SpiralCore \
 ```
 
 The Swift smoke test runs after the script. It opens a replica, applies
-`tests/fixtures/snapshot.json` (the same fixture the Rust tests use) and reads groups. Sync CI runs
+`tests/fixtures/snapshot.json` (the same fixture the Rust tests use), reads groups and runs the
+download bookkeeping once through. Sync CI runs
 the Rust tests only; run the smoke test by hand after changing the bindings.
 
 ## Versions
