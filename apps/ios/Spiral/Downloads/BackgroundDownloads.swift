@@ -146,8 +146,8 @@ final class BackgroundDownloads: NSObject, FileDownloading, URLSessionDownloadDe
     }
 
     /// Cancels everything: the host was forgotten.
-    func cancelAll() {
-        session.getAllTasks { [self] tasks in tasks.forEach { cancel($0) } }
+    func cancelAll() async {
+        for task in await session.allTasks { cancel(task) }
     }
 
     private func cancel(_ task: URLSessionTask) {

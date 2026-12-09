@@ -20,7 +20,14 @@ struct HeldFiles: Sendable {
     let replica: Replica
     let folder: DownloadFolder
 
-    /// One indexed read of the replica, quick enough for the main actor.
+    /// `lookup` on the replica's queue, off the main actor: a replica write
+    /// (a snapshot being applied) would otherwise hold up the UI.
+    func resolve(_ trackId: String, on worker: ReplicaWorker = .shared) async -> Lookup {
+        (try? await worker.run { lookup(trackId) }) ?? .notHeld
+    }
+
+    /// Reads the replica, and writes to it for a missing file: call it off
+    /// the main actor (`resolve`).
     func lookup(_ trackId: String) -> Lookup {
         guard let held = try? replica.heldFile(trackId: trackId) else { return .notHeld }
         if folder.exists(held.fileName) { return .file(folder.file(held.fileName)) }

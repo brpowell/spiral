@@ -21,6 +21,19 @@ actor FakeDownloadHost: DownloadHost {
     /// Answers to held reports, in order; then `ok`.
     var reportAnswers: [String] = []
     var helloError: TransportError?
+    /// While set, `hello` and `reportHeld` wait until `release()`.
+    private var holding = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func hold() { holding = true }
+    func release() {
+        holding = false
+        waiters.forEach { $0.resume() }
+        waiters.removeAll()
+    }
+    private func gate() async {
+        if holding { await withCheckedContinuation { waiters.append($0) } }
+    }
 
     func set(plan: Data, etag: String) {
         self.plan = plan
@@ -31,6 +44,7 @@ actor FakeDownloadHost: DownloadHost {
 
     func hello(deviceName: String, freeBytes: UInt64?) async throws(TransportError) {
         calls.append(.hello(freeBytes: freeBytes))
+        await gate()
         if let helloError { throw helloError }
     }
 
@@ -62,6 +76,7 @@ actor FakeDownloadHost: DownloadHost {
     func reportHeld(_ body: Data) async throws(TransportError) -> Data {
         let inventory = (try? JSONSerialization.jsonObject(with: body) as? [String: Any])?["type"] as? String == "inventory"
         calls.append(.report(inventory: inventory))
+        await gate()
         reports.append(body)
         let status = reportAnswers.isEmpty ? "ok" : reportAnswers.removeFirst()
         return Data(#"{"status":"\#(status)"}"#.utf8)
@@ -246,6 +261,27 @@ final class DownloadEngineTests: XCTestCase {
         XCTAssertEqual(started.map(\.trackId), ["t2"], "a cancelled download isn't a failure")
     }
 
+    func testFailuresInARowPauseAllDownloads() async throws {
+        try pin(["t1", "t2", "t3", "t4", "t5"])
+        let engine = engine()
+        for id in ["t1", "t2", "t3"] { await engine.failed(trackId: id, cancelled: false) }
+        await engine.run(.files)
+        var started = await downloader.started
+        XCTAssertTrue(started.isEmpty, "the host failed 3 in a row: t4 and t5 wait too")
+
+        // Any success lifts it.
+        try arrive("t4")
+        await engine.run(.files)
+        started = await downloader.started
+        XCTAssertEqual(started.map(\.trackId), ["t5"])
+    }
+
+    func testBackoffDoublesToAnHour() {
+        XCTAssertEqual(DownloadEngine.backoffSeconds(1), 60)
+        XCTAssertEqual(DownloadEngine.backoffSeconds(2), 120)
+        XCTAssertEqual(DownloadEngine.backoffSeconds(20), 3600)
+    }
+
     func testDownloadsWaitForFreeSpace() async throws {
         free = DownloadEngine.reserveBytes + 1500
         try pin(["t1", "t2"])
@@ -253,6 +289,115 @@ final class DownloadEngineTests: XCTestCase {
 
         let started = await downloader.started
         XCTAssertEqual(started.map(\.trackId), ["t1"], "t2 would eat into the reserve")
+    }
+
+    func testAFileEventRunsNoPlanSync() async throws {
+        try replica.storeDownloadPlanJson(json: Data(#"{"auto":false}"#.utf8))
+        try pin(["t1", "t2"])
+        try arrive("t1")
+        await engine().run(.files)
+
+        let calls = await host.calls
+        XCTAssertEqual(calls, [.report(inventory: false), .endpoint], "a report, as t1 was recorded, then t2 starts")
+        let started = await downloader.started
+        XCTAssertEqual(started.map(\.trackId), ["t2"])
+    }
+
+    func testARecordPassUsesNoNetwork() async throws {
+        try arrive("t1")
+        await engine().run(.record)
+
+        let calls = await host.calls
+        XCTAssertTrue(calls.isEmpty)
+        XCTAssertNotNil(try replica.heldFile(trackId: "t1"))
+    }
+
+    func testABackgroundLaunchRecordsFilesWithoutWaitingForTheHost() async throws {
+        try replica.storeDownloadPlanJson(json: Data(#"{"auto":false}"#.utf8))
+        try pin(["t1"])
+        try arrive("t1")
+        await host.hold()
+        let engine = engine()
+        let started = ContinuousClock.now
+        await engine.run(.files, waitingAtMost: 0.2)
+
+        XCTAssertLessThan(ContinuousClock.now - started, .seconds(2))
+        XCTAssertNotNil(try replica.heldFile(trackId: "t1"), "recorded before the report")
+        await host.release()
+        await engine.close()
+    }
+
+    // MARK: One pass at a time
+
+    func testEveryRunGetsAPassThatStartedAfterIt() async throws {
+        let engine = engine()
+        let ran = await withTaskGroup(of: Bool.self) { group in
+            for i in 0..<200 {
+                group.addTask(priority: i % 2 == 0 ? .high : .low) {
+                    await engine.run(i % 3 == 0 ? .files : .record)
+                }
+            }
+            var all: [Bool] = []
+            for await result in group { all.append(result) }
+            return all
+        }
+        XCTAssertEqual(ran.count, 200)
+        XCTAssertTrue(ran.allSatisfy { $0 }, "a call returned without a pass after it")
+    }
+
+    func testARunDuringAPassGetsAnotherPass() async throws {
+        await host.hold()
+        let engine = engine()
+        let first = Task { await engine.run() }
+        while await host.calls.isEmpty { await Task.yield() }
+        let second = Task { await engine.run(.record) }
+        while await engine.passes.count < 1 { await Task.yield() }
+        await host.release()
+        let (a, b) = await (first.value, second.value)
+
+        XCTAssertTrue(a)
+        XCTAssertTrue(b)
+        let passes = await engine.passes
+        XCTAssertEqual(passes, [.full, .record])
+    }
+
+    func testClosingStopsThePassUnderWayBeforeReturning() async throws {
+        try pin(["t1"])
+        await host.hold()
+        let engine = engine()
+        let running = Task { await engine.run() }
+        while await host.calls.isEmpty { await Task.yield() }
+
+        let closing = Task { await engine.close() }
+        // The pass is waiting on the host: close can't return until it stops.
+        try await Task.sleep(for: .milliseconds(50))
+        await host.release()
+        await closing.value
+        // What the app does next on Forget host.
+        folder.delete()
+        _ = await running.value
+
+        let ranAgain = await engine.run()
+        XCTAssertFalse(ranAgain, "a closed engine runs nothing")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.root.path(percentEncoded: false)))
+        let started = await downloader.started
+        XCTAssertTrue(started.isEmpty, "nothing started after close")
+    }
+
+    func testANewPairingsDownloadsWaitForTheOldOnesToBeDeleted() async throws {
+        let deleted = Flag()
+        let cleanup = Task<Void, Never> {
+            try? await Task.sleep(for: .milliseconds(100))
+            await deleted.set()
+        }
+        let engine = DownloadEngine(
+            replica: replica, replicaId: "pairing", host: host, downloader: downloader, folder: folder,
+            deviceName: "Test Phone", worker: .shared, etags: ETagStore(defaults: defaults),
+            freeBytes: { 64 << 30 }, after: cleanup)
+        await engine.run()
+
+        let wasDeleted = await deleted.value
+        XCTAssertTrue(wasDeleted, "the pass waited for the old pairing's cleanup")
     }
 
     // MARK: Files
@@ -418,4 +563,9 @@ final class DownloadEngineTests: XCTestCase {
         XCTAssertEqual(json["supports_downloads"] as? Bool, true)
         XCTAssertEqual(json["free_bytes"] as? Int, 42)
     }
+}
+
+private actor Flag {
+    private(set) var value = false
+    func set() { value = true }
 }

@@ -62,7 +62,9 @@ final class LibrarySession {
 
     static let lastSyncedKey = "lastSynced"
 
-    init(host: SavedHost, replica: Replica) {
+    /// `after`: the previous pairing's downloads being deleted; downloads
+    /// wait for it.
+    init(host: SavedHost, replica: Replica, after: Task<Void, Never>? = nil) {
         self.host = host
         self.replica = replica
         transport = HostTransport(host: host)
@@ -73,7 +75,7 @@ final class LibrarySession {
         let session = BackgroundDownloads.shared
         let downloads = DownloadEngine(
             replica: replica, replicaId: host.replicaId, host: transport, downloader: session,
-            deviceName: UIDevice.current.name)
+            deviceName: UIDevice.current.name, after: after)
         self.downloads = downloads
         player = Player(
             transport: transport, artwork: artwork, files: HeldFiles(replica: replica, folder: .standard),
@@ -86,19 +88,20 @@ final class LibrarySession {
         // Syncing after playback ends is one of the times the design asks for.
         player.onEnded = { [weak self] in Task { await self?.sync() } }
         // A held file was missing: download it again.
-        player.onMissingFile = { Task { await downloads.run() } }
+        player.onMissingFile = { Task { await downloads.run(.files) } }
         session.onEvent = { event in
             Task {
                 switch event {
                 case .finished:
-                    await downloads.run()
+                    await downloads.run(.files)
                 case .failed(let download, let cancelled):
                     if let download { await downloads.failed(trackId: download.trackId, cancelled: cancelled) }
-                    await downloads.run()
+                    // Start the next one; no plan sync per failure.
+                    await downloads.run(.files)
                 case .eventsDelivered:
                     // A background launch: record what arrived and start the
-                    // next downloads before iOS suspends the app again.
-                    await downloads.run()
+                    // next downloads, but hand control back to iOS in time.
+                    await downloads.run(.files, waitingAtMost: 8)
                     session.finishedHandlingEvents()
                 }
             }
@@ -135,7 +138,7 @@ final class LibrarySession {
             status = .idle
             lastSynced = .now
             if case .upToDate = result, artworkComplete {} else { prefetchArtwork() }
-            await downloads.run()
+            await downloads.run(.full)
         } catch {
             guard !closed else { return }
             status = Self.status(after: error)
@@ -146,7 +149,7 @@ final class LibrarySession {
             case .busy(let seconds): scheduleRetry(after: seconds)
             default:
                 // Offline: still record files that finished meanwhile.
-                await downloads.run()
+                await downloads.run(.record)
             }
         }
     }
@@ -200,7 +203,10 @@ final class LibrarySession {
     }
 
     /// Stops syncing and listening. The replica closes once nothing holds it.
-    func close() {
+    /// Returns once the download engine has stopped, so the caller can
+    /// delete the downloads without a pass recreating them.
+    @discardableResult
+    func close() -> Task<Void, Never> {
         closed = true
         retry?.cancel()
         prefetch?.cancel()
@@ -208,7 +214,7 @@ final class LibrarySession {
         player.shutdown()
         library.stop()
         let downloads = downloads
-        Task {
+        return Task {
             await engine.cancel()
             await downloads.close()
         }
