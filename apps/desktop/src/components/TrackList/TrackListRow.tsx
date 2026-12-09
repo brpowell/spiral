@@ -9,6 +9,7 @@ import {
 import { DEFAULT_ARTIST_JOIN_DELIMITER } from "@/lib/artists/artistNames";
 import { formatTrackLyricsColumnLabel } from "@/lib/lyrics/lyrics";
 import { formatDateAdded, formatTime } from "@/lib/format/format";
+import { formatStorageSize } from "@/lib/format/formatBytes";
 import {
   formatBitrate,
   formatCodec,
@@ -99,6 +100,8 @@ function cellValue(track: Track, columnId: TrackListColumnId): ReactNode {
       return formatBitrate(track.bitrate) ?? "—";
     case "lyrics":
       return formatTrackLyricsColumnLabel(track.lyricsFormat);
+    case "size":
+      return track.fileSize != null ? formatStorageSize(track.fileSize) : "—";
     default:
       return "—";
   }
@@ -463,7 +466,9 @@ function TrackListRowComponent({
           col.align === "center" && "track-list__cell--center",
           col.align === "right" && "track-list__cell--right",
           col.id === "duration" && "track-list__cell--duration",
-          (col.id === "sampleRate" || col.id === "bitrate") &&
+          (col.id === "sampleRate" ||
+            col.id === "bitrate" ||
+            col.id === "size") &&
             "track-list__cell--duration",
         ]
           .filter(Boolean)

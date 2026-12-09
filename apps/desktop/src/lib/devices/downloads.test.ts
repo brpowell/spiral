@@ -3,8 +3,9 @@ import {
   canRemoveTrack,
   canSendTrack,
   DOWNLOAD_STATUSES,
-  formatStorageSize,
+  isOnDevice,
 } from "./downloads";
+import { formatStorageSize } from "@/lib/format/formatBytes";
 
 describe("formatStorageSize", () => {
   it("uses decimal units, as phones report storage", () => {
@@ -22,5 +23,14 @@ describe("what a selected track can do", () => {
     const remove = DOWNLOAD_STATUSES.filter(canRemoveTrack);
     expect(send).toEqual(["removing", "notDownloaded"]);
     expect(remove).toEqual(["downloaded", "queued", "outOfDate"]);
+  });
+});
+
+describe("isOnDevice", () => {
+  it("is a file on the device now, current or older", () => {
+    expect(DOWNLOAD_STATUSES.filter(isOnDevice)).toEqual([
+      "downloaded",
+      "outOfDate",
+    ]);
   });
 });

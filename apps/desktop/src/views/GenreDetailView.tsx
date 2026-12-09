@@ -48,6 +48,8 @@ interface GenreDetailViewProps {
 
 export function GenreDetailView({ genres, genreKey }: GenreDetailViewProps) {
   const { t } = useTranslation("library");
+  // The page scrolls; the track list virtualizes its rows in it.
+  const scrollRef = useRef<HTMLDivElement>(null);
   const closeGenre = useNavigationStore((s) => s.closeGenre);
   const playTracks = usePlayerStore((s) => s.playTracks);
   const currentTrackId = usePlayerStore((s) => s.currentTrackId);
@@ -107,7 +109,7 @@ export function GenreDetailView({ genres, genreKey }: GenreDetailViewProps) {
 
   return (
     <div className="genre-detail detail-view">
-      <div className="detail-view__body">
+      <div className="detail-view__body" ref={scrollRef}>
         <div className="detail-view__chrome">
           <div className="genre-detail__toolbar">
             <Button
@@ -204,6 +206,7 @@ export function GenreDetailView({ genres, genreKey }: GenreDetailViewProps) {
             presetId="library"
             showAlbumArt
             fillHeight={false}
+            pageScrollRef={scrollRef}
             tracks={tracks}
             selectedTrackIds={selectedTrackIds}
             currentTrackId={currentTrackId}

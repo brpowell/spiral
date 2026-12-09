@@ -14,6 +14,10 @@ pub struct TrackListPreferences {
     pub hidden_columns_by_preset: HashMap<String, Vec<String>>,
     #[serde(default)]
     pub column_order_by_preset: HashMap<String, Vec<String>>,
+    /// Columns added since hidden columns were first saved that these
+    /// preferences already account for, so each is hidden by default once.
+    #[serde(default)]
+    pub seen_columns: Vec<String>,
 }
 
 pub fn preferences_path(app: &AppHandle) -> Result<std::path::PathBuf, String> {

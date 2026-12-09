@@ -66,6 +66,8 @@ export function AlbumDetailView({
   albumKey,
 }: AlbumDetailViewProps) {
   const { t } = useTranslation("library");
+  // The page scrolls; the track lists virtualize their rows in it.
+  const scrollRef = useRef<HTMLDivElement>(null);
   const closeAlbum = useNavigationStore((s) => s.closeAlbum);
   const albumReturnContext = useNavigationStore((s) => s.albumReturnContext);
   const artistBrowseMode = useNavigationStore((s) => s.artistBrowseMode);
@@ -188,6 +190,7 @@ export function AlbumDetailView({
 
   const trackListProps = {
     presetId: "album" as const,
+    pageScrollRef: scrollRef,
     selectedTrackIds,
     currentTrackId,
     playbackState,
@@ -202,7 +205,7 @@ export function AlbumDetailView({
   return (
     <div className="album-detail detail-view">
       {removeDialog}
-      <div className="detail-view__body">
+      <div className="detail-view__body" ref={scrollRef}>
         <div className="detail-view__chrome">
           <div className="album-detail__toolbar">
             <Button

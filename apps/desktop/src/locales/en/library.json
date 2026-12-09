@@ -360,7 +360,8 @@
     "sampleRate": "Sample rate",
     "bitrate": "Bitrate",
     "lyrics": "Lyrics",
-    "source": "Source"
+    "source": "Source",
+    "size": "Size"
   },
   "popularity": {
     "score": "Popularity: {{score}}",
@@ -434,29 +435,7 @@
       "auto": "Download the whole library",
       "autoOnDescription": "Every track stays on this device, except the ones you remove.",
       "autoOffDescription": "Only the tracks you send stay on this device.",
-      "listLabel": "Tracks on this device",
-      "filterLabel": "Filter by status",
-      "all": "All",
-      "status": {
-        "downloaded": "Downloaded",
-        "queued": "Queued",
-        "outOfDate": "Out of date",
-        "removing": "Removing",
-        "notDownloaded": "Not downloaded"
-      },
-      "deletedTrack": "Deleted from your library",
-      "unknownArtist": "Unknown artist",
-      "select": "Select {{title}}",
-      "selected_one": "{{count}} track selected",
-      "selected_other": "{{count}} tracks selected",
-      "send_one": "Download {{count}} track",
-      "send_other": "Download {{count}} tracks",
-      "remove_one": "Remove {{count}} track",
-      "remove_other": "Remove {{count}} tracks",
-      "clearSelection": "Clear selection",
-      "pendingNote": "Queued and removing tracks change on {{name}} the next time it syncs.",
-      "empty": "No tracks to show.",
-      "emptyFiltered": "No tracks with this status.",
+      "empty": "Nothing is on {{name}} yet.",
       "switchOn": {
         "title": "Download the whole library?",
         "body_one": "{{count}} track ({{size}}) will download to {{name}}.",

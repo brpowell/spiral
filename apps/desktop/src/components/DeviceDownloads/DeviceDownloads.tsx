@@ -2,15 +2,13 @@ import {
   useCallback,
   useEffect,
   useId,
-  useRef,
+  useMemo,
   useState,
   type RefObject,
 } from "react";
 import { useTranslation } from "react-i18next";
 import { listen } from "@tauri-apps/api/event";
 import { AlertConfirmation } from "@/components/common/AlertConfirmation/AlertConfirmation";
-import { Badge } from "@/components/common/Badge/Badge";
-import { Button } from "@/components/common/Button/Button";
 import { Checkbox } from "@/components/common/Checkbox/Checkbox";
 import {
   Field,
@@ -19,60 +17,80 @@ import {
   FieldLabel,
 } from "@/components/common/Field/Field";
 import { Switch } from "@/components/common/Switch/Switch";
-import { Tab, TabList, TabPanel, Tabs } from "@/components/common/Tabs/Tabs";
-import { useTrackListVirtualizer } from "@/components/TrackList/useTrackListVirtualizer";
+import { TrackList } from "@/components/TrackList/TrackList";
 import {
-  canRemoveTrack,
-  canSendTrack,
-  DOWNLOAD_STATUSES,
-  formatStorageSize,
-} from "@/lib/devices/downloads";
+  compareTracks,
+  nextSort,
+  type SortState,
+} from "@/components/TrackList/trackListSort";
+import type { TrackListSortField } from "@/components/TrackList/types";
+import { usePopularity } from "@/hooks/usePopularity";
+import { isOnDevice } from "@/lib/devices/downloads";
 import { describeDevicesCommandError } from "@/lib/devices/libraryHost";
+import { formatStorageSize } from "@/lib/format/formatBytes";
+import { POPULARITY_COLUMN_PROFILE } from "@/lib/popularity/profiles";
+import { confirmAndApplyTrackRatings } from "@/lib/tracks/applyTrackRating";
+import type { CanonicalRating } from "@/lib/tracks/trackRating";
 import {
   editDeviceDownloads,
   getDeviceDownloads,
   LIBRARY_HOST_DOWNLOADS_EVENT,
 } from "@/lib/tauri";
+import { usePlayerStore } from "@/store/usePlayerStore";
 import type {
   DeviceDownloads as DeviceDownloadsPage,
   DownloadsEdit,
   DownloadTrack,
   PairedDevice,
   SwitchOnPreview,
-  TrackDownloadStatus,
 } from "@/types/libraryHost";
+import type { Track, TrackId } from "@/types/track";
 import "./DeviceDownloads.css";
 
-/** Rows fetched at a time as the list scrolls. */
-export const DOWNLOADS_PAGE_SIZE = 200;
-const ROW_HEIGHT = 52;
-/** The most pages one read asks for, as the host allows. */
+/** Rows the host returns per range, and ranges per read, as it allows. */
+const PAGE_SIZE = 1000;
 const MAX_RANGES = 64;
-/** Lets the list render rows before it is measured (and in tests). */
-const INITIAL_RECT = { width: 800, height: 800 };
 
 type Summary = Omit<DeviceDownloadsPage, "pages">;
-type Filter = TrackDownloadStatus | "all";
-
-/** A selected track: its status, and the page it was on. */
-interface Selected {
-  status: TrackDownloadStatus;
-  page: number;
-}
 
 interface Loaded {
   summary: Summary;
-  /** Rows by page index. */
-  pages: ReadonlyMap<number, DownloadTrack[]>;
+  /** Every track with its status, in library order. */
+  rows: DownloadTrack[];
 }
 
 /**
- * The downloads part of a device's page: the auto-download switch and the
- * library with each track's status on the device, which the user filters,
- * sends tracks from and removes tracks from. Edits made while the device is
- * away show as queued or removing; a track shows as downloaded only once the
- * device reports it. Reloads whenever the host says a plan or held set
- * changed.
+ * Every track with its status on the device: one read of 64,000 rows, then
+ * more reads for a library bigger than that. Null for a revoked device.
+ */
+export async function readAllDownloads(
+  deviceId: string,
+): Promise<Loaded | null> {
+  const rows: DownloadTrack[] = [];
+  let offset = 0;
+  for (;;) {
+    const answer = await getDeviceDownloads(deviceId, {
+      status: null,
+      ranges: Array.from({ length: MAX_RANGES }, (_, i) => ({
+        offset: offset + i * PAGE_SIZE,
+        limit: PAGE_SIZE,
+      })),
+    });
+    if (answer == null) return null;
+    for (const page of answer.pages) rows.push(...page.tracks);
+    offset += MAX_RANGES * PAGE_SIZE;
+    if (offset >= answer.total) {
+      const { pages: _pages, ...summary } = answer;
+      return { summary, rows };
+    }
+  }
+}
+
+/**
+ * The downloads part of a device's page: the auto-download switch, then the
+ * library tracks on the device, in the standard track list. A track shows
+ * once the device reports it. Reloads whenever the host says a plan or held
+ * set changed.
  *
  * `scrollRef` is the page's scroll container, which the list virtualizes in.
  */
@@ -85,111 +103,42 @@ export function DeviceDownloads({
 }) {
   const { t } = useTranslation("library");
   const switchId = useId();
-  const [filter, setFilter] = useState<Filter>("all");
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [prompt, setPrompt] = useState<"on" | "off" | null>(null);
-  const [selected, setSelected] = useState<ReadonlyMap<string, Selected>>(
-    new Map(),
-  );
+  const [sort, setSort] = useState<SortState>(null);
 
-  // Bumped by each reload and filter change: an older answer is dropped.
-  const generation = useRef(0);
-  const requested = useRef(new Set<string>());
-  const selectedRef = useRef(selected);
-  selectedRef.current = selected;
-  /** The first and last page on screen, as of the last render. */
-  const visibleRef = useRef<[number, number]>([0, 0]);
+  const library = usePlayerStore((s) => s.library);
+  const currentTrackId = usePlayerStore((s) => s.currentTrackId);
+  const playbackState = usePlayerStore((s) => s.playbackState);
+  const selectedTrackIds = usePlayerStore((s) => s.selectedTrackIds);
+  const selectTracksInList = usePlayerStore((s) => s.selectTracksInList);
+  const playTracks = usePlayerStore((s) => s.playTracks);
+  const updateTrackInLibrary = usePlayerStore((s) => s.updateTrackInLibrary);
 
-  const status = filter === "all" ? null : filter;
-  const fetchPages = useCallback(
-    (pages: number[]) =>
-      getDeviceDownloads(device.id, {
-        status,
-        ranges: pages.map((page) => ({
-          offset: page * DOWNLOADS_PAGE_SIZE,
-          limit: DOWNLOADS_PAGE_SIZE,
-        })),
-      }),
-    [device.id, status],
-  );
+  const reload = useCallback(async () => {
+    try {
+      const answer = await readAllDownloads(device.id);
+      // Null: the device was revoked, and the page closes itself.
+      if (answer == null) return;
+      setLoaded(answer);
+      setError(null);
+    } catch (err) {
+      setError(describeDevicesCommandError(err));
+    }
+  }, [device.id]);
 
-  /**
-   * Fetches `pages` in one read and replaces every page with them; the rest
-   * load again as they scroll into view.
-   */
-  const reload = useCallback(
-    async (pages: number[]) => {
-      const mine = ++generation.current;
-      requested.current.clear();
-      try {
-        const answer = await fetchPages(pages);
-        if (mine !== generation.current) return;
-        // Null: the device was revoked, and the page closes itself.
-        if (answer == null) return;
-        const next = new Map<number, DownloadTrack[]>();
-        answer.pages.forEach((page, i) => next.set(pages[i], page.tracks));
-        setLoaded({
-          summary: {
-            auto: answer.auto,
-            counts: answer.counts,
-            total: answer.total,
-            switchOn: answer.switchOn,
-          },
-          pages: next,
-        });
-        setError(null);
-        // A selected track takes its new status, or leaves the selection
-        // when it left the list (its status no longer matches the filter).
-        const now = new Map<string, Selected>();
-        for (const [page, rows] of next) {
-          for (const row of rows) now.set(row.id, { status: row.status, page });
-        }
-        setSelected((current) => {
-          if (current.size === 0) return current;
-          const updated = new Map<string, Selected>();
-          for (const id of current.keys()) {
-            const found = now.get(id);
-            if (found) updated.set(id, found);
-          }
-          return updated;
-        });
-      } catch (err) {
-        if (mine === generation.current) {
-          setError(describeDevicesCommandError(err));
-        }
-      }
-    },
-    [fetchPages],
-  );
-
-  /**
-   * What a reload fetches: the pages on screen, then those holding selected
-   * rows. Never none, so a reload always brings the list back.
-   */
-  const pagesToReload = () => {
-    const [first, last] = visibleRef.current;
-    const pages = new Set<number>();
-    for (let page = first; page <= last; page++) pages.add(page);
-    for (const { page } of selectedRef.current.values()) pages.add(page);
-    return [...pages].slice(0, MAX_RANGES);
-  };
-
-  // A new device or filter starts from the top, with nothing selected.
   useEffect(() => {
-    setSelected(new Map());
-    setLoaded(
-      (current) => current && { summary: current.summary, pages: new Map() },
-    );
-    void reload([0]);
+    setLoaded(null);
+    void reload();
   }, [reload]);
 
-  // The phone reported, or another edit landed: reload what is shown.
+  // The phone reported, or another edit landed.
   useEffect(() => {
     let active = true;
     const unlisten = listen(LIBRARY_HOST_DOWNLOADS_EVENT, () => {
-      if (active) void reload(pagesToReload());
+      if (active) void reload();
     });
     return () => {
       active = false;
@@ -197,66 +146,45 @@ export function DeviceDownloads({
     };
   }, [reload]);
 
-  const listRef = useRef<HTMLDivElement>(null);
-  const total = loaded?.summary.total ?? 0;
-  const virtualizer = useTrackListVirtualizer({
-    enabled: true,
-    count: total,
-    listRef,
-    bodyRef: listRef,
-    scrollRef,
-    estimateSize: ROW_HEIGHT,
-    initialRect: INITIAL_RECT,
-  });
-  const items = virtualizer.getVirtualItems();
-  const firstPage = Math.floor((items[0]?.index ?? 0) / DOWNLOADS_PAGE_SIZE);
-  const lastPage = Math.floor(
-    (items[items.length - 1]?.index ?? 0) / DOWNLOADS_PAGE_SIZE,
+  const libraryById = useMemo(
+    () => new Map(library.map((track) => [track.id, track])),
+    [library],
   );
-  visibleRef.current = [firstPage, lastPage];
 
-  // Fetch the pages scrolled into view.
-  useEffect(() => {
-    if (loaded == null) return;
-    const mine = generation.current;
-    for (let page = firstPage; page <= lastPage; page++) {
-      const key = `${mine}:${page}`;
-      if (loaded.pages.has(page) || requested.current.has(key)) continue;
-      requested.current.add(key);
-      void fetchPages([page])
-        .then((answer) => {
-          if (answer == null || mine !== generation.current) return;
-          setLoaded(
-            (current) =>
-              current && {
-                summary: { ...current.summary, total: answer.total },
-                pages: new Map(current.pages).set(
-                  page,
-                  answer.pages[0]?.tracks ?? [],
-                ),
-              },
-          );
-        })
-        .catch((err: unknown) => {
-          if (mine === generation.current) {
-            setError(describeDevicesCommandError(err));
-          }
-        });
-    }
-  }, [loaded, firstPage, lastPage, fetchPages]);
+  // Library tracks only: one deleted from the library is on its way off.
+  const onDevice = useMemo(
+    () =>
+      loaded?.rows.flatMap((row) => {
+        const track = isOnDevice(row.status)
+          ? libraryById.get(row.id)
+          : undefined;
+        return track ? [track] : [];
+      }) ?? [],
+    [loaded, libraryById],
+  );
 
-  const rowAt = (index: number): DownloadTrack | undefined =>
-    loaded?.pages.get(Math.floor(index / DOWNLOADS_PAGE_SIZE))?.[
-      index % DOWNLOADS_PAGE_SIZE
-    ];
+  const { scores: popularityScores } = usePopularity(
+    POPULARITY_COLUMN_PROFILE,
+    { enabled: sort?.field === "popularity" },
+  );
+
+  const tracks = useMemo(
+    () =>
+      sort
+        ? [...onDevice].sort((a, b) =>
+            compareTracks(a, b, sort.field, sort.dir, popularityScores),
+          )
+        : onDevice,
+    [onDevice, sort, popularityScores],
+  );
+  const trackIds = useMemo(() => tracks.map((track) => track.id), [tracks]);
 
   const edit = async (change: DownloadsEdit) => {
     setBusy(true);
     setError(null);
     try {
       await editDeviceDownloads(device.id, change);
-      setSelected(new Map());
-      await reload(pagesToReload());
+      await reload();
     } catch (err) {
       setError(describeDevicesCommandError(err));
     } finally {
@@ -264,167 +192,84 @@ export function DeviceDownloads({
     }
   };
 
-  const toggleRow = (row: DownloadTrack, index: number, on: boolean) => {
-    setSelected((current) => {
-      const next = new Map(current);
-      const page = Math.floor(index / DOWNLOADS_PAGE_SIZE);
-      if (on) next.set(row.id, { status: row.status, page });
-      else next.delete(row.id);
-      return next;
-    });
-  };
-
-  const toSend = [...selected].filter(([, s]) => canSendTrack(s.status));
-  const toRemove = [...selected].filter(([, s]) => canRemoveTrack(s.status));
-  const summary = loaded?.summary;
-  const counts = summary?.counts;
-  const pending = (counts?.queued ?? 0) + (counts?.removing ?? 0) > 0;
-
-  const list = (
-    <div
-      ref={listRef}
-      className="device-downloads__list"
-      role="list"
-      aria-label={t("library:device.downloads.listLabel")}
-      style={{ height: virtualizer.getTotalSize() }}
-    >
-      {items.map((item) => {
-        const row = rowAt(item.index);
-        return (
-          <div
-            key={item.key}
-            role="listitem"
-            className="device-downloads__row"
-            style={{
-              height: ROW_HEIGHT,
-              transform: `translateY(${item.start - virtualizer.options.scrollMargin}px)`,
-            }}
-          >
-            {row ? (
-              <DownloadRow
-                row={row}
-                checked={selected.has(row.id)}
-                onToggle={(on) => toggleRow(row, item.index, on)}
-              />
-            ) : null}
-          </div>
-        );
-      })}
-    </div>
+  const handleSelectTrack = useCallback(
+    (track: Track, e: React.MouseEvent) =>
+      selectTracksInList(track.id, trackIds, {
+        shiftKey: e.shiftKey,
+        metaKey: e.metaKey || e.ctrlKey,
+      }),
+    [selectTracksInList, trackIds],
   );
+
+  const handlePlayTrack = useCallback(
+    (track: Track) => void playTracks(trackIds, track.id),
+    [playTracks, trackIds],
+  );
+
+  const handleRatingChange = useCallback(
+    (trackId: TrackId, rating: CanonicalRating) => {
+      const track = libraryById.get(trackId);
+      if (!track) return;
+      void confirmAndApplyTrackRatings([track], rating, updateTrackInLibrary);
+    },
+    [libraryById, updateTrackInLibrary],
+  );
+
+  const summary = loaded?.summary;
 
   return (
     <section className="device-downloads">
-      <Field orientation="horizontal">
-        <Switch
-          id={switchId}
-          checked={summary?.auto ?? false}
-          disabled={summary == null || busy}
-          onChange={(e) => setPrompt(e.target.checked ? "on" : "off")}
-        />
-        <FieldContent>
-          <FieldLabel htmlFor={switchId}>
-            {t("library:device.downloads.auto")}
-          </FieldLabel>
-          <FieldDescription>
-            {summary?.auto
-              ? t("library:device.downloads.autoOnDescription")
-              : t("library:device.downloads.autoOffDescription")}
-          </FieldDescription>
-        </FieldContent>
-      </Field>
+      <div className="device-downloads__controls">
+        <Field orientation="horizontal">
+          <Switch
+            id={switchId}
+            checked={summary?.auto ?? false}
+            disabled={summary == null || busy}
+            onChange={(e) => setPrompt(e.target.checked ? "on" : "off")}
+          />
+          <FieldContent>
+            <FieldLabel htmlFor={switchId}>
+              {t("library:device.downloads.auto")}
+            </FieldLabel>
+            <FieldDescription>
+              {summary?.auto
+                ? t("library:device.downloads.autoOnDescription")
+                : t("library:device.downloads.autoOffDescription")}
+            </FieldDescription>
+          </FieldContent>
+        </Field>
 
-      {error ? (
-        <p className="device-downloads__error" role="alert">
-          {error}
-        </p>
-      ) : null}
+        {error ? (
+          <p className="device-downloads__error" role="alert">
+            {error}
+          </p>
+        ) : null}
+      </div>
 
-      {counts ? (
-        <Tabs
-          value={filter}
-          onChange={(value) => setFilter(value as Filter)}
-          variant="underline"
-          className="device-downloads__filter"
-        >
-          <TabList aria-label={t("library:device.downloads.filterLabel")}>
-            <Tab value="all" badge={sumCounts(counts)}>
-              {t("library:device.downloads.all")}
-            </Tab>
-            {DOWNLOAD_STATUSES.map((s) => (
-              <Tab key={s} value={s} badge={counts[s]}>
-                {t(`library:device.downloads.status.${s}`)}
-              </Tab>
-            ))}
-          </TabList>
-
-          <div className="device-downloads__actions" aria-live="polite">
-            {selected.size > 0 ? (
-              <>
-                <span className="device-downloads__selected">
-                  {t("library:device.downloads.selected", {
-                    count: selected.size,
-                  })}
-                </span>
-                {toSend.length > 0 ? (
-                  <Button
-                    variant="primary"
-                    disabled={busy}
-                    onClick={() =>
-                      void edit({
-                        op: "pin",
-                        trackIds: toSend.map(([id]) => id),
-                      })
-                    }
-                  >
-                    {t("library:device.downloads.send", {
-                      count: toSend.length,
-                    })}
-                  </Button>
-                ) : null}
-                {toRemove.length > 0 ? (
-                  <Button
-                    variant="secondary"
-                    disabled={busy}
-                    onClick={() =>
-                      void edit({
-                        op: "exclude",
-                        trackIds: toRemove.map(([id]) => id),
-                      })
-                    }
-                  >
-                    {t("library:device.downloads.remove", {
-                      count: toRemove.length,
-                    })}
-                  </Button>
-                ) : null}
-                <Button variant="ghost" onClick={() => setSelected(new Map())}>
-                  {t("library:device.downloads.clearSelection")}
-                </Button>
-              </>
-            ) : pending ? (
-              <span className="device-downloads__note">
-                {t("library:device.downloads.pendingNote", {
-                  name: device.name,
-                })}
-              </span>
-            ) : null}
-          </div>
-
-          {(["all", ...DOWNLOAD_STATUSES] as const).map((value) => (
-            <TabPanel key={value} value={value}>
-              {total === 0 && loaded?.pages.size ? (
-                <p className="device-downloads__empty">
-                  {filter === "all"
-                    ? t("library:device.downloads.empty")
-                    : t("library:device.downloads.emptyFiltered")}
-                </p>
-              ) : (
-                list
-              )}
-            </TabPanel>
-          ))}
-        </Tabs>
+      {loaded ? (
+        <div className="detail-view__tracks">
+          <TrackList
+            presetId="device"
+            fillHeight={false}
+            pageScrollRef={scrollRef}
+            showAlbumArt
+            tracks={tracks}
+            selectedTrackIds={selectedTrackIds}
+            currentTrackId={currentTrackId}
+            playbackState={playbackState}
+            onSelectTrack={handleSelectTrack}
+            onPlayTrack={handlePlayTrack}
+            onRatingChange={handleRatingChange}
+            sortField={sort?.field}
+            sortDir={sort?.dir}
+            onSort={(field: TrackListSortField) =>
+              setSort((current) => nextSort(current, field))
+            }
+            emptyMessage={t("library:device.downloads.empty", {
+              name: device.name,
+            })}
+          />
+        </div>
       ) : null}
 
       {summary ? (
@@ -454,52 +299,6 @@ export function DeviceDownloads({
         </p>
       </AlertConfirmation>
     </section>
-  );
-}
-
-function sumCounts(counts: Record<TrackDownloadStatus, number>): number {
-  return DOWNLOAD_STATUSES.reduce((sum, s) => sum + counts[s], 0);
-}
-
-function DownloadRow({
-  row,
-  checked,
-  onToggle,
-}: {
-  row: DownloadTrack;
-  checked: boolean;
-  onToggle: (on: boolean) => void;
-}) {
-  const { t } = useTranslation("library");
-  const title = row.title ?? t("library:device.downloads.deletedTrack");
-  const byline = [row.artist ?? t("library:device.downloads.unknownArtist")]
-    .concat(row.album ? [row.album] : [])
-    .join(" · ");
-  return (
-    <>
-      <Checkbox
-        aria-label={t("library:device.downloads.select", { title })}
-        checked={checked}
-        // A deleted track is on its way off already.
-        disabled={row.title == null}
-        onChange={(e) => onToggle(e.target.checked)}
-      />
-      <div className="device-downloads__track">
-        <span className="device-downloads__title">{title}</span>
-        {row.title != null ? (
-          <span className="device-downloads__byline">{byline}</span>
-        ) : null}
-      </div>
-      <span className="device-downloads__size">
-        {row.fileSize != null ? formatStorageSize(row.fileSize) : null}
-      </span>
-      <Badge
-        className={`device-downloads__status device-downloads__status--${row.status}`}
-        variant={row.status === "downloaded" ? "accent" : "neutral"}
-      >
-        {t(`library:device.downloads.status.${row.status}`)}
-      </Badge>
-    </>
   );
 }
 

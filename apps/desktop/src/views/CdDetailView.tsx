@@ -70,6 +70,8 @@ interface CdDetailViewProps {
 }
 
 export function CdDetailView({ driveId, albums, artists }: CdDetailViewProps) {
+  // The page scrolls; the track list virtualizes its rows in it.
+  const scrollRef = useRef<HTMLDivElement>(null);
   const closeCdDrive = useNavigationStore((s) => s.closeCdDrive);
   const cdReturnContext = useNavigationStore((s) => s.cdReturnContext);
   const artistBrowseMode = useNavigationStore((s) => s.artistBrowseMode);
@@ -305,7 +307,7 @@ export function CdDetailView({ driveId, albums, artists }: CdDetailViewProps) {
 
   return (
     <div className="cd-detail detail-view">
-      <div className="detail-view__body">
+      <div className="detail-view__body" ref={scrollRef}>
         <div className="detail-view__chrome">
           {showBack ? (
             <div className="cd-detail__toolbar">
@@ -473,6 +475,7 @@ export function CdDetailView({ driveId, albums, artists }: CdDetailViewProps) {
               <TrackList
                 presetId="cd"
                 fillHeight={false}
+                pageScrollRef={scrollRef}
                 tracks={tracks}
                 selectedTrackIds={selectedTrackIds}
                 currentTrackId={currentTrackId}

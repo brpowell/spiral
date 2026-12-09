@@ -4,6 +4,7 @@ import {
   useMemo,
   useRef,
   type CSSProperties,
+  type RefObject,
 } from "react";
 import { DragDropProvider, type DragEndEvent } from "@dnd-kit/react";
 import { move, arrayMove } from "@dnd-kit/helpers";
@@ -90,6 +91,11 @@ interface TrackListProps {
   cdImportCompletedTrackIds?: ReadonlySet<TrackListId>;
   /** Grow to fill the parent. Use false when the list lives in a page-style scroller. */
   fillHeight?: boolean;
+  /**
+   * With `fillHeight` false: the page's scroll container the list sits in.
+   * Rows then virtualize against it, as they do in a list that scrolls itself.
+   */
+  pageScrollRef?: RefObject<HTMLElement | null>;
 }
 
 interface ResizeHandleProps {
@@ -203,11 +209,14 @@ export function TrackList({
   cdImportingActiveTrackId = null,
   cdImportCompletedTrackIds,
   fillHeight = true,
+  pageScrollRef,
 }: TrackListProps) {
   const listRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLOListElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const headerActionsRef = useRef<HTMLDivElement>(null);
+  // Rows virtualize, and scroll into view, in whatever scrolls vertically.
+  const rowScrollRef = pageScrollRef ?? scrollRef;
 
   const canReorder = reorderable && !!onReorderTracks;
   const useVirtualRows = !canReorder && tracks.length > 40;
@@ -268,7 +277,7 @@ export function TrackList({
     bodyRef,
     estimateSize: rowEstimateSize,
     getItemKey: getVirtualItemKey,
-    scrollRef,
+    scrollRef: rowScrollRef,
   });
 
   const virtualRows = virtualizer.getVirtualItems();
@@ -394,7 +403,7 @@ export function TrackList({
     selectedTrackIds,
     selectionAnchorId,
     bodyRef,
-    scrollContainerRef: scrollRef,
+    scrollContainerRef: rowScrollRef,
     isRowNavigable,
     onSelectRow: handleKeyboardSelectRow,
     onPlayRow: onPlayTrack,

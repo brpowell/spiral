@@ -9,6 +9,8 @@ import {
 import { createRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { editDeviceDownloads, getDeviceDownloads } from "@/lib/tauri";
+import { usePlayerStore } from "@/store/usePlayerStore";
+import type { Track } from "@/types/track";
 import type {
   DeviceDownloads as Page,
   DownloadsQuery,
@@ -17,7 +19,7 @@ import type {
   SwitchOnPreview,
   TrackDownloadStatus,
 } from "@/types/libraryHost";
-import { DeviceDownloads } from "./DeviceDownloads";
+import { DeviceDownloads, readAllDownloads } from "./DeviceDownloads";
 
 const listeners = vi.hoisted(() => new Map<string, () => void>());
 
@@ -61,6 +63,34 @@ function track(
     fileSize: 5_000_000,
     status,
     ...extra,
+  };
+}
+
+/** The library track behind a row, as the player store holds it. */
+function libraryTrack(row: DownloadTrack): Track {
+  return {
+    id: row.id,
+    title: row.title ?? "",
+    artist: row.artist,
+    album: row.album,
+    albumArtist: null,
+    trackNumber: null,
+    totalTracks: null,
+    discNumber: null,
+    totalDiscs: null,
+    year: null,
+    genre: null,
+    durationSeconds: 200,
+    sampleRate: null,
+    bitrate: null,
+    codec: null,
+    filePath: `/music/${row.id}.flac`,
+    artPath: null,
+    dateAdded: "2026-01-01T00:00:00Z",
+    playCount: 0,
+    lastPlayedAt: null,
+    rating: 0,
+    fileSize: row.fileSize,
   };
 }
 
@@ -109,41 +139,15 @@ function fireDownloadsChanged() {
 }
 
 function rowFor(title: string): HTMLElement {
-  return screen.getByText(title).closest('[role="listitem"]') as HTMLElement;
-}
-
-/** Gives the scroller a size, so the virtual list renders its rows. */
-function mockScrollerSize() {
-  const descriptors = (["offsetHeight", "offsetWidth"] as const).map(
-    (name) =>
-      [
-        name,
-        Object.getOwnPropertyDescriptor(HTMLElement.prototype, name),
-      ] as const,
-  );
-  for (const [name, original] of descriptors) {
-    Object.defineProperty(HTMLElement.prototype, name, {
-      configurable: true,
-      get() {
-        if (this.classList.contains("test-scroller")) return 800;
-        return original?.get?.call(this) ?? 0;
-      },
-    });
-  }
-  return () => {
-    for (const [name, original] of descriptors) {
-      if (original)
-        Object.defineProperty(HTMLElement.prototype, name, original);
-    }
-  };
+  return screen
+    .getAllByText(title)[0]
+    .closest('[role="option"]') as HTMLElement;
 }
 
 describe("DeviceDownloads", () => {
-  let restoreScroller: () => void;
-  afterEach(() => restoreScroller());
+  afterEach(() => usePlayerStore.setState({ library: [] }));
 
   beforeEach(() => {
-    restoreScroller = mockScrollerSize();
     listeners.clear();
     rows = [
       track("a", "downloaded"),
@@ -151,8 +155,13 @@ describe("DeviceDownloads", () => {
       track("c", "notDownloaded"),
       track("d", "notDownloaded"),
       track("e", "removing"),
+      track("f", "outOfDate"),
       track("gone", "removing", { title: null, artist: null, album: null }),
     ];
+    // The deleted track isn't in the library.
+    usePlayerStore.setState({
+      library: rows.filter((row) => row.title != null).map(libraryTrack),
+    });
     auto = false;
     switchOn = {
       excluded: 37,
@@ -169,126 +178,79 @@ describe("DeviceDownloads", () => {
     vi.mocked(editDeviceDownloads).mockResolvedValue(true);
   });
 
-  it("lists every track with its status on the device", async () => {
+  it("lists only the tracks on the device, in the track list", async () => {
     renderPage();
     expect(await screen.findByText("Song a")).toBeInTheDocument();
-    expect(
-      within(rowFor("Song a")).getByText("Downloaded"),
-    ).toBeInTheDocument();
-    expect(within(rowFor("Song b")).getByText("Queued")).toBeInTheDocument();
-    expect(
-      within(rowFor("Song c")).getByText("Not downloaded"),
-    ).toBeInTheDocument();
-    // A track deleted from the library that the phone still holds.
-    expect(
-      within(rowFor("Deleted from your library")).getByText("Removing"),
-    ).toBeInTheDocument();
+    // An older version is still on the phone until it syncs.
+    expect(screen.getByText("Song f")).toBeInTheDocument();
+    // Not there yet, never sent, on its way off, or deleted from the library.
+    for (const title of ["Song b", "Song c", "Song d", "Song e"]) {
+      expect(screen.queryByText(title)).toBeNull();
+    }
+    expect(screen.getAllByRole("option")).toHaveLength(2);
+    // Size is a column, read from the library track.
+    expect(within(rowFor("Song a")).getByText("5 MB")).toBeInTheDocument();
+    // No status column, check column or tabs.
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(screen.queryByRole("tab")).toBeNull();
     expect(screen.getByRole("switch")).not.toBeChecked();
   });
 
-  it("filters by status", async () => {
+  it("says when nothing is on the device", async () => {
+    rows = [track("c", "notDownloaded")];
     renderPage();
-    await screen.findByText("Song a");
-    fireEvent.click(screen.getByRole("tab", { name: /Not downloaded/ }));
-    await waitFor(() => expect(screen.queryByText("Song a")).toBeNull());
-    expect(screen.getByText("Song c")).toBeInTheDocument();
-    expect(screen.getByText("Song d")).toBeInTheDocument();
-    expect(getDeviceDownloads).toHaveBeenLastCalledWith("phone", {
-      status: "notDownloaded",
-      ranges: [{ offset: 0, limit: 200 }],
-    });
-  });
-
-  it("shows the list when the phone reports before a new filter's answer", async () => {
-    renderPage();
-    await screen.findByText("Song a");
-    // Hold the filter's first answer until after the event's reload.
-    let release!: () => void;
-    const held = new Promise<void>((resolve) => (release = resolve));
-    vi.mocked(getDeviceDownloads).mockImplementationOnce(async (_id, query) => {
-      await held;
-      return answer(query);
-    });
-    fireEvent.click(screen.getByRole("tab", { name: /Not downloaded/ }));
-    fireDownloadsChanged();
-    expect(await screen.findByText("Song c")).toBeInTheDocument();
-    await act(async () => release());
-    expect(screen.getByText("Song d")).toBeInTheDocument();
-    expect(screen.queryByText("Song a")).toBeNull();
-  });
-
-  it("clears the selection when the filter changes", async () => {
-    renderPage();
-    fireEvent.click(await screen.findByLabelText("Select Song a"));
-    expect(screen.getByText("1 track selected")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("tab", { name: /Not downloaded/ }));
-    fireEvent.click(await screen.findByLabelText("Select Song c"));
-    expect(screen.getByText("1 track selected")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /Remove/ })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Download 1 track" }));
-    expect(editDeviceDownloads).toHaveBeenCalledWith("phone", {
-      op: "pin",
-      trackIds: ["c"],
-    });
-  });
-
-  it("drops a selected track that leaves the filtered list", async () => {
-    renderPage();
-    await screen.findByText("Song a");
-    fireEvent.click(screen.getByRole("tab", { name: /Not downloaded/ }));
-    fireEvent.click(await screen.findByLabelText("Select Song c"));
-    fireEvent.click(screen.getByLabelText("Select Song d"));
-    // Sent from elsewhere: c is queued now, so it leaves this filter.
-    rows = rows.map((row) =>
-      row.id === "c" ? { ...row, status: "queued" } : row,
-    );
-    fireDownloadsChanged();
-    await waitFor(() => expect(screen.queryByText("Song c")).toBeNull());
-    expect(screen.getByText("1 track selected")).toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: "Download 1 track" }),
+      await screen.findByText("Nothing is on Kitchen iPhone yet."),
     ).toBeInTheDocument();
   });
 
-  it("sends selected tracks as one batch", async () => {
-    renderPage();
-    fireEvent.click(await screen.findByLabelText("Select Song c"));
-    fireEvent.click(screen.getByLabelText("Select Song d"));
-    // Sending a track on its way off keeps it.
-    fireEvent.click(screen.getByLabelText("Select Song e"));
-    rows = rows.map((row) =>
-      ["c", "d"].includes(row.id) ? { ...row, status: "queued" } : row,
+  it("virtualizes a long list in the page's scroller", async () => {
+    rows = Array.from({ length: 500 }, (_, i) =>
+      track(String(i), "downloaded"),
     );
-    fireEvent.click(screen.getByRole("button", { name: "Download 3 tracks" }));
-    expect(editDeviceDownloads).toHaveBeenCalledWith("phone", {
-      op: "pin",
-      trackIds: ["c", "d", "e"],
-    });
-    // Queued until the phone confirms it.
-    await waitFor(() =>
-      expect(within(rowFor("Song c")).getByText("Queued")).toBeInTheDocument(),
+    usePlayerStore.setState({ library: rows.map(libraryTrack) });
+    // An 800px page: only the rows in view (and a few past) render.
+    const sizes = (["offsetHeight", "offsetWidth"] as const).map(
+      (name) =>
+        [
+          name,
+          Object.getOwnPropertyDescriptor(HTMLElement.prototype, name),
+        ] as const,
     );
-    expect(screen.queryByRole("button", { name: /Download/ })).toBeNull();
+    for (const [name, original] of sizes) {
+      Object.defineProperty(HTMLElement.prototype, name, {
+        configurable: true,
+        get() {
+          if (this.classList.contains("test-scroller")) return 800;
+          return original?.get?.call(this) ?? 0;
+        },
+      });
+    }
+    try {
+      renderPage();
+      expect(await screen.findByText("Song 0")).toBeInTheDocument();
+      const shown = screen.getAllByRole("option").length;
+      expect(shown).toBeGreaterThan(0);
+      expect(shown).toBeLessThan(100);
+    } finally {
+      for (const [name, original] of sizes) {
+        if (original)
+          Object.defineProperty(HTMLElement.prototype, name, original);
+      }
+    }
   });
 
-  it("removes tracks, whether auto-download is on or off", async () => {
-    auto = true;
-    renderPage();
-    fireEvent.click(await screen.findByLabelText("Select Song a"));
-    fireEvent.click(screen.getByLabelText("Select Song b"));
-    expect(screen.queryByRole("button", { name: /Download/ })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Remove 2 tracks" }));
-    expect(editDeviceDownloads).toHaveBeenCalledWith("phone", {
-      op: "exclude",
-      trackIds: ["a", "b"],
+  it("reads a library bigger than one read in several", async () => {
+    rows = Array.from({ length: 64_001 }, (_, i) =>
+      track(String(i), "notDownloaded"),
+    );
+    const all = await readAllDownloads("phone");
+    expect(all?.rows).toHaveLength(64_001);
+    expect(getDeviceDownloads).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(getDeviceDownloads).mock.calls[1][1].ranges[0]).toEqual({
+      offset: 64_000,
+      limit: 1000,
     });
-  });
-
-  it("can't select a deleted track", async () => {
-    renderPage();
-    expect(
-      await screen.findByLabelText("Select Deleted from your library"),
-    ).toBeDisabled();
   });
 
   describe("switching on", () => {
@@ -393,25 +355,17 @@ describe("DeviceDownloads", () => {
 
   it("updates live when the phone reports", async () => {
     renderPage();
-    await screen.findByText("Song b");
+    await screen.findByText("Song a");
     rows = rows.map((row) =>
-      row.id === "b" ? { ...row, status: "downloaded" } : row,
+      row.id === "b"
+        ? { ...row, status: "downloaded" }
+        : row.id === "a"
+          ? { ...row, status: "removing" }
+          : row,
     );
     fireDownloadsChanged();
-    await waitFor(() =>
-      expect(
-        within(rowFor("Song b")).getByText("Downloaded"),
-      ).toBeInTheDocument(),
-    );
-  });
-
-  it("says when changes wait for the phone to sync", async () => {
-    renderPage();
-    expect(
-      await screen.findByText(
-        "Queued and removing tracks change on Kitchen iPhone the next time it syncs.",
-      ),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("Song b")).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText("Song a")).toBeNull());
   });
 
   it("shows a failed edit", async () => {
@@ -420,8 +374,9 @@ describe("DeviceDownloads", () => {
       message: "disk full",
     });
     renderPage();
-    fireEvent.click(await screen.findByLabelText("Select Song c"));
-    fireEvent.click(screen.getByRole("button", { name: "Download 1 track" }));
+    fireEvent.click(await screen.findByRole("switch"));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Turn on" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("disk full");
   });
 });
