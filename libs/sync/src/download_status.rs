@@ -44,6 +44,57 @@ pub fn download_status(
     }
 }
 
+/// How much of a group (an album, a playlist) is downloaded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GroupCoverage {
+    /// Every track is [`Downloaded`](DownloadStatus::Downloaded). Never for
+    /// an empty group.
+    All,
+    /// Some tracks are downloaded, not all.
+    Some,
+    /// No track is downloaded (or the group is empty).
+    None,
+}
+
+/// A group's tracks by download status, for its Download and Remove
+/// download actions: offer Download while `wanted < tracks`, and Remove
+/// download while `wanted > 0` or `held > 0`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct GroupDownloadStatus {
+    pub tracks: u32,
+    /// [`Downloaded`](DownloadStatus::Downloaded).
+    pub downloaded: u32,
+    /// Wanted on the device: downloaded, queued or out of date.
+    pub wanted: u32,
+    /// On the device now, wanted or not: downloaded, out of date or removing.
+    pub held: u32,
+}
+
+impl GroupDownloadStatus {
+    /// Counts the statuses of a group's tracks.
+    pub fn of(statuses: impl IntoIterator<Item = DownloadStatus>) -> GroupDownloadStatus {
+        use DownloadStatus::*;
+        let mut group = GroupDownloadStatus::default();
+        for status in statuses {
+            group.tracks += 1;
+            group.downloaded += u32::from(status == Downloaded);
+            group.wanted += u32::from(matches!(status, Downloaded | Queued | OutOfDate));
+            group.held += u32::from(matches!(status, Downloaded | OutOfDate | Removing));
+        }
+        group
+    }
+
+    /// All, some or none of the tracks downloaded.
+    pub fn coverage(&self) -> GroupCoverage {
+        match self.downloaded {
+            0 => GroupCoverage::None,
+            n if n == self.tracks => GroupCoverage::All,
+            _ => GroupCoverage::Some,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -105,5 +156,30 @@ mod tests {
         assert_eq!(status("e", Some("1")), DownloadStatus::Downloaded);
         assert_eq!(status("f", Some("1")), DownloadStatus::Queued);
         assert_eq!(status("d", Some("1")), DownloadStatus::Removing);
+    }
+
+    #[test]
+    fn groups_count_and_cover() {
+        use DownloadStatus::*;
+        let empty = GroupDownloadStatus::of([]);
+        assert_eq!(empty.coverage(), GroupCoverage::None);
+        let all = GroupDownloadStatus::of([Downloaded, Downloaded]);
+        assert_eq!(all.coverage(), GroupCoverage::All);
+        let mixed =
+            GroupDownloadStatus::of([Downloaded, Queued, OutOfDate, Removing, NotDownloaded]);
+        assert_eq!(
+            mixed,
+            GroupDownloadStatus {
+                tracks: 5,
+                downloaded: 1,
+                wanted: 3,
+                held: 3,
+            }
+        );
+        assert_eq!(mixed.coverage(), GroupCoverage::Some);
+        assert_eq!(
+            GroupDownloadStatus::of([Queued, Removing]).coverage(),
+            GroupCoverage::None
+        );
     }
 }

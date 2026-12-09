@@ -18,9 +18,11 @@ Android can use it through Kotlin bindings later.
 - `setObserver(observer:)`: hears each apply that wrote something, after it commits and after the
   replica is unlocked, so the observer may read. Don't apply from inside it.
 - Reads, grouped on every call and never stored:
-  - `tracks()` returns each track with its album key, album-artist key and performer keys.
+  - `tracks()` returns each track with its album key, album-artist key, performer keys and
+    `audioVersion`.
   - `playlists()` returns each playlist with its track ids in order.
   - `albums()` returns albums with their track ids in album order and the front image.
+  - `albumTrackIds(albumKey:)` and `playlistTrackIds(playlistId:)` return one group's track ids.
   - `artists(mode:)` returns artists with their track ids, plus their album keys. Tracks go
     album by album, as on the desktop: by album title (code point order, unknown first), then
     album key so same-titled albums stay apart, then disc, track number and title. Re-sort the
@@ -42,6 +44,11 @@ Android can use it through Kotlin bindings later.
   - Report: send `nextHeldReport()` as the `PUT /v1/devices/self/downloads` body and hand it back
     with the answer to `heldReportAnsweredJson(sent:response:)`. On `inventoryNeeded`, send
     `nextHeldReport()` again: it is now a full inventory.
+  - Status for the UI: `downloadStatuses()` maps every track that is downloaded, queued, removing
+    or out of date to its status in one read (pending edits included); a track not in the map is
+    not downloaded. `groupDownloadStatus(statuses:)` counts an album's or playlist's statuses
+    (downloaded, wanted, held, and all/some/none). `switchOnPreview()` gives the track count and
+    sizes for the auto-download confirmation, with the excluded tracks apart.
 - Errors are `SpiralError`. Bad input throws and never panics.
 
 ## Building the XCFramework

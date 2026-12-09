@@ -291,6 +291,46 @@ final class DownloadEngineTests: XCTestCase {
         XCTAssertEqual(started.map(\.trackId), ["t1"], "t2 would eat into the reserve")
     }
 
+    func testTheEngineSaysWhenItIsPausedForSpace() async throws {
+        free = DownloadEngine.reserveBytes + 500
+        try pin(["t1"])
+        let engine = engine()
+        let states = StateLog()
+        await engine.observe { states.append($0) }
+        await engine.run()
+
+        var paused = await engine.pausedForSpace
+        XCTAssertTrue(paused)
+        XCTAssertEqual(states.all.last, DownloadEngine.State(pausedForSpace: true))
+        let started = await downloader.started
+        XCTAssertTrue(started.isEmpty)
+
+        // Room again: the next pass starts it and the pause ends.
+        free = 64 << 30
+        let roomy = self.engine()
+        await roomy.observe { states.append($0) }
+        await roomy.run(.files)
+        paused = await roomy.pausedForSpace
+        XCTAssertFalse(paused)
+        XCTAssertEqual(states.all.last, DownloadEngine.State(pausedForSpace: false))
+        let startedNow = await downloader.started
+        XCTAssertEqual(startedNow.map(\.trackId), ["t1"])
+    }
+
+    func testANewPassClearsThePauseWhenNothingIsQueued() async throws {
+        free = DownloadEngine.reserveBytes + 500
+        try pin(["t1"])
+        let engine = engine()
+        await engine.run()
+        var paused = await engine.pausedForSpace
+        XCTAssertTrue(paused)
+
+        try replica.editDownloadPlan(edit: .exclude(trackIds: ["t1"]))
+        await engine.run(.files)
+        paused = await engine.pausedForSpace
+        XCTAssertFalse(paused)
+    }
+
     func testAFileEventRunsNoPlanSync() async throws {
         try replica.storeDownloadPlanJson(json: Data(#"{"auto":false}"#.utf8))
         try pin(["t1", "t2"])
@@ -568,4 +608,13 @@ final class DownloadEngineTests: XCTestCase {
 private actor Flag {
     private(set) var value = false
     func set() { value = true }
+}
+
+/// States an engine told, in order.
+final class StateLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var states: [DownloadEngine.State] = []
+
+    func append(_ state: DownloadEngine.State) { lock.withLock { states.append(state) } }
+    var all: [DownloadEngine.State] { lock.withLock { states } }
 }

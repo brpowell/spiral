@@ -9,7 +9,7 @@ private func track(_ id: String) -> TrackInfo {
         id: id, title: id, artist: nil, album: nil, albumArtist: nil, trackNumber: nil, totalTracks: nil,
         discNumber: nil, totalDiscs: nil, year: nil, genre: nil, durationSeconds: nil, sampleRate: nil,
         bitrate: nil, codec: nil, dateAdded: "2024-01-01T00:00:00Z", albumKey: "", albumArtistKey: "",
-        performerKeys: [], frontArtwork: nil)
+        performerKeys: [], frontArtwork: nil, audioVersion: "1")
 }
 
 /// A seeded generator, so shuffles repeat.

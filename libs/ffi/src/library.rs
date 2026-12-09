@@ -65,6 +65,9 @@ pub struct TrackInfo {
     pub performer_keys: Vec<String>,
     /// The hash of its own front image, if it has one.
     pub front_artwork: Option<String>,
+    /// Its audio file's version: opaque, compared only for equality. It
+    /// changes when the file changes outside Spiral.
+    pub audio_version: String,
 }
 
 /// One playlist and its tracks.
@@ -261,6 +264,7 @@ fn track_info(track: Track, front: Option<&str>) -> TrackInfo {
         bitrate: track.bitrate,
         codec: track.codec,
         date_added: track.date_added,
+        audio_version: track.audio_version,
     }
 }
 
@@ -335,6 +339,30 @@ impl Replica {
     pub fn albums(&self) -> Result<Vec<AlbumInfo>, SpiralError> {
         let (tracks, links) = self.with(|r| Ok((r.read_tracks()?, r.read_track_artwork()?)))?;
         Ok(albums(&tracks, &links))
+    }
+
+    /// The track ids of one album, in album order; empty when no album has
+    /// the key. Groups the whole catalog, as `albums()` does.
+    pub fn album_track_ids(&self, album_key: String) -> Result<Vec<String>, SpiralError> {
+        let tracks = self.with(|r| r.read_tracks())?;
+        let tags: Vec<Tags> = tracks.iter().map(Tags).collect();
+        Ok(group_albums(&tags)
+            .into_iter()
+            .find(|a| a.key == album_key)
+            .map(|a| a.tracks.iter().map(|&i| tracks[i].id.clone()).collect())
+            .unwrap_or_default())
+    }
+
+    /// The track ids of one playlist, in playlist order (a track listed
+    /// twice is here twice); empty when there is no such playlist.
+    pub fn playlist_track_ids(&self, playlist_id: String) -> Result<Vec<String>, SpiralError> {
+        let mut entries: Vec<_> = self
+            .with(|r| r.read_playlist_tracks())?
+            .into_iter()
+            .filter(|e| e.playlist_id == playlist_id)
+            .collect();
+        entries.sort_by(|a, b| (&a.position, &a.track_id).cmp(&(&b.position, &b.track_id)));
+        Ok(entries.into_iter().map(|e| e.track_id).collect())
     }
 
     /// Every image the library shows, by hash, once each and sorted: track

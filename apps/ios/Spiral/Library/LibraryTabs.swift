@@ -26,9 +26,11 @@ struct LibraryTabs: View {
                 .miniPlayer(session: session) { showsNowPlaying = true }
                 .tabItem { Label("Computer", systemImage: "desktopcomputer") }
         }
+        .environment(session.downloadsModel)
         .sheet(isPresented: $showsNowPlaying) {
             NowPlayingView(player: session.player, library: session.library, hostName: session.host.hostName)
                 .environment(\.artworkStore, session.artwork)
+                .environment(session.downloadsModel)
         }
     }
 }

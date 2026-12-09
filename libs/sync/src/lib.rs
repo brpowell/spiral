@@ -36,7 +36,7 @@ mod records;
 #[cfg(feature = "client")]
 pub mod replica;
 
-pub use download_status::{download_status, DownloadStatus};
+pub use download_status::{download_status, DownloadStatus, GroupCoverage, GroupDownloadStatus};
 pub use downloads::{
     wanted_set, DownloadPlan, EditTimeMs, HeldDelta, HeldInventory, HeldReport, HeldReportResponse,
     HeldSet, HeldTrack, OverrideState, PlanEdit, PlanPatch, SwitchOffChoice, TrackOverride,

@@ -39,6 +39,8 @@ final class LibrarySession {
     /// Set while covers are downloading after a sync.
     private(set) var artworkProgress: ArtworkProgress?
     let library: LibraryModel
+    /// Download statuses, progress and the plan, for the controls.
+    let downloadsModel: DownloadsModel
     let artwork: ArtworkStore
     let player: Player
 
@@ -77,6 +79,28 @@ final class LibrarySession {
             replica: replica, replicaId: host.replicaId, host: transport, downloader: session,
             deviceName: UIDevice.current.name, after: after)
         self.downloads = downloads
+        let downloadsModel = DownloadsModel(replica: replica) { kick in
+            switch kick {
+            case .planEdited:
+                // Start at once: PATCH the edit, then download or delete.
+                await downloads.run(.full)
+            case .cellularChanged:
+                // Requests carry the setting from when they started.
+                await session.cancelAll()
+                await downloads.run(.files)
+            }
+        }
+        self.downloadsModel = downloadsModel
+        library.onTracksChanged = { Task { await downloadsModel.reload() } }
+        Task {
+            await downloads.observe { state in
+                Task { @MainActor in await downloadsModel.engineChanged(state) }
+            }
+            await downloadsModel.reload()
+        }
+        session.onProgress = { progress in
+            Task { @MainActor in downloadsModel.progressed(progress) }
+        }
         player = Player(
             transport: transport, artwork: artwork, files: HeldFiles(replica: replica, folder: .standard),
             artworkHash: { library.artwork(for: $0) })
@@ -92,10 +116,14 @@ final class LibrarySession {
         session.onEvent = { event in
             Task {
                 switch event {
-                case .finished:
+                case .finished(let download):
+                    await downloadsModel.ended(download.trackId)
                     await downloads.run(.files)
                 case .failed(let download, let cancelled):
-                    if let download { await downloads.failed(trackId: download.trackId, cancelled: cancelled) }
+                    if let download {
+                        await downloadsModel.ended(download.trackId)
+                        await downloads.failed(trackId: download.trackId, cancelled: cancelled)
+                    }
                     // Start the next one; no plan sync per failure.
                     await downloads.run(.files)
                 case .eventsDelivered:

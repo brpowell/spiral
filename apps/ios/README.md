@@ -99,8 +99,11 @@ plays to its end), one pass:
 5. Cancels downloads no longer wanted and starts the next ones in queue order, at most 3 at once,
    leaving 1 GiB free.
 
-Files download on a background `URLSession` (`Downloads/BackgroundDownloads.swift`), Wi-Fi only
-(`allowsCellularAccess` is off until there's a setting), with the bearer token on each request.
+Files download on a background `URLSession` (`Downloads/BackgroundDownloads.swift`), with the
+bearer token on each request. Each request's `allowsCellularAccess` and
+`allowsExpensiveNetworkAccess` follow "Download over Cellular" (off by default, in user defaults);
+Low Data Mode is always respected. Changing the setting cancels the downloads in flight and starts
+them again under it.
 Its delegate checks the host's key against the pin saved in the Keychain, as `PinningDelegate`
 does, and that holds when iOS relaunches the app in the background to deliver the session's
 events: the app delegate recreates the session at launch, the pin is read at each challenge, and a
@@ -115,13 +118,25 @@ version, and streams otherwise. A held file missing from disk is recorded with `
 streamed, and downloaded again. A downloaded track starts without waiting for the host, and keeps
 playing if the host can't be reached for the tracks after it.
 
-There are no download controls yet. Debug builds read `SPIRAL_DEBUG_DOWNLOADS` at launch and make
-one plan edit as a tap would (`pin:<n>` or `exclude:<n>` for the first n tracks by id, `auto`,
-`off-keep`, `off-remove`); the next sync PATCHes it to the host:
+### Controls
 
-```bash
-SIMCTL_CHILD_SPIRAL_DEBUG_DOWNLOADS=pin:5 xcrun simctl launch booted com.spiralpowered.music
-```
+`DownloadsModel` (`Downloads/DownloadsModel.swift`) is what the controls read and call. It holds
+each track's status from `downloadStatuses()`, reloaded after every engine pass, every catalog
+change and every edit; per-track progress from the session's `didWriteData` (told at most once a
+percent); the auto switch; the space held files use; and whether the engine is paused for space.
+Each control edits the plan through the replica, then runs a full engine pass, so the edit is
+PATCHed and downloads start at once:
+
+- Download pins the tracks; Remove Download excludes them, with auto-download on or off. Both are
+  in a track row's context menu and swipe actions, in an album's or playlist's toolbar menu, and
+  in the context menu of album and playlist cells (`Downloads/DownloadControls.swift`).
+- A track row shows a small icon: downloaded, waiting, downloading (a ring with its progress),
+  out of date or removing; nothing when not downloaded.
+- The Computer tab has a Downloads section: the auto-download switch, "Download over Cellular",
+  space used, songs waiting, and "Paused: not enough space" when the next file would leave less
+  than 1 GiB free. Switching on confirms with the song count, size and free space, and names the
+  songs removed earlier with an unchecked "Include them too". Switching off asks "Keep Downloaded
+  Files" (the default) or "Remove All".
 
 Logs are under the `downloads` category:
 

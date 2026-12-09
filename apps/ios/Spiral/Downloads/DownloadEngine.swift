@@ -35,7 +35,9 @@ protocol DownloadHost: Sendable {
 ///    inventory when the host asks), the plan edits not yet sent, then the
 ///    plan itself, revalidated with its `ETag`. The held set goes first so
 ///    a switch-off with Keep pins what the phone holds now.
-/// 5. Downloads start in queue order, at most `maxInFlight` at once.
+/// 5. Downloads start in queue order, at most `maxInFlight` at once, and
+///    never into the last `reserveBytes` of free space: the engine is then
+///    `pausedForSpace` until a later pass finds room.
 ///
 /// A download event runs a lighter `.files` pass (steps 1–3, a report if
 /// anything changed, and 5), never the plan sync, and a background launch
@@ -89,6 +91,12 @@ actor DownloadEngine {
     private var failuresInARow = 0
     /// No download starts before this, after `hostFailureLimit` failures in a row.
     private var hostBackoff: (count: Int, until: ContinuousClock.Instant)?
+    /// The next download in the queue doesn't fit in the free space above
+    /// `reserveBytes`. Set by each pass that gets to starting downloads.
+    private(set) var pausedForSpace = false
+    /// Told after each pass, on the engine's actor: what's held or wanted
+    /// may have changed.
+    private var onPass: (@Sendable (State) -> Void)?
     /// Passes started, by kind, for tests.
     private(set) var passes: [Pass] = []
     private let log = Logger(subsystem: "com.spiralpowered.music", category: "downloads")
@@ -119,6 +127,16 @@ actor DownloadEngine {
         self.now = now
     }
 
+    /// What the UI shows of the engine, after a pass.
+    struct State: Equatable, Sendable {
+        var pausedForSpace: Bool
+    }
+
+    /// Sets what to tell after each pass.
+    func observe(_ onPass: (@Sendable (State) -> Void)?) {
+        self.onPass = onPass
+    }
+
     /// Runs a pass, or joins the one running and has it go again. Returns
     /// once a pass of at least `kind` has started after this call and ended:
     /// true then, false if the engine is closed.
@@ -137,6 +155,7 @@ actor DownloadEngine {
             while let next = pending, !closed {
                 pending = nil
                 await pass(next)
+                if !closed { onPass?(State(pausedForSpace: pausedForSpace)) }
             }
             // In the same actor turn as the loop's last check: a call after
             // this starts a new task instead of joining a finished one.
@@ -385,17 +404,20 @@ actor DownloadEngine {
         let next = queue.filter { item in
             !busy.contains(item.trackId) && (backoff[item.trackId].map { $0.until <= at } ?? true)
         }
+        if next.isEmpty { pausedForSpace = false }
         let slots = Self.maxInFlight - inFlight.count
         guard slots > 0, !next.isEmpty else { return }
         if let hostBackoff, hostBackoff.until > at { return }
         let endpoint: (base: URL, token: String)
         do throws(TransportError) { endpoint = try await host.downloadEndpoint() } catch { return }
         var free = freeBytes()
+        pausedForSpace = false
         for item in next.prefix(slots) {
             guard !closed else { return }
             if let size = item.fileSize, let room = free {
                 guard room > size + Self.reserveBytes else {
                     log.info("downloads: paused, \(room) bytes free")
+                    pausedForSpace = true
                     return
                 }
                 free = room - size

@@ -63,6 +63,9 @@ final class LibraryModel {
     private(set) var hasLibrary = false
     private(set) var readError: String?
 
+    /// Told when an apply changed tracks: download statuses follow the catalog.
+    var onTracksChanged: (() -> Void)?
+
     var artistMode: ArtistMode = .discography {
         didSet { if artistMode != oldValue { reload(.artists) } }
     }
@@ -91,7 +94,9 @@ final class LibraryModel {
     }
 
     func replicaChanged(_ update: ReplicaUpdate) {
-        reload(LibraryLists.affected(by: update))
+        let lists = LibraryLists.affected(by: update)
+        reload(lists)
+        if lists.contains(.tracks) { onTracksChanged?() }
     }
 
     /// A track's own front image, else its album's.

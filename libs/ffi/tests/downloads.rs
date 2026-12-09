@@ -160,3 +160,80 @@ fn switching_on_and_off_from_the_device() {
         "keep"
     );
 }
+
+#[test]
+fn statuses_groups_and_the_switch_on_preview() {
+    use spiral_core::{group_download_status, DownloadStatus, GroupCoverage};
+    let (_dir, r) = synced();
+    r.store_download_plan_json(br#"{"auto":false}"#.to_vec())
+        .unwrap();
+    assert!(r.download_statuses().unwrap().is_empty());
+    assert!(r.tracks().unwrap().iter().all(|t| t.audio_version == "1"));
+
+    // Download the album Homogenic: its tracks queue at once.
+    let homogenic = r
+        .albums()
+        .unwrap()
+        .into_iter()
+        .find(|a| a.title.as_deref() == Some("Homogenic"))
+        .unwrap();
+    let ids = r.album_track_ids(homogenic.key.clone()).unwrap();
+    assert_eq!(ids, homogenic.track_ids);
+    assert!(r.album_track_ids("nope".into()).unwrap().is_empty());
+    r.edit_download_plan(DownloadPlanEdit::Pin {
+        track_ids: ids.clone(),
+    })
+    .unwrap();
+    r.record_download(file("t2", 1000)).unwrap();
+    let statuses = r.download_statuses().unwrap();
+    assert_eq!(statuses.len(), 3);
+    assert_eq!(statuses["t2"], DownloadStatus::Downloaded);
+    assert_eq!(statuses["t1"], DownloadStatus::Queued);
+    let of = |ids: &[String]| {
+        group_download_status(
+            ids.iter()
+                .map(|id| {
+                    statuses
+                        .get(id)
+                        .copied()
+                        .unwrap_or(DownloadStatus::NotDownloaded)
+                })
+                .collect(),
+        )
+    };
+    let album = of(&ids);
+    assert_eq!(
+        (album.tracks, album.downloaded, album.wanted, album.held),
+        (3, 1, 3, 1)
+    );
+    assert_eq!(album.coverage, GroupCoverage::Some);
+
+    // The playlist, in its own order: t4 then t1.
+    let mix = r.playlist_track_ids("p1".into()).unwrap();
+    assert_eq!(mix, ["t4", "t1"]);
+    assert!(r.playlist_track_ids("nope".into()).unwrap().is_empty());
+    let playlist = of(&mix);
+    assert_eq!(playlist.coverage, GroupCoverage::None);
+    assert_eq!(playlist.wanted, 1);
+
+    // Remove download on the album, then the switch-on preview names it.
+    r.edit_download_plan(DownloadPlanEdit::Exclude {
+        track_ids: ids.clone(),
+    })
+    .unwrap();
+    assert_eq!(
+        r.download_statuses().unwrap()["t2"],
+        DownloadStatus::Removing
+    );
+    let preview = r.switch_on_preview().unwrap();
+    assert_eq!(preview.tracks, 2);
+    assert_eq!(preview.bytes, 2000);
+    assert_eq!(preview.bytes_to_download, 2000);
+    let mut excluded = preview.excluded.clone();
+    let mut expected = ids.clone();
+    excluded.sort();
+    expected.sort();
+    assert_eq!(excluded, expected);
+    assert_eq!(preview.excluded_bytes, 3000);
+    assert_eq!(preview.excluded_bytes_to_download, 2000);
+}
