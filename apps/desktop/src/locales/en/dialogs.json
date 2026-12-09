@@ -88,5 +88,35 @@
       "save": "Save",
       "saveDontAsk": "Save, don't ask again"
     }
+  },
+  "connectDevice": {
+    "title": "Connect a device",
+    "scanTitle": "Scan the code",
+    "instructions": "Open Spiral on your phone or tablet, on the same network as this computer, and scan this code.",
+    "qrLabel": "Connection code",
+    "opening": "Making a code…",
+    "finishing": "Finishing…",
+    "prompt": "Pair “<name></name>”?",
+    "approveTitle": "Approve the connection",
+    "approveHint": "Verify the code here matches the one on your device. Decline the pairing if it doesn't.",
+    "checkCodeLabel": "Code on your device: {{digits}}",
+    "answerWithin": "Answer within {{time}}",
+    "approve": "Approve",
+    "decline": "Decline",
+    "retry": {
+      "notConfirmed": "The device wasn't approved in time, scan the new code to try again.",
+      "deviceLeft": "The device stopped waiting. Scan the new code to try again.",
+      "declined": "You declined the device. Scan the new code to connect another.",
+      "contested": "Another device used this code. Scan the new code to try again."
+    },
+    "closed": {
+      "expired": "The code expired before a device used it.",
+      "declined": "You declined the device.",
+      "notConfirmed": "The device wasn't paired because nobody answered in time.",
+      "deviceLeft": "The device stopped waiting before it was paired.",
+      "contested": "Another device used the code, so nothing was paired.",
+      "failed": "Spiral couldn't save the device. Try again.",
+      "hostStopped": "The code stopped working because devices can no longer connect."
+    }
   }
 }

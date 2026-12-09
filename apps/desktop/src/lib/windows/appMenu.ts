@@ -15,6 +15,8 @@ export interface AppMenuHandlers {
   refreshLibraryMetadata: () => void;
   fetchMissingLyrics: () => void;
   newPlaylist: () => void;
+  /** File → Connect a Device; only in builds that ship Settings › Devices. */
+  connectDevice?: () => void;
   openPreferences: () => void;
   checkForUpdates: () => void;
   openAbout: () => void;
@@ -147,15 +149,28 @@ export async function setupAppMenu(
     action: handlers.fetchMissingLyrics,
   });
 
+  const fileItems = [
+    addToLibrary,
+    newPlaylist,
+    fileSeparator,
+    refreshLibraryMetadata,
+    fetchMissingLyrics,
+  ];
+  if (handlers.connectDevice) {
+    fileItems.push(
+      await PredefinedMenuItem.new({ item: "Separator" }),
+      await MenuItem.new({
+        id: "connect-device",
+        text: t("menus:file.connectDevice"),
+        enabled,
+        action: handlers.connectDevice,
+      }),
+    );
+  }
+
   const fileSubmenu = await Submenu.new({
     text: t("menus:bar.file"),
-    items: [
-      addToLibrary,
-      newPlaylist,
-      fileSeparator,
-      refreshLibraryMetadata,
-      fetchMissingLyrics,
-    ],
+    items: fileItems,
   });
 
   const undo = await PredefinedMenuItem.new({ item: "Undo" });

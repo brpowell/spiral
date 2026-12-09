@@ -35,6 +35,14 @@ import { usePlaylistStore } from "./store/usePlaylistStore";
 import { useArtistImageStore } from "./store/useArtistImageStore";
 import { useGenreBackgroundStore } from "./store/useGenreBackgroundStore";
 import { setupAppMenu, type AppMenuHandlers } from "./lib/windows/appMenu";
+import { useDevicesAvailable } from "./store/useDevicesAvailableStore";
+import {
+  closeConnectDevice,
+  openConnectDevice,
+  useConnectDeviceStore,
+} from "./store/useConnectDeviceStore";
+import { refreshPairedDevices } from "./store/usePairedDevicesStore";
+import { ConnectDeviceDialog } from "./components/ConnectDeviceDialog/ConnectDeviceDialog";
 import { resetOnboardingCompleted } from "./lib/onboardingPreferences";
 import { toggleStubLocaleAndReload } from "./lib/i18n/appLocale";
 import { t } from "./lib/i18n/i18n";
@@ -85,6 +93,8 @@ function App() {
   const setPreferencesOpen = useLibrarySettingsStore(
     (s) => s.setPreferencesOpen,
   );
+  const devicesAvailable = useDevicesAvailable();
+  const connectDeviceOpen = useConnectDeviceStore((s) => s.open);
   const applyAutomaticChecksEnabled = useUpdaterStore(
     (s) => s.applyAutomaticChecksEnabled,
   );
@@ -123,6 +133,7 @@ function App() {
       fetchMissingLyrics();
     },
     newPlaylist: () => openPlaylistEditor("new"),
+    ...(devicesAvailable ? { connectDevice: openConnectDevice } : {}),
     openPreferences: () => setPreferencesOpen(true),
     checkForUpdates: () => {
       void useUpdaterStore.getState().checkForUpdates({ reason: "manual" });
@@ -275,7 +286,13 @@ function App() {
     // menuHandlers is a fresh object each render; store actions in the dep list
     // are stable and cover the callbacks that actually change.
     // eslint-disable-next-line react-hooks/exhaustive-deps -- avoid rebinding the native menu every render
-  }, [addToLibrary, openPlaylistEditor, setPreferencesOpen, onboardingOpen]);
+  }, [
+    addToLibrary,
+    openPlaylistEditor,
+    setPreferencesOpen,
+    devicesAvailable,
+    onboardingOpen,
+  ]);
 
   // Native setAsAppMenu accelerators don't apply under custom chrome.
   useEffect(() => {
@@ -351,6 +368,13 @@ function App() {
       <PlaylistEditorModal />
       <ImportDropZone />
       <PreferencesModal />
+      {devicesAvailable ? (
+        <ConnectDeviceDialog
+          open={connectDeviceOpen}
+          onClose={closeConnectDevice}
+          onDevicesChanged={() => void refreshPairedDevices()}
+        />
+      ) : null}
       <ImportChoiceModal />
       <ImportDedupeModal />
       <ConvertConfirmModal />

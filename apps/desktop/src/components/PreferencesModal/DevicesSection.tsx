@@ -27,13 +27,13 @@ import {
 } from "@/components/common/Field/Field";
 import { Switch } from "@/components/common/Switch/Switch";
 import { IconSmartphone } from "@/components/icons";
-import { ConnectDeviceDialog } from "./ConnectDeviceDialog";
-import { DeviceName } from "./DeviceName";
+import { DeviceName } from "@/components/DeviceName/DeviceName";
 import {
   startConnectedDevices,
   useConnectedDevicesStore,
   useIsDeviceConnected,
 } from "@/store/useConnectedDevicesStore";
+import { openConnectDevice } from "@/store/useConnectDeviceStore";
 import "./DevicesSection.css";
 
 /**
@@ -52,7 +52,6 @@ export function DevicesSection() {
   const [toggling, setToggling] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [revoking, setRevoking] = useState<PairedDevice | null>(null);
-  const [connecting, setConnecting] = useState(false);
   const running = status?.running ?? false;
   const starting =
     status != null && status.enabled && !status.running && !status.error;
@@ -170,7 +169,7 @@ export function DevicesSection() {
           disabled={!running}
           onClick={() => {
             setError(null);
-            setConnecting(true);
+            openConnectDevice();
           }}
         >
           {t("preferences:devices.connectDevice")}
@@ -202,12 +201,6 @@ export function DevicesSection() {
           {error}
         </p>
       ) : null}
-
-      <ConnectDeviceDialog
-        open={connecting}
-        onClose={() => setConnecting(false)}
-        onDevicesChanged={() => void loadDevices()}
-      />
 
       <AlertConfirmation
         open={revoking != null}

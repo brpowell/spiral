@@ -9,6 +9,11 @@ import {
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { LibraryHostStatus, PairedDevice } from "@/types/libraryHost";
 import { resetConnectedDevicesForTests } from "@/store/useConnectedDevicesStore";
+import {
+  closeConnectDevice,
+  useConnectDeviceStore,
+} from "@/store/useConnectDeviceStore";
+import { ConnectDeviceDialog } from "@/components/ConnectDeviceDialog/ConnectDeviceDialog";
 import { DevicesSection } from "./DevicesSection";
 
 const tauri = vi.hoisted(() => ({
@@ -89,8 +94,25 @@ function emitStatus(status: LibraryHostStatus) {
   act(() => handler({ payload: status }));
 }
 
+/** The app-wide dialog, as `App` mounts it beside Preferences. */
+function AppConnectDeviceDialog() {
+  const open = useConnectDeviceStore((state) => state.open);
+  return (
+    <ConnectDeviceDialog
+      open={open}
+      onClose={closeConnectDevice}
+      onDevicesChanged={() => {}}
+    />
+  );
+}
+
 async function renderSection() {
-  render(<DevicesSection />);
+  render(
+    <>
+      <DevicesSection />
+      <AppConnectDeviceDialog />
+    </>,
+  );
   // Loaded once the switch is usable.
   await waitFor(() =>
     expect(
@@ -113,6 +135,7 @@ describe("DevicesSection", () => {
     tauri.revokePairedDevice.mockResolvedValue(true);
     tauri.getConnectedDevices.mockResolvedValue({ connected: [] });
     resetConnectedDevicesForTests();
+    closeConnectDevice();
   });
 
   it("is off by default, with only the switch to say so", async () => {
@@ -247,13 +270,16 @@ describe("DevicesSection", () => {
       await screen.findByRole("img", { name: "Connection code" }),
     ).toBeInTheDocument();
 
-    // The device pairs; the list reloads with it.
+    // The device pairs; the host says the list changed, and it reloads.
     tauri.listPairedDevices.mockResolvedValue([neverSeen]);
     const handler = events.handlers.get("library-host://pairing");
     act(() =>
       handler?.({
         payload: { generation: 1, state: "closed", reason: "paired" },
       }),
+    );
+    act(() =>
+      events.handlers.get("library-host://devices")?.({ payload: null }),
     );
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     const list = await screen.findByRole("list", { name: "Paired devices" });
