@@ -1,6 +1,6 @@
--- Generated from the desktop app's fresh schema (version 11). Do not edit;
+-- Generated from the desktop app's fresh schema (version 12). Do not edit;
 -- regenerate with: cargo test --lib generate_host_schema_fixture -- --ignored (from apps/desktop/src-tauri)
-PRAGMA user_version = 11;
+PRAGMA user_version = 12;
 CREATE TABLE musicbrainz_entities (
   kind TEXT NOT NULL,
   mbid TEXT NOT NULL,
@@ -172,7 +172,7 @@ CREATE TABLE "tracks" (
             album_artist_mbids TEXT,
             missing_since TEXT,
             file_size INTEGER,
-            file_mtime_ms INTEGER,
+            file_mtime_ms INTEGER, audio_version INTEGER NOT NULL DEFAULT 1,
             UNIQUE (source_id, rel_path)
         );
 CREATE TABLE "playlists" (
@@ -209,12 +209,6 @@ CREATE TABLE playlist_artwork (
         );
 CREATE INDEX idx_playlist_artwork_hash ON playlist_artwork(artwork_hash);
 CREATE TRIGGER change_log_tracks_insert AFTER INSERT ON tracks
-            BEGIN UPDATE library_meta SET rev = rev + 1;
-                DELETE FROM change_log WHERE entity = 'track' AND entity_id = NEW.id;
-                INSERT INTO change_log (rev, entity, entity_id, op)
-                    SELECT rev, 'track', NEW.id, 'upsert' FROM library_meta; END;
-CREATE TRIGGER change_log_tracks_update AFTER UPDATE ON tracks
-            WHEN OLD.title IS NOT NEW.title OR OLD.artist IS NOT NEW.artist OR OLD.album IS NOT NEW.album OR OLD.album_artist IS NOT NEW.album_artist OR OLD.track_number IS NOT NEW.track_number OR OLD.total_tracks IS NOT NEW.total_tracks OR OLD.disc_number IS NOT NEW.disc_number OR OLD.total_discs IS NOT NEW.total_discs OR OLD.year IS NOT NEW.year OR OLD.genre IS NOT NEW.genre OR OLD.duration_seconds IS NOT NEW.duration_seconds OR OLD.sample_rate IS NOT NEW.sample_rate OR OLD.bitrate IS NOT NEW.bitrate OR OLD.codec IS NOT NEW.codec OR OLD.rating IS NOT NEW.rating OR OLD.recording_mbid IS NOT NEW.recording_mbid OR OLD.release_mbid IS NOT NEW.release_mbid OR OLD.artist_mbids IS NOT NEW.artist_mbids OR OLD.album_artist_mbids IS NOT NEW.album_artist_mbids OR OLD.file_size IS NOT NEW.file_size OR OLD.file_mtime_ms IS NOT NEW.file_mtime_ms
             BEGIN UPDATE library_meta SET rev = rev + 1;
                 DELETE FROM change_log WHERE entity = 'track' AND entity_id = NEW.id;
                 INSERT INTO change_log (rev, entity, entity_id, op)
@@ -304,5 +298,27 @@ CREATE TRIGGER change_log_genre_settings_delete AFTER DELETE ON genre_settings
                 DELETE FROM change_log WHERE entity = 'genre_setting' AND entity_id = OLD.genre_key;
                 INSERT INTO change_log (rev, entity, entity_id, op)
                     SELECT rev, 'genre_setting', OLD.genre_key, 'delete' FROM library_meta; END;
+CREATE TRIGGER change_log_tracks_update AFTER UPDATE ON tracks
+            WHEN OLD.title IS NOT NEW.title OR OLD.artist IS NOT NEW.artist
+              OR OLD.album IS NOT NEW.album OR OLD.album_artist IS NOT NEW.album_artist
+              OR OLD.track_number IS NOT NEW.track_number
+              OR OLD.total_tracks IS NOT NEW.total_tracks
+              OR OLD.disc_number IS NOT NEW.disc_number OR OLD.total_discs IS NOT NEW.total_discs
+              OR OLD.year IS NOT NEW.year OR OLD.genre IS NOT NEW.genre
+              OR OLD.duration_seconds IS NOT NEW.duration_seconds
+              OR OLD.sample_rate IS NOT NEW.sample_rate OR OLD.bitrate IS NOT NEW.bitrate
+              OR OLD.codec IS NOT NEW.codec OR OLD.rating IS NOT NEW.rating
+              OR OLD.recording_mbid IS NOT NEW.recording_mbid
+              OR OLD.release_mbid IS NOT NEW.release_mbid
+              OR OLD.artist_mbids IS NOT NEW.artist_mbids
+              OR OLD.album_artist_mbids IS NOT NEW.album_artist_mbids
+              OR OLD.file_size IS NOT NEW.file_size OR OLD.file_mtime_ms IS NOT NEW.file_mtime_ms
+              OR OLD.audio_version IS NOT NEW.audio_version
+            BEGIN
+                UPDATE library_meta SET rev = rev + 1;
+                DELETE FROM change_log WHERE entity = 'track' AND entity_id = NEW.id;
+                INSERT INTO change_log (rev, entity, entity_id, op)
+                    SELECT rev, 'track', NEW.id, 'upsert' FROM library_meta;
+            END;
 -- The change log triggers read and bump this row's rev.
 INSERT INTO library_meta (id, library_id, rev) VALUES (1, '018d0000-0000-7000-8000-00000000f1f0', 0);

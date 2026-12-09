@@ -50,7 +50,8 @@
 //! Art link tables carry the image's registry fields (`artwork_hash`, `mime`,
 //! `width`, `height`, `byte_size`) inline. `sync_cursor` has at most one row
 //! (`id = 1`): the library and rev the replica holds; none before the first
-//! snapshot.
+//! snapshot. `tracks.audio_version` is opaque text, compared only for
+//! equality.
 
 use crate::ids::{LibraryId, Rev};
 use crate::plan::{plan_sync, ResnapshotReason, SyncAction};
@@ -163,6 +164,10 @@ const MIGRATIONS: &[&str] = &[
          background_start TEXT,
          background_end TEXT
      );",
+    // 2: each track's audio version. Rows synced before it have none (''),
+    // so the cursor goes too: the next sync takes a snapshot that fills it.
+    "ALTER TABLE tracks ADD COLUMN audio_version TEXT NOT NULL DEFAULT '';
+     DELETE FROM sync_cursor;",
 ];
 
 /// Why the replica couldn't be opened, read or written.
@@ -630,6 +635,7 @@ static TRACKS: Table = Table {
         "album_artist_mbids",
         "file_size",
         "file_mtime_ms",
+        "audio_version",
     ],
 };
 
@@ -837,6 +843,7 @@ fn upsert_track(conn: &Connection, t: &Track) -> Result<()> {
             serde_json::to_string(&t.album_artist_mbids)?,
             t.file_size,
             t.file_mtime_ms,
+            t.audio_version,
         ],
     )
 }
@@ -943,6 +950,7 @@ fn track(r: &Row) -> Result<Track> {
         album_artist_mbids: serde_json::from_str(&r.get::<_, String>(19)?)?,
         file_size: r.get(20)?,
         file_mtime_ms: r.get(21)?,
+        audio_version: r.get(22)?,
     })
 }
 
