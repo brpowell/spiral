@@ -16,11 +16,12 @@ bindgen = ["uniffi/cli"]
 spiral-grouping = { path = "../grouping" }
 # Clients link the protocol and the replica only, never the host readers.
 spiral-sync = { path = "../sync", features = ["client"] }
+# Request bodies for the download endpoints. Already linked through spiral-sync's `client`.
+serde_json = "1"
 thiserror = "2"
 uniffi = { workspace = true }
 
 [dev-dependencies]
-serde_json = "1"
 tempfile = "3"
 
 [lib]

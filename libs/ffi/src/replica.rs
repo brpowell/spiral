@@ -196,6 +196,15 @@ impl Replica {
         Ok(f(&lock(&self.inner))?)
     }
 
+    /// Runs `f` with the replica locked for writing. Download bookkeeping
+    /// only: catalog applies go through `apply`, which tells the observer.
+    pub(crate) fn with_mut<T>(
+        &self,
+        f: impl FnOnce(&mut sync_replica::Replica) -> Result<T, ReplicaError>,
+    ) -> Result<T, SpiralError> {
+        Ok(f(&mut lock(&self.inner))?)
+    }
+
     /// Runs an apply, then tells the observer about the update `update_of`
     /// finds in its result, unless that update wrote nothing.
     fn apply<T>(

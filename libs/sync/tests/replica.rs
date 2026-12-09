@@ -742,6 +742,10 @@ fn a_replica_from_before_audio_versions_takes_a_snapshot() {
         let conn = Connection::open(&path).unwrap();
         conn.execute_batch(
             "ALTER TABLE tracks DROP COLUMN audio_version;
+             DROP TABLE held_files;
+             DROP TABLE held_reported;
+             DROP TABLE download_state;
+             DROP TABLE plan_outbox;
              PRAGMA user_version = 1;",
         )
         .unwrap();
