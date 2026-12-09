@@ -1,10 +1,13 @@
 import SpiralCore
 import SwiftUI
+import UIKit
 
 @main
 struct SpiralApp: App {
-    @State private var app = AppModel()
+    @UIApplicationDelegateAdaptor private var delegate: AppDelegate
     @Environment(\.scenePhase) private var scenePhase
+
+    private var app: AppModel { delegate.app }
 
     var body: some Scene {
         WindowGroup {
@@ -13,7 +16,40 @@ struct SpiralApp: App {
         .onChange(of: scenePhase) { _, phase in
             // At launch too: the scene becomes active once.
             if phase == .active { app.becameActive() }
+            if phase == .background { BackgroundRefresh.schedule() }
         }
+    }
+}
+
+/// Owns the app model, so it exists when iOS launches the app in the
+/// background with no scene (to deliver finished downloads), and hands the
+/// download session's events to it.
+final class AppDelegate: NSObject, UIApplicationDelegate {
+    @MainActor lazy var app = AppModel()
+
+    func application(
+        _ application: UIApplication,
+        didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+    ) -> Bool {
+        // The session before the background session, so iOS's events find
+        // the download engine waiting.
+        _ = app
+        _ = BackgroundDownloads.shared
+        BackgroundRefresh.register { [weak self] in await self?.app.refresh() }
+        return true
+    }
+
+    func application(
+        _ application: UIApplication,
+        handleEventsForBackgroundURLSession identifier: String,
+        completionHandler: @escaping () -> Void
+    ) {
+        guard identifier == BackgroundDownloads.identifier else {
+            completionHandler()
+            return
+        }
+        nonisolated(unsafe) let completion = completionHandler
+        BackgroundDownloads.shared.handleEvents { completion() }
     }
 }
 

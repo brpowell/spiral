@@ -5,8 +5,9 @@ import OSLog
 import SpiralCore
 import UIKit
 
-/// Plays a queue of tracks streamed from the paired host, in the background
-/// too, with the lock screen's controls. One per library session.
+/// Plays a queue of tracks, from the downloaded file when the phone holds
+/// one and streamed from the paired host otherwise, in the background too,
+/// with the lock screen's controls. One per library session.
 @MainActor
 @Observable
 final class Player {
@@ -24,8 +25,13 @@ final class Player {
 
     /// Called when the host refuses this device's token while streaming.
     var onUnauthorized: (() -> Void)?
+    /// Called when the last item of the queue has played to its end.
+    var onEnded: (() -> Void)?
+    /// Called when a held file was missing from disk (and recorded so).
+    var onMissingFile: (() -> Void)?
 
     private let transport: HostTransport
+    private let files: HeldFiles?
     private let artwork: ArtworkStore
     private let artworkHash: @MainActor (TrackInfo) -> String?
     private let player = AVQueuePlayer()
@@ -37,6 +43,13 @@ final class Player {
     private var lostBase: URL?
     /// Each queued item's place in the queue's play order.
     private var positions: [ObjectIdentifier: Int] = [:]
+    /// The queued items that play a downloaded file.
+    private var localItems: Set<ObjectIdentifier> = []
+    /// Tracks whose downloaded file failed to play: they stream instead,
+    /// until the next queue.
+    private var streamOnly: Set<String> = []
+    /// The position whose item is being looked up to queue next.
+    private var preparing: Int?
     /// What the stream loader last reported for each track.
     private var streamFailures: [String: StreamFailure] = [:]
     /// Bumped by every load, so a slow one never replaces a newer one.
@@ -57,8 +70,12 @@ final class Player {
 
     private static let log = Logger(subsystem: "com.spiralpowered.music", category: "playback")
 
-    init(transport: HostTransport, artwork: ArtworkStore, artworkHash: @escaping @MainActor (TrackInfo) -> String?) {
+    init(
+        transport: HostTransport, artwork: ArtworkStore, files: HeldFiles? = nil,
+        artworkHash: @escaping @MainActor (TrackInfo) -> String?
+    ) {
         self.transport = transport
+        self.files = files
         self.artwork = artwork
         self.artworkHash = artworkHash
         player.automaticallyWaitsToMinimizeStalling = true
@@ -76,6 +93,7 @@ final class Player {
     func play(_ tracks: [TrackInfo], startingAt start: Int?, shuffled: Bool = false) {
         guard !closed, let queue = PlayQueue(tracks: tracks, start: start, shuffled: shuffled) else { return }
         self.queue = queue
+        streamOnly.removeAll()
         load(at: 0, autoplay: true)
     }
 
@@ -182,36 +200,69 @@ final class Player {
         updateNowPlaying()
         let lost = lostBase
         lostBase = nil
+        let trackId = queue.current.id
         loading = Task { [weak self] in
             guard let self else { return }
+            // A downloaded track starts at once, without the host; the
+            // stream loader for the tracks after it comes when the host
+            // answers.
+            let file = await source(trackId)
+            guard generation == self.generation, !closed else { return }
+            if let file { start(endpoint: nil, file: file, at: seconds, autoplay: autoplay, generation: generation) }
             if let lost { await transport.forget(base: lost) }
             let endpoint: AudioEndpoint
             do throws(TransportError) {
                 endpoint = try await transport.audioEndpoint()
             } catch {
-                guard generation == self.generation else { return }
+                guard generation == self.generation, file == nil else { return }
                 if let failure = PlaybackFailure(error) { fail(failure) }
                 return
             }
             guard generation == self.generation, !closed else { return }
-            start(endpoint: endpoint, at: seconds, autoplay: autoplay, generation: generation)
+            if file != nil {
+                attachLoader(endpoint, generation: generation)
+                queueNext()
+            } else {
+                start(endpoint: endpoint, file: nil, at: seconds, autoplay: autoplay, generation: generation)
+            }
         }
     }
 
-    private func start(endpoint: AudioEndpoint, at seconds: Double, autoplay: Bool, generation: Int) {
+    /// The downloaded file to play for a track, or nil to stream it. Looked
+    /// up off the main actor; a held file missing from disk is recorded so
+    /// it downloads again.
+    private func source(_ trackId: String) async -> URL? {
+        guard let files, !streamOnly.contains(trackId) else { return nil }
+        switch await files.resolve(trackId) {
+        case .file(let url): return url
+        case .missing:
+            onMissingFile?()
+            return nil
+        case .notHeld: return nil
+        }
+    }
+
+    /// Makes the stream loader for `endpoint`.
+    private func attachLoader(_ endpoint: AudioEndpoint, generation: Int) {
         // Failures are tagged with the load that made the loader: one still
         // on its way from an earlier loader must not stop this one.
-        let loader = StreamLoaderDelegate(loader: StreamLoader(
+        loader = StreamLoaderDelegate(loader: StreamLoader(
             fetcher: PinnedAudioFetcher(endpoint: endpoint),
             onFailure: { [weak self] track, failure in
                 Task { @MainActor in self?.streamFailed(track, failure, generation: generation) }
             }))
-        self.loader = loader
         streamBase = endpoint.base
         streamFailures.removeAll()
+    }
+
+    /// Queues the current track (from `file` when downloaded) and the one
+    /// after, starting `seconds` in. Without an endpoint only downloaded
+    /// tracks can be queued.
+    private func start(endpoint: AudioEndpoint?, file: URL?, at seconds: Double, autoplay: Bool, generation: Int) {
+        if let endpoint { attachLoader(endpoint, generation: generation) }
         guard let queue else { return }
-        enqueue(position: queue.position)
-        if queue.hasNext { enqueue(position: queue.position + 1) }
+        enqueue(position: queue.position, file: file)
+        queueNext()
         if seconds > 0 {
             player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600))
         }
@@ -222,14 +273,41 @@ final class Player {
         syncToCurrentItem()
     }
 
-    private func enqueue(position: Int) {
-        guard let loader, let queue, queue.order.indices.contains(position) else { return }
+    /// Looks up the track after the current one, then queues it.
+    private func queueNext() {
+        guard let queue, queue.hasNext else { return }
+        let position = queue.position + 1
+        guard preparing != position, !positions.values.contains(position) else { return }
+        preparing = position
+        let generation = generation
+        let trackId = queue.tracks[queue.order[position]].id
+        Task { [weak self] in
+            guard let self else { return }
+            let file = await source(trackId)
+            guard generation == self.generation, preparing == position else { return }
+            preparing = nil
+            guard self.queue?.position == position - 1, !positions.values.contains(position) else { return }
+            enqueue(position: position, file: file)
+        }
+    }
+
+    private func enqueue(position: Int, file: URL?) {
+        guard let queue, queue.order.indices.contains(position) else { return }
         let track = queue.tracks[queue.order[position]]
-        let item = AVPlayerItem(asset: loader.asset(track: track.id))
+        let asset: AVURLAsset
+        if let file {
+            asset = AVURLAsset(url: file)
+        } else if let loader {
+            asset = loader.asset(track: track.id)
+        } else {
+            return
+        }
+        let item = AVPlayerItem(asset: asset)
         // The host is on the LAN: a modest buffer is plenty.
         item.preferredForwardBufferDuration = 30
         let id = ObjectIdentifier(item)
         positions[id] = position
+        if asset.url.isFileURL { localItems.insert(id) }
         itemObservations[id] = item.observe(\.status) { @Sendable [weak self] item, _ in
             guard item.status == .failed else { return }
             let error = item.error.map { String(describing: $0) } ?? "unknown"
@@ -244,6 +322,8 @@ final class Player {
         player.removeAllItems()
         positions.removeAll()
         itemObservations.removeAll()
+        localItems.removeAll()
+        preparing = nil
         if let loader {
             let streams = loader.loader
             streams.queue.async { streams.invalidate() }
@@ -263,6 +343,11 @@ final class Player {
             return
         }
         guard let position = positions[ObjectIdentifier(item)] else { return }
+        if item.status == .failed {
+            // It failed while queued: handle it now that it's current.
+            itemFailed(ObjectIdentifier(item), error: item.error.map { String(describing: $0) } ?? "unknown")
+            return
+        }
         if position != queue.position {
             queue.move(to: position)
             self.queue = queue
@@ -273,19 +358,20 @@ final class Player {
         let live = Set(player.items().map(ObjectIdentifier.init))
         positions = positions.filter { live.contains($0.key) }
         itemObservations = itemObservations.filter { live.contains($0.key) }
-        if queue.hasNext, !positions.values.contains(queue.position + 1) {
-            enqueue(position: queue.position + 1)
-        }
+        localItems.formIntersection(live)
+        queueNext()
         updateNowPlaying()
     }
 
     private func ended() {
         positions.removeAll()
         itemObservations.removeAll()
+        localItems.removeAll()
         isPlaying = false
         isBuffering = false
         elapsed = 0
         updateNowPlaying()
+        onEnded?()
     }
 
     // MARK: Failures
@@ -297,6 +383,18 @@ final class Player {
         // The host may have moved: don't stream from this address again
         // without trying the saved ones.
         if failure == .unreachable, let streamBase { lostBase = streamBase }
+        if failure.isHostWide, let item = player.currentItem, localItems.contains(ObjectIdentifier(item)) {
+            // The downloaded track playing now needs no host: let it play
+            // on, and drop the streams queued after it. The next load tries
+            // the host again.
+            for queued in player.items().dropFirst() where !localItems.contains(ObjectIdentifier(queued)) {
+                player.remove(queued)
+            }
+            if let streams = loader?.loader { streams.queue.async { streams.invalidate() } }
+            loader = nil
+            streamBase = nil
+            return
+        }
         // Nothing more can come from this host: stop now, even if the current
         // track is buffered, rather than fail item by item.
         if failure.isHostWide || track == current?.id {
@@ -305,7 +403,25 @@ final class Player {
     }
 
     private func itemFailed(_ id: ObjectIdentifier, error: String) {
-        guard let position = positions[id], position == queue?.position, failure == nil else { return }
+        guard let position = positions[id], failure == nil, let queue else { return }
+        if localItems.contains(id) {
+            // A downloaded file that won't play (removed or replaced since it
+            // was queued, or damaged): stream the track instead.
+            let trackId = queue.tracks[queue.order[position]].id
+            Self.log.error("downloaded file failed, streaming: \(error, privacy: .public)")
+            streamOnly.insert(trackId)
+            if position == queue.position {
+                load(at: elapsed, autoplay: isPlaying)
+            } else if let item = player.items().first(where: { ObjectIdentifier($0) == id }) {
+                player.remove(item)
+                positions[id] = nil
+                itemObservations[id] = nil
+                localItems.remove(id)
+                queueNext()
+            }
+            return
+        }
+        guard position == queue.position else { return }
         Self.log.error("item failed: \(error, privacy: .public)")
         let streamed = current.flatMap { streamFailures[$0.id] }
         fail(streamed.map(PlaybackFailure.init) ?? .unplayable)

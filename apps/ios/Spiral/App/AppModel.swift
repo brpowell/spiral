@@ -13,6 +13,9 @@ final class AppModel {
     private(set) var openError: String?
 
     private let files: ReplicaFiles
+    /// Deleting the last pairing's downloads, once its engine has stopped.
+    /// A new pairing's downloads wait for it.
+    private var downloadsCleanup: Task<Void, Never>?
 
     init(pairing: PairingModel = PairingModel(), files: ReplicaFiles = .standard) {
         self.pairing = pairing
@@ -25,6 +28,12 @@ final class AppModel {
     func becameActive() {
         guard let session, !removed else { return }
         Task { await session.sync() }
+    }
+
+    /// Background app refresh: sync, which runs the downloads after it.
+    func refresh() async {
+        guard let session, !removed else { return }
+        await session.sync()
     }
 
     private func savedHostChanged(_ host: SavedHost?) {
@@ -44,7 +53,10 @@ final class AppModel {
         if session != nil { forgetLibrary() }
         do {
             let replica = try files.open(for: host.replicaId)
-            let session = LibrarySession(host: host, replica: replica)
+            #if DEBUG
+            DownloadDebug.apply(to: replica)
+            #endif
+            let session = LibrarySession(host: host, replica: replica, after: downloadsCleanup)
             session.onRemoved = { [weak self] in self?.hostRemoved() }
             self.session = session
             removed = false
@@ -67,11 +79,22 @@ final class AppModel {
     /// The host is forgotten: stop, then delete the replica, cached artwork
     /// and the last sync time.
     private func forgetLibrary() {
-        session?.close()
+        let closing = session?.close()
         session = nil
         removed = false
         files.delete()
         ArtworkStore.deleteAll()
+        BackgroundDownloads.shared.onEvent = nil
+        let previous = downloadsCleanup
+        downloadsCleanup = Task {
+            await previous?.value
+            // The engine first: a pass still running could recreate the
+            // folder or start a download after these.
+            await closing?.value
+            await BackgroundDownloads.shared.cancelAll()
+            DownloadFolder.standard.delete()
+            ETagStore().removeAll()
+        }
         UserDefaults.standard.removeObject(forKey: LibrarySession.lastSyncedKey)
     }
 }

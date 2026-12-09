@@ -41,7 +41,7 @@ protocol ArtworkTransport: Sendable {
 /// `libs/host-api/README.md` › Reconnecting describes. One `URLSession` for
 /// everything, so sync and artwork share connections (HTTP/2) and stay within
 /// the host's per-device connection limit.
-actor HostTransport: SyncTransport, ArtworkTransport {
+actor HostTransport: SyncTransport, ArtworkTransport, DownloadHost {
     private var host: SavedHost
     private var client: HostClient
     /// The address that last answered.
@@ -112,6 +112,35 @@ actor HostTransport: SyncTransport, ArtworkTransport {
         try await get("/v1/artwork/\(hash)", query: [URLQueryItem(name: "max", value: String(max))], timeout: 20)
     }
 
+    // MARK: Downloads
+
+    func hello(deviceName: String, freeBytes: UInt64?) async throws(TransportError) {
+        let body = try? JSONEncoder().encode(DeviceHello(deviceName: deviceName, freeBytes: freeBytes))
+        _ = try await send("PUT", "/v1/devices/self", body: body, timeout: 10)
+    }
+
+    func downloadPlan(ifNoneMatch etag: String?) async throws(TransportError) -> PlanAnswer? {
+        let (response, data) = try await exchange(
+            "GET", "/v1/devices/self/downloads/plan",
+            headers: etag.map { ["If-None-Match": $0] } ?? [:], timeout: 10)
+        if response.statusCode == 304 { return nil }
+        return PlanAnswer(body: try Self.check(response, data), etag: response.value(forHTTPHeaderField: "ETag"))
+    }
+
+    func patchDownloadPlan(_ body: Data) async throws(TransportError) -> PlanAnswer {
+        let (response, data) = try await exchange("PATCH", "/v1/devices/self/downloads/plan", body: body, timeout: 10)
+        return PlanAnswer(body: try Self.check(response, data), etag: response.value(forHTTPHeaderField: "ETag"))
+    }
+
+    func reportHeld(_ body: Data) async throws(TransportError) -> Data {
+        try await send("PUT", "/v1/devices/self/downloads", body: body, timeout: 30)
+    }
+
+    func downloadEndpoint() async throws(TransportError) -> (base: URL, token: String) {
+        let endpoint = try await audioEndpoint()
+        return (endpoint.base, endpoint.token)
+    }
+
     /// A GET at the address that last answered, else at each saved address in
     /// turn. Only a request that never got an answer moves on to the next one.
     private func get(_ path: String, query: [URLQueryItem] = [], timeout: TimeInterval) async throws(TransportError) -> Data {
@@ -122,6 +151,16 @@ actor HostTransport: SyncTransport, ArtworkTransport {
     private func send(
         _ method: String, _ path: String, query: [URLQueryItem] = [], body: Data? = nil, timeout: TimeInterval
     ) async throws(TransportError) -> Data {
+        let (response, data) = try await exchange(method, path, query: query, body: body, timeout: timeout)
+        return try Self.check(response, data)
+    }
+
+    /// One request at the address that last answered, else at each saved
+    /// address in turn, with the answer unchecked.
+    private func exchange(
+        _ method: String, _ path: String, query: [URLQueryItem] = [], body: Data? = nil,
+        headers: [String: String] = [:], timeout: TimeInterval
+    ) async throws(TransportError) -> (HTTPURLResponse, Data) {
         let saved = host.addresses.hosts.map { HostClient.baseURL(host: $0, port: host.addresses.port) }
         let candidates = last.candidates(saved)
         var failure = Failure.noAddresses
@@ -131,11 +170,10 @@ actor HostTransport: SyncTransport, ArtworkTransport {
             let otherKeysBefore = client.delegate.otherKeys
             do {
                 let (response, data) = try await client.request(
-                    method, path, query: query, to: url, token: host.token, body: body, timeout: wait)
+                    method, path, query: query, to: url, token: host.token, body: body, headers: headers,
+                    timeout: wait)
                 last.answered(url)
-                return try Self.check(response, data)
-            } catch let error as TransportError {
-                throw error
+                return (response, data)
             } catch HostError.unreachable(let error) {
                 last.failed(url)
                 switch Self.classify(

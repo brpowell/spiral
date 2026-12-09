@@ -2,6 +2,7 @@ import Foundation
 import Observation
 import OSLog
 import SpiralCore
+import UIKit
 
 /// Where syncing stands, for the toolbar.
 enum SyncStatus: Equatable {
@@ -46,6 +47,7 @@ final class LibrarySession {
 
     private let transport: HostTransport
     private let engine: SyncEngine
+    let downloads: DownloadEngine
     private let replica: Replica
     private var retry: Task<Void, Never>?
     /// The sync under way: launch and becoming active both ask for one, and
@@ -60,7 +62,9 @@ final class LibrarySession {
 
     static let lastSyncedKey = "lastSynced"
 
-    init(host: SavedHost, replica: Replica) {
+    /// `after`: the previous pairing's downloads being deleted; downloads
+    /// wait for it.
+    init(host: SavedHost, replica: Replica, after: Task<Void, Never>? = nil) {
         self.host = host
         self.replica = replica
         transport = HostTransport(host: host)
@@ -68,12 +72,40 @@ final class LibrarySession {
         let library = LibraryModel(replica: replica)
         self.library = library
         artwork = ArtworkStore(transport: transport)
-        player = Player(transport: transport, artwork: artwork) { library.artwork(for: $0) }
+        let session = BackgroundDownloads.shared
+        let downloads = DownloadEngine(
+            replica: replica, replicaId: host.replicaId, host: transport, downloader: session,
+            deviceName: UIDevice.current.name, after: after)
+        self.downloads = downloads
+        player = Player(
+            transport: transport, artwork: artwork, files: HeldFiles(replica: replica, folder: .standard),
+            artworkHash: { library.artwork(for: $0) })
         lastSynced = UserDefaults.standard.object(forKey: Self.lastSyncedKey) as? Date
         library.start()
         // A refused token while streaming: a sync confirms it and shows the
         // removed state, as when a sync finds it first.
         player.onUnauthorized = { [weak self] in Task { await self?.sync() } }
+        // Syncing after playback ends is one of the times the design asks for.
+        player.onEnded = { [weak self] in Task { await self?.sync() } }
+        // A held file was missing: download it again.
+        player.onMissingFile = { Task { await downloads.run(.files) } }
+        session.onEvent = { event in
+            Task {
+                switch event {
+                case .finished:
+                    await downloads.run(.files)
+                case .failed(let download, let cancelled):
+                    if let download { await downloads.failed(trackId: download.trackId, cancelled: cancelled) }
+                    // Start the next one; no plan sync per failure.
+                    await downloads.run(.files)
+                case .eventsDelivered:
+                    // A background launch: record what arrived and start the
+                    // next downloads, but hand control back to iOS in time.
+                    await downloads.run(.files, waitingAtMost: 8)
+                    session.finishedHandlingEvents()
+                }
+            }
+        }
     }
 
     /// The same host with new addresses (a reconnect).
@@ -106,6 +138,7 @@ final class LibrarySession {
             status = .idle
             lastSynced = .now
             if case .upToDate = result, artworkComplete {} else { prefetchArtwork() }
+            await downloads.run(.full)
         } catch {
             guard !closed else { return }
             status = Self.status(after: error)
@@ -114,7 +147,9 @@ final class LibrarySession {
                 player.shutdown()
                 onRemoved?()
             case .busy(let seconds): scheduleRetry(after: seconds)
-            default: break
+            default:
+                // Offline: still record files that finished meanwhile.
+                await downloads.run(.record)
             }
         }
     }
@@ -168,13 +203,20 @@ final class LibrarySession {
     }
 
     /// Stops syncing and listening. The replica closes once nothing holds it.
-    func close() {
+    /// Returns once the download engine has stopped, so the caller can
+    /// delete the downloads without a pass recreating them.
+    @discardableResult
+    func close() -> Task<Void, Never> {
         closed = true
         retry?.cancel()
         prefetch?.cancel()
         artworkProgress = nil
         player.shutdown()
         library.stop()
-        Task { await engine.cancel() }
+        let downloads = downloads
+        return Task {
+            await engine.cancel()
+            await downloads.close()
+        }
     }
 }
