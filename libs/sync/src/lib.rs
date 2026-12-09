@@ -11,7 +11,8 @@
 //! fresh invite also tells a paired client where its host is now, without
 //! pairing again.
 //! [`DownloadPlan`], [`wanted_set`] and [`HeldSet`] are offline downloads:
-//! which tracks a device should store, and which it does.
+//! which tracks a device should store, and which it does; [`download_status`]
+//! says where one track stands on one device.
 //! [`discovery`] is how a paired client finds its host again on the LAN: a
 //! hint only, never trusted as identity.
 //!
@@ -23,6 +24,7 @@
 //! off.
 
 pub mod discovery;
+mod download_status;
 mod downloads;
 #[cfg(feature = "host")]
 pub mod host_db;
@@ -34,6 +36,7 @@ mod records;
 #[cfg(feature = "client")]
 pub mod replica;
 
+pub use download_status::{download_status, DownloadStatus};
 pub use downloads::{
     wanted_set, DownloadPlan, EditTimeMs, HeldDelta, HeldInventory, HeldReport, HeldReportResponse,
     HeldSet, HeldTrack, OverrideState, PlanEdit, PlanPatch, SwitchOffChoice, TrackOverride,

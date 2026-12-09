@@ -40,8 +40,29 @@
 //!   MPEG-4 audio (`.m4a`, AAC or ALAC) is sent as `audio/mp4`.
 //! - `GET /v1/artwork/{hash}?max=N`: an image, the original or resized to
 //!   120, 300, 600 or 1200 px on the longer side.
+//! - `PUT /v1/devices/self`: the calling device's
+//!   [`DeviceHello`](spiral_sync::DeviceHello): its name, whether it
+//!   supports downloads and its free space. With [`Pairing`] set up.
 //! - `DELETE /v1/devices/self`: the calling device unpairs itself, with
 //!   [`Pairing`] set up. Its own token is the only one it can remove.
+//! - `PUT /v1/devices/self/sync`: a [`SyncCursor`](spiral_sync::SyncCursor)
+//!   the calling device holds the library up to.
+//! - `GET /v1/devices/self/downloads/plan`: the calling device's
+//!   [`DownloadPlan`](spiral_sync::DownloadPlan), with an `ETag`;
+//!   `If-None-Match` with it answers 304.
+//! - `PATCH /v1/devices/self/downloads/plan`: a
+//!   [`PlanPatch`](spiral_sync::PlanPatch) in, the whole plan out. Edit
+//!   times ahead of the host's clock are clamped to it.
+//! - `PUT /v1/devices/self/downloads`: a
+//!   [`HeldReport`](spiral_sync::HeldReport) in, a
+//!   [`HeldReportResponse`](spiral_sync::HeldReportResponse) out: a delta
+//!   whose hash doesn't match the host's copy after it is
+//!   `inventory_needed`, and changes nothing.
+//!
+//! The device routes answer 404 on a host without [`Pairing`]. The download
+//! routes take bodies up to [`HostLimits::max_downloads_body_bytes`], read
+//! only once the request has authenticated; every other route takes
+//! [`HostLimits::max_body_bytes`].
 //!
 //! [`HostLimits`] bounds how long a request may take to answer, how many run
 //! at once and how large a request body may be.
@@ -51,6 +72,7 @@ pub mod advertise;
 mod artwork;
 mod auth;
 mod devices;
+mod downloads;
 mod identity;
 mod library;
 mod limits;
@@ -69,6 +91,7 @@ pub use devices::{
     token_sha256, DeviceAuth, DeviceStore, DeviceStoreError, IssuedDevice, PairedDevice, Renamed,
     DEVICES_FILE,
 };
+pub use downloads::plan_etag;
 pub use identity::{HostIdentity, IdentityError, IDENTITY_FILE};
 pub use library::{is_artwork_hash, ArtworkOriginal, HostFuture, HostLibrary, HostLibraryError};
 pub use limits::HostLimits;
