@@ -36,6 +36,72 @@
     "%@ no longer accepts this phone." : {
 
     },
+    "%@ · %lld songs" : {
+      "comment" : "Space used by downloads, then how many songs.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ · %#@songs@"
+          },
+          "substitutions" : {
+            "songs" : {
+              "argNum" : 2,
+              "formatSpecifier" : "lld",
+              "variations" : {
+                "plural" : {
+                  "one" : {
+                    "stringUnit" : {
+                      "state" : "translated",
+                      "value" : "%arg song"
+                    }
+                  },
+                  "other" : {
+                    "stringUnit" : {
+                      "state" : "translated",
+                      "value" : "%arg songs"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld of %lld songs downloaded" : {
+      "comment" : "In an album's or playlist's download menu.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$lld of %#@songs@"
+          },
+          "substitutions" : {
+            "songs" : {
+              "argNum" : 2,
+              "formatSpecifier" : "lld",
+              "variations" : {
+                "plural" : {
+                  "one" : {
+                    "stringUnit" : {
+                      "state" : "translated",
+                      "value" : "%arg song downloaded"
+                    }
+                  },
+                  "other" : {
+                    "stringUnit" : {
+                      "state" : "translated",
+                      "value" : "%arg songs downloaded"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld songs" : {
       "comment" : "A song count under an artist or playlist name.",
       "localizations" : {
@@ -59,16 +125,45 @@
         }
       }
     },
+    "%lld songs you removed earlier will stay off this phone." : {
+      "comment" : "When turning on automatic downloads: songs excluded with Remove Download.",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld song you removed earlier will stay off this phone."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld songs you removed earlier will stay off this phone."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "Addresses" : {
 
     },
     "Albums" : {
 
     },
+    "And %lld more" : {
+      "comment" : "After the first few names of songs removed earlier."
+    },
     "Artist Not Found" : {
 
     },
     "Artists" : {
+
+    },
+    "Automatic downloads keep the whole library on this phone, except songs you removed." : {
 
     },
     "Can't reach %@" : {
@@ -83,6 +178,9 @@
           }
         }
       }
+    },
+    "Cancel" : {
+
     },
     "Check connection" : {
 
@@ -126,6 +224,54 @@
     "Discography" : {
 
     },
+    "Download" : {
+
+    },
+    "Download %lld songs (%@) to this phone?" : {
+      "comment" : "Confirming automatic downloads: the song count and their total size.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Download %#@songs@ (%2$@) to this phone?"
+          },
+          "substitutions" : {
+            "songs" : {
+              "argNum" : 1,
+              "formatSpecifier" : "lld",
+              "variations" : {
+                "plural" : {
+                  "one" : {
+                    "stringUnit" : {
+                      "state" : "translated",
+                      "value" : "%arg song"
+                    }
+                  },
+                  "other" : {
+                    "stringUnit" : {
+                      "state" : "translated",
+                      "value" : "%arg songs"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Download Automatically" : {
+
+    },
+    "Download over Cellular" : {
+
+    },
+    "Downloaded" : {
+
+    },
+    "Downloading" : {
+
+    },
     "Downloading artwork (%@ of %@)" : {
       "localizations" : {
         "en" : {
@@ -136,10 +282,25 @@
         }
       }
     },
+    "Downloads" : {
+
+    },
+    "Downloads go on when more than 1 GB is free." : {
+
+    },
     "Forget host" : {
 
     },
+    "Free on This Phone" : {
+
+    },
     "Host" : {
+
+    },
+    "Include them too" : {
+      "comment" : "Unchecked by default: also download the songs removed earlier."
+    },
+    "Keep Downloaded Files" : {
 
     },
     "Library" : {
@@ -155,6 +316,9 @@
 
     },
     "No Playlists" : {
+
+    },
+    "Not everything fits. Downloads pause when 1 GB is left." : {
 
     },
     "Not paired" : {
@@ -175,10 +339,16 @@
     "Or paste spiral://…" : {
 
     },
+    "Out of date" : {
+
+    },
     "Paired with %@." : {
 
     },
     "Pause" : {
+
+    },
+    "Paused: not enough space" : {
 
     },
     "Performers" : {
@@ -197,6 +367,15 @@
 
     },
     "Previous" : {
+
+    },
+    "Remove All" : {
+
+    },
+    "Remove Download" : {
+
+    },
+    "Removing download" : {
 
     },
     "Scan a code" : {
@@ -218,6 +397,12 @@
 
     },
     "Songs" : {
+
+    },
+    "Songs already on this phone can stay. New songs won't download." : {
+
+    },
+    "Space Used" : {
 
     },
     "Spiral" : {
@@ -250,6 +435,9 @@
     "Syncing…" : {
 
     },
+    "The change couldn't be saved on this phone." : {
+
+    },
     "The computer sent a sync state this app can't read." : {
 
     },
@@ -272,6 +460,12 @@
 
     },
     "Try Again" : {
+
+    },
+    "Turn Off Automatic Downloads?" : {
+
+    },
+    "Turn On" : {
 
     },
     "Unknown Album" : {
@@ -297,6 +491,12 @@
       }
     },
     "Use pasted code" : {
+
+    },
+    "Waiting to Download" : {
+
+    },
+    "Waiting to download" : {
 
     }
   },

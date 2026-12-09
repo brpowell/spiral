@@ -15,6 +15,7 @@ struct AlbumsView: View {
                         AlbumCell(album: album)
                     }
                     .buttonStyle(.plain)
+                    .contextMenu { DownloadMenuItems(trackIds: album.trackIds) }
                 }
             }
             .padding()
@@ -74,11 +75,15 @@ struct AlbumDetailView: View {
                         TrackRow(track: track, style: .number)
                     }
                     .tint(.primary)
+                    .downloadActions(trackId: track.id)
                 }
             }
         }
         .navigationTitle(DisplayName.album(album?.title))
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) { GroupDownloadMenu(trackIds: album?.trackIds ?? []) }
+        }
     }
 }
 
@@ -173,6 +178,7 @@ private struct ArtistPage: View {
                             TrackRow(track: track, style: .number)
                         }
                         .tint(.primary)
+                        .downloadActions(trackId: track.id)
                     }
                 } header: {
                     NavigationLink(value: AlbumRoute(key: section.key)) {
@@ -216,6 +222,7 @@ struct PlaylistsView: View {
                     }
                 }
             }
+            .contextMenu { DownloadMenuItems(trackIds: playlist.trackIds) }
         }
         .listStyle(.plain)
         .overlay {
@@ -257,10 +264,14 @@ struct PlaylistDetailView: View {
                     TrackRow(track: track, style: .artwork(library.artwork(for: track)))
                 }
                 .tint(.primary)
+                .downloadActions(trackId: track.id)
             }
         }
         .listStyle(.plain)
         .navigationTitle(playlist?.title ?? "")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) { GroupDownloadMenu(trackIds: playlist?.trackIds ?? []) }
+        }
     }
 }
 
@@ -278,6 +289,7 @@ struct SongsView: View {
                     TrackRow(track: track, style: .artwork(library.artwork(for: track)))
                 }
                 .tint(.primary)
+                .downloadActions(trackId: track.id)
             }
         }
         .listStyle(.plain)
@@ -315,6 +327,7 @@ struct TrackRow: View {
                 }
             }
             Spacer(minLength: 0)
+            DownloadStatusIcon(trackId: track.id)
             if let seconds = track.durationSeconds {
                 Text(Duration.seconds(seconds).formatted(.time(pattern: .minuteSecond)))
                     .font(.footnote.monospacedDigit())

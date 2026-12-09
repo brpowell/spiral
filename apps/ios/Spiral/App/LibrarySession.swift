@@ -25,6 +25,12 @@ enum SyncFailure: Equatable {
     case other(String)
 }
 
+/// A download's progress or end, as the background session tells them.
+private enum DownloadUpdate: Sendable {
+    case progress(DownloadProgress)
+    case ended(String)
+}
+
 /// Everything that depends on one paired host: its replica, the sync engine,
 /// the lists and artwork. The app makes one when a host is saved and closes it
 /// when the host is forgotten.
@@ -39,6 +45,8 @@ final class LibrarySession {
     /// Set while covers are downloading after a sync.
     private(set) var artworkProgress: ArtworkProgress?
     let library: LibraryModel
+    /// Download statuses, progress and the plan, for the controls.
+    let downloadsModel: DownloadsModel
     let artwork: ArtworkStore
     let player: Player
 
@@ -59,6 +67,8 @@ final class LibrarySession {
     /// changes; while it's unset, each sync tries again.
     private var artworkComplete = false
     private var closed = false
+    /// Progress and ends of downloads, in the order the session told them.
+    private let downloadUpdates: AsyncStream<DownloadUpdate>.Continuation
 
     static let lastSyncedKey = "lastSynced"
 
@@ -77,6 +87,38 @@ final class LibrarySession {
             replica: replica, replicaId: host.replicaId, host: transport, downloader: session,
             deviceName: UIDevice.current.name, after: after)
         self.downloads = downloads
+        let downloadsModel = DownloadsModel(replica: replica) { kick in
+            switch kick {
+            case .planEdited:
+                // Start at once: PATCH the edit, then download or delete.
+                await downloads.run(.full)
+            case .cellularChanged:
+                // Requests carry the setting from when they started.
+                await session.cancelAll()
+                await downloads.run(.files)
+            }
+        }
+        self.downloadsModel = downloadsModel
+        library.onTracksChanged = { Task { await downloadsModel.reload() } }
+        Task {
+            await downloads.observe { state in
+                Task { @MainActor in await downloadsModel.engineChanged(state) }
+            }
+            await downloadsModel.reload()
+        }
+        // Progress and ends arrive in order on the session's delegate queue;
+        // one stream keeps that order, so late progress can't follow an end.
+        let (updates, downloadUpdates) = AsyncStream.makeStream(of: DownloadUpdate.self)
+        self.downloadUpdates = downloadUpdates
+        Task { @MainActor in
+            for await update in updates {
+                switch update {
+                case .progress(let progress): downloadsModel.progressed(progress)
+                case .ended(let trackId): downloadsModel.ended(trackId)
+                }
+            }
+        }
+        session.onProgress = { downloadUpdates.yield(.progress($0)) }
         player = Player(
             transport: transport, artwork: artwork, files: HeldFiles(replica: replica, folder: .standard),
             artworkHash: { library.artwork(for: $0) })
@@ -90,12 +132,19 @@ final class LibrarySession {
         // A held file was missing: download it again.
         player.onMissingFile = { Task { await downloads.run(.files) } }
         session.onEvent = { event in
+            switch event {
+            case .finished(let download): downloadUpdates.yield(.ended(download.trackId))
+            case .failed(let download?, _): downloadUpdates.yield(.ended(download.trackId))
+            default: break
+            }
             Task {
                 switch event {
                 case .finished:
                     await downloads.run(.files)
                 case .failed(let download, let cancelled):
-                    if let download { await downloads.failed(trackId: download.trackId, cancelled: cancelled) }
+                    if let download {
+                        await downloads.failed(trackId: download.trackId, cancelled: cancelled)
+                    }
                     // Start the next one; no plan sync per failure.
                     await downloads.run(.files)
                 case .eventsDelivered:
@@ -213,6 +262,7 @@ final class LibrarySession {
         artworkProgress = nil
         player.shutdown()
         library.stop()
+        downloadUpdates.finish()
         let downloads = downloads
         return Task {
             await engine.cancel()

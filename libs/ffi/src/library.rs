@@ -65,6 +65,9 @@ pub struct TrackInfo {
     pub performer_keys: Vec<String>,
     /// The hash of its own front image, if it has one.
     pub front_artwork: Option<String>,
+    /// Its audio file's version: opaque, compared only for equality. It
+    /// changes when the file changes outside Spiral.
+    pub audio_version: String,
 }
 
 /// One playlist and its tracks.
@@ -261,6 +264,7 @@ fn track_info(track: Track, front: Option<&str>) -> TrackInfo {
         bitrate: track.bitrate,
         codec: track.codec,
         date_added: track.date_added,
+        audio_version: track.audio_version,
     }
 }
 

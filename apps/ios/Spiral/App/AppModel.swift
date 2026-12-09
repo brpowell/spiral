@@ -53,9 +53,6 @@ final class AppModel {
         if session != nil { forgetLibrary() }
         do {
             let replica = try files.open(for: host.replicaId)
-            #if DEBUG
-            DownloadDebug.apply(to: replica)
-            #endif
             let session = LibrarySession(host: host, replica: replica, after: downloadsCleanup)
             session.onRemoved = { [weak self] in self?.hostRemoved() }
             self.session = session
@@ -85,6 +82,7 @@ final class AppModel {
         files.delete()
         ArtworkStore.deleteAll()
         BackgroundDownloads.shared.onEvent = nil
+        BackgroundDownloads.shared.onProgress = nil
         let previous = downloadsCleanup
         downloadsCleanup = Task {
             await previous?.value

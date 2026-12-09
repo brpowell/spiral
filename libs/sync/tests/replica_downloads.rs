@@ -455,3 +455,65 @@ fn bookkeeping_survives_reopening_and_snapshots() {
     assert!(r.pending_plan_patch().unwrap().is_some());
     assert!(r.host_download_plan().unwrap().is_some());
 }
+
+#[test]
+fn statuses_cover_the_catalog_with_pending_edits() {
+    use spiral_sync::DownloadStatus::*;
+    let (_dir, mut r) = synced();
+    assert!(r.download_statuses().unwrap().is_empty());
+    r.store_download_plan(&pinned(&["a", "b"], 1)).unwrap();
+    r.record_download(&file("a", "1")).unwrap();
+    r.record_download(&file("c", "1")).unwrap();
+    let statuses = r.download_statuses().unwrap();
+    assert_eq!(statuses.get("a"), Some(&Downloaded));
+    assert_eq!(statuses.get("b"), Some(&Queued));
+    assert_eq!(statuses.get("c"), Some(&Removing));
+
+    // A tap not yet sent counts at once.
+    r.edit_download_plan(&PlanEdit::Exclude {
+        track_ids: vec!["a".into()],
+        at_ms: 5,
+    })
+    .unwrap();
+    let statuses = r.download_statuses().unwrap();
+    assert_eq!(statuses.get("a"), Some(&Removing));
+
+    // New audio for c, pinned again: held at the old version is out of date.
+    r.edit_download_plan(&PlanEdit::Pin {
+        track_ids: vec!["c".into()],
+        at_ms: 6,
+    })
+    .unwrap();
+    r.apply_snapshot(&snapshot(
+        2,
+        vec![
+            track("a", "1", Some(100)),
+            track("b", "1", Some(100)),
+            track("c", "2", Some(100)),
+        ],
+    ))
+    .unwrap();
+    let statuses = r.download_statuses().unwrap();
+    assert_eq!(statuses.get("c"), Some(&OutOfDate));
+    assert_eq!(statuses.len(), 3);
+}
+
+#[test]
+fn switch_on_preview_splits_off_exclusions() {
+    let (_dir, mut r) = synced();
+    r.store_download_plan(&DownloadPlan::default()).unwrap();
+    r.record_download(&file("a", "1")).unwrap();
+    r.edit_download_plan(&PlanEdit::Exclude {
+        track_ids: vec!["c".into()],
+        at_ms: 1,
+    })
+    .unwrap();
+    let preview = r.switch_on_preview().unwrap();
+    assert_eq!(preview.tracks, 2);
+    assert_eq!(preview.bytes, 200);
+    assert_eq!(preview.bytes_to_download, 100);
+    assert_eq!(preview.excluded, ["c"]);
+    assert_eq!(preview.excluded_bytes, 100);
+    assert_eq!(preview.excluded_bytes_to_download, 100);
+    assert_eq!(r.held_summary().unwrap(), (1, 100));
+}

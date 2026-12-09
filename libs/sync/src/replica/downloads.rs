@@ -40,6 +40,7 @@
 //! empty one.
 
 use super::{read_cursor, Replica, ReplicaError, Result};
+use crate::download_status::{download_status, DownloadStatus};
 use crate::downloads::{
     DownloadPlan, EditTimeMs, HeldReport, HeldReportResponse, HeldSet, HeldTrack, OverrideState,
     PlanEdit, PlanPatch,
@@ -97,6 +98,25 @@ pub struct PendingPlanPatch {
     /// The last outbox entry it holds: pass it to
     /// [`Replica::plan_patch_answered`]. Edits made after it stay pending.
     pub through_seq: i64,
+}
+
+/// What switching auto-download on would put on the device, for its
+/// confirmation.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SwitchOnPreview {
+    /// Catalog tracks auto-download would want: all but the excluded ones.
+    pub tracks: u64,
+    /// Their catalog file sizes added up; a track of unknown size counts 0.
+    pub bytes: u64,
+    /// Of those, the bytes not on the device yet at the catalog's version.
+    pub bytes_to_download: u64,
+    /// Catalog tracks excluded ("removed earlier"), in track id order. They
+    /// stay off unless the switch clears exclusions ("Include them too").
+    pub excluded: Vec<String>,
+    /// Their file sizes added up.
+    pub excluded_bytes: u64,
+    /// Of those, the bytes not on the device yet.
+    pub excluded_bytes_to_download: u64,
 }
 
 /// What the host's answer to a held report means.
@@ -199,9 +219,74 @@ impl Replica {
             .optional()?)
     }
 
+    /// How many files the device holds and their bytes added up: the space
+    /// downloads use, without reading each file.
+    pub fn held_summary(&self) -> Result<(u64, u64)> {
+        let (files, bytes): (i64, i64) = self.conn.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(byte_size), 0) FROM held_files",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        Ok((
+            u64::try_from(files).unwrap_or(0),
+            u64::try_from(bytes).unwrap_or(0),
+        ))
+    }
+
     /// The held set: each held track at its audio version.
     pub fn held_set(&self) -> Result<HeldSet> {
         read_held_set(&self.conn, "held_files")
+    }
+
+    /// Where each catalog track stands on this device
+    /// ([`download_status`]), with the edits not yet sent applied. Tracks
+    /// that are [`NotDownloaded`](DownloadStatus::NotDownloaded) are left
+    /// out, so with auto-download off the map stays small.
+    ///
+    /// One read for a whole list: the plan, the held set and the catalog.
+    pub fn download_statuses(&self) -> Result<BTreeMap<String, DownloadStatus>> {
+        let tx = self.conn.unchecked_transaction()?;
+        let plan = effective_plan(&tx)?;
+        let held = read_held_set(&tx, "held_files")?;
+        let catalog = read_catalog(&tx)?;
+        tx.commit()?;
+        Ok(catalog
+            .into_iter()
+            .filter_map(|t| {
+                let status = download_status(&plan, &held, &t.id, Some(&t.audio_version));
+                (status != DownloadStatus::NotDownloaded).then_some((t.id, status))
+            })
+            .collect())
+    }
+
+    /// What switching auto-download on would download: every catalog track
+    /// that isn't excluded, and apart, the excluded ones. Pins are counted
+    /// with the rest (they are wanted either way).
+    pub fn switch_on_preview(&self) -> Result<SwitchOnPreview> {
+        let tx = self.conn.unchecked_transaction()?;
+        let plan = effective_plan(&tx)?;
+        let held = read_held_set(&tx, "held_files")?;
+        let catalog = read_catalog(&tx)?;
+        tx.commit()?;
+        let mut preview = SwitchOnPreview::default();
+        for track in catalog {
+            let size = track.file_size.unwrap_or(0);
+            let missing = if held.audio_version(&track.id) == Some(track.audio_version.as_str()) {
+                0
+            } else {
+                size
+            };
+            if plan.override_for(&track.id) == Some(OverrideState::Excluded) {
+                preview.excluded_bytes += size;
+                preview.excluded_bytes_to_download += missing;
+                preview.excluded.push(track.id);
+            } else {
+                preview.tracks += 1;
+                preview.bytes += size;
+                preview.bytes_to_download += missing;
+            }
+        }
+        Ok(preview)
     }
 
     /// The tracks to download, in order: pinned tracks first (earliest pin

@@ -31,17 +31,24 @@ protocol FileDownloading: Sendable {
 /// (the host was forgotten) refuses every connection.
 ///
 /// Finished files go to `DownloadFolder.incoming` with a sidecar; the engine
-/// records them. Wi-Fi only: `allowsCellularAccess` is false (the setting
-/// comes later), and so is `allowsExpensiveNetworkAccess`.
+/// records them. Wi-Fi only unless the user turned on "Download over
+/// Cellular" (`DownloadSettings`): each request carries the setting in its
+/// `allowsCellularAccess` and `allowsExpensiveNetworkAccess`, read when it
+/// starts. Low Data Mode is always respected.
 final class BackgroundDownloads: NSObject, FileDownloading, URLSessionDownloadDelegate, @unchecked Sendable {
     static let identifier = "com.spiralpowered.music.downloads"
 
     /// Made at launch by the app delegate, before iOS delivers any event.
     static let shared = BackgroundDownloads(
-        identifier: identifier, folder: .standard, pin: { HostKeychain().load()?.addresses.pin })
+        identifier: identifier, folder: .standard, pin: { HostKeychain().load()?.addresses.pin },
+        overCellular: { DownloadSettings().overCellular })
 
     private let folder: DownloadFolder
     private let pin: @Sendable () -> Data?
+    private let overCellular: @Sendable () -> Bool
+    /// The last progress told per task, so it's told at most once a percent.
+    private var reported: [Int: Int] = [:]
+    private var _onProgress: (@Sendable (DownloadProgress) -> Void)?
     private let lock = NSLock()
     private var session: URLSession!
     private var _otherKeys = 0
@@ -62,13 +69,19 @@ final class BackgroundDownloads: NSObject, FileDownloading, URLSessionDownloadDe
 
     private let log = Logger(subsystem: "com.spiralpowered.music", category: "downloads")
 
-    init(identifier: String, folder: DownloadFolder, pin: @escaping @Sendable () -> Data?) {
+    init(
+        identifier: String, folder: DownloadFolder, pin: @escaping @Sendable () -> Data?,
+        overCellular: @escaping @Sendable () -> Bool = { false }
+    ) {
         self.folder = folder
         self.pin = pin
+        self.overCellular = overCellular
         super.init()
         let config = URLSessionConfiguration.background(withIdentifier: identifier)
-        config.allowsCellularAccess = false
-        config.allowsExpensiveNetworkAccess = false
+        // Each request says whether it may use cellular (the setting); the
+        // session allows it so the request decides.
+        config.allowsCellularAccess = true
+        config.allowsExpensiveNetworkAccess = true
         config.allowsConstrainedNetworkAccess = false
         // Not discretionary: the user asked for these, and the app may be in
         // the foreground. iOS still schedules them when suspended.
@@ -89,6 +102,12 @@ final class BackgroundDownloads: NSObject, FileDownloading, URLSessionDownloadDe
     var onEvent: (@Sendable (Event) -> Void)? {
         get { lock.withLock { _onEvent } }
         set { lock.withLock { _onEvent = newValue } }
+    }
+
+    /// Told as a download writes, at most once per percent.
+    var onProgress: (@Sendable (DownloadProgress) -> Void)? {
+        get { lock.withLock { _onProgress } }
+        set { lock.withLock { _onProgress = newValue } }
     }
 
     /// How many times a server presented a key other than the pinned one.
@@ -127,14 +146,24 @@ final class BackgroundDownloads: NSObject, FileDownloading, URLSessionDownloadDe
     /// Starts a download, optionally not before `earliest` (the spike uses
     /// it to start one after the app is gone).
     func start(_ download: FileDownload, base: URL, token: String, earliest: Date?) {
-        var request = URLRequest(url: base.appending(path: "/v1/tracks/\(download.trackId)/audio"))
-        request.httpMethod = "GET"
-        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        let request = Self.request(for: download, base: base, token: token, overCellular: overCellular())
         let task = session.downloadTask(with: request)
         task.taskDescription = String(decoding: (try? JSONEncoder().encode(download)) ?? Data(), as: UTF8.self)
         if let earliest { task.earliestBeginDate = earliest }
         task.resume()
         log.info("download started: track \(download.trackId, privacy: .public) at \(download.audioVersion, privacy: .public)")
+    }
+
+    /// `GET /v1/tracks/{id}/audio` with the token, on cellular only if the
+    /// user allows it.
+    static func request(for download: FileDownload, base: URL, token: String, overCellular: Bool) -> URLRequest {
+        var request = URLRequest(url: base.appending(path: "/v1/tracks/\(download.trackId)/audio"))
+        request.httpMethod = "GET"
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.allowsCellularAccess = overCellular
+        request.allowsExpensiveNetworkAccess = overCellular
+        request.allowsConstrainedNetworkAccess = false
+        return request
     }
 
     func cancel(trackIds: Set<String>) async {
@@ -196,6 +225,26 @@ final class BackgroundDownloads: NSObject, FileDownloading, URLSessionDownloadDe
     func urlSession(
         _ session: URLSession,
         downloadTask: URLSessionDownloadTask,
+        didWriteData bytesWritten: Int64,
+        totalBytesWritten: Int64,
+        totalBytesExpectedToWrite: Int64
+    ) {
+        guard let download = Self.download(of: downloadTask) else { return }
+        let progress = DownloadProgress(
+            trackId: download.trackId, written: totalBytesWritten,
+            expected: totalBytesExpectedToWrite > 0 ? totalBytesExpectedToWrite : nil)
+        let percent = Int((progress.fraction ?? 0) * 100)
+        let tell = lock.withLock {
+            guard reported[downloadTask.taskIdentifier] != percent else { return false }
+            reported[downloadTask.taskIdentifier] = percent
+            return true
+        }
+        if tell { onProgress?(progress) }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        downloadTask: URLSessionDownloadTask,
         didFinishDownloadingTo location: URL
     ) {
         guard let download = Self.download(of: downloadTask) else { return }
@@ -224,7 +273,8 @@ final class BackgroundDownloads: NSObject, FileDownloading, URLSessionDownloadDe
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
         let download = Self.download(of: task)
         let (status, cancelled) = lock.withLock {
-            (statuses.removeValue(forKey: task.taskIdentifier), cancelled.remove(task.taskIdentifier) != nil)
+            reported[task.taskIdentifier] = nil
+            return (statuses.removeValue(forKey: task.taskIdentifier), cancelled.remove(task.taskIdentifier) != nil)
         }
         if let error {
             log.error("download of \(download?.trackId ?? "?", privacy: .public) ended: \(String(describing: error), privacy: .public)")
@@ -254,5 +304,32 @@ final class BackgroundDownloads: NSObject, FileDownloading, URLSessionDownloadDe
         }
         let suggested = (response.suggestedFilename as NSString?)?.pathExtension ?? ""
         return suggested.isEmpty ? "audio" : suggested
+    }
+}
+
+/// How far one download has got.
+struct DownloadProgress: Equatable, Sendable {
+    let trackId: String
+    let written: Int64
+    /// The file's size, when the host sent it.
+    let expected: Int64?
+
+    /// 0 to 1; nil while the size isn't known.
+    var fraction: Double? {
+        guard let expected, expected > 0 else { return nil }
+        return min(max(Double(written) / Double(expected), 0), 1)
+    }
+}
+
+/// The user's download settings, in user defaults.
+struct DownloadSettings: @unchecked Sendable {
+    var defaults: UserDefaults = .standard
+
+    static let overCellularKey = "downloadOverCellular"
+
+    /// "Download over Cellular": off unless the user turns it on.
+    var overCellular: Bool {
+        get { defaults.bool(forKey: Self.overCellularKey) }
+        nonmutating set { defaults.set(newValue, forKey: Self.overCellularKey) }
     }
 }

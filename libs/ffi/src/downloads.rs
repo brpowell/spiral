@@ -5,7 +5,8 @@
 
 use crate::{Replica, SpiralError};
 use spiral_sync::replica::downloads::{self as sync_downloads, now_ms};
-use spiral_sync::{OverrideState, PlanEdit, SwitchOffChoice};
+use spiral_sync::{GroupDownloadStatus, OverrideState, PlanEdit, SwitchOffChoice};
+use std::collections::HashMap;
 
 /// An audio file the device holds and has verified.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -187,6 +188,127 @@ impl From<sync_downloads::HeldReportOutcome> for HeldReportOutcome {
     }
 }
 
+/// One track's download state on this device, as the host's device page
+/// shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum DownloadStatus {
+    /// Wanted, and held at the catalog's current audio version.
+    Downloaded,
+    /// Wanted, and not held yet.
+    Queued,
+    /// Held, and not wanted: it will be deleted.
+    Removing,
+    /// Wanted, and held at an older audio version: the new audio will be
+    /// fetched. The old file plays meanwhile.
+    OutOfDate,
+    /// Neither wanted nor held.
+    NotDownloaded,
+}
+
+impl From<spiral_sync::DownloadStatus> for DownloadStatus {
+    fn from(s: spiral_sync::DownloadStatus) -> Self {
+        use spiral_sync::DownloadStatus as S;
+        match s {
+            S::Downloaded => DownloadStatus::Downloaded,
+            S::Queued => DownloadStatus::Queued,
+            S::Removing => DownloadStatus::Removing,
+            S::OutOfDate => DownloadStatus::OutOfDate,
+            S::NotDownloaded => DownloadStatus::NotDownloaded,
+        }
+    }
+}
+
+impl From<DownloadStatus> for spiral_sync::DownloadStatus {
+    fn from(s: DownloadStatus) -> Self {
+        use spiral_sync::DownloadStatus as S;
+        match s {
+            DownloadStatus::Downloaded => S::Downloaded,
+            DownloadStatus::Queued => S::Queued,
+            DownloadStatus::Removing => S::Removing,
+            DownloadStatus::OutOfDate => S::OutOfDate,
+            DownloadStatus::NotDownloaded => S::NotDownloaded,
+        }
+    }
+}
+
+/// How much of a group (an album, a playlist) is downloaded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum GroupCoverage {
+    All,
+    Some,
+    None,
+}
+
+/// A group's tracks counted by download status. Offer Download while
+/// `wanted < tracks`, and Remove download while `wanted > 0 || held > 0`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct GroupDownload {
+    pub tracks: u32,
+    /// Downloaded at the current audio version.
+    pub downloaded: u32,
+    /// Downloaded, queued or out of date.
+    pub wanted: u32,
+    /// On the device now: downloaded, out of date or removing.
+    pub held: u32,
+    /// All, some or none downloaded.
+    pub coverage: GroupCoverage,
+}
+
+/// Counts a group's track statuses: pass each track's status (from
+/// `download_statuses()`, `NotDownloaded` when it isn't there).
+#[uniffi::export]
+pub fn group_download_status(statuses: Vec<DownloadStatus>) -> GroupDownload {
+    let group = GroupDownloadStatus::of(statuses.into_iter().map(Into::into));
+    GroupDownload {
+        tracks: group.tracks,
+        downloaded: group.downloaded,
+        wanted: group.wanted,
+        held: group.held,
+        coverage: match group.coverage() {
+            spiral_sync::GroupCoverage::All => GroupCoverage::All,
+            spiral_sync::GroupCoverage::Some => GroupCoverage::Some,
+            spiral_sync::GroupCoverage::None => GroupCoverage::None,
+        },
+    }
+}
+
+/// What switching auto-download on would download, for its confirmation.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct SwitchOnPreview {
+    /// Tracks it would want: all but the excluded ones.
+    pub tracks: u64,
+    /// Their file sizes added up (unknown sizes count 0).
+    pub bytes: u64,
+    /// Of those, the bytes not on the device yet.
+    pub bytes_to_download: u64,
+    /// Excluded tracks ("removed earlier"), by id. They stay off unless
+    /// the switch clears exclusions ("Include them too").
+    pub excluded: Vec<String>,
+    pub excluded_bytes: u64,
+    pub excluded_bytes_to_download: u64,
+}
+
+impl From<sync_downloads::SwitchOnPreview> for SwitchOnPreview {
+    fn from(p: sync_downloads::SwitchOnPreview) -> Self {
+        SwitchOnPreview {
+            tracks: p.tracks,
+            bytes: p.bytes,
+            bytes_to_download: p.bytes_to_download,
+            excluded: p.excluded,
+            excluded_bytes: p.excluded_bytes,
+            excluded_bytes_to_download: p.excluded_bytes_to_download,
+        }
+    }
+}
+
+/// The files the device holds, counted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct HeldSummary {
+    pub files: u64,
+    /// Their byte sizes added up: the space downloads use.
+    pub bytes: u64,
+}
+
 /// Encoding a request body only fails on a bug: report it, don't panic.
 fn body(encoded: serde_json::Result<Vec<u8>>) -> Result<Vec<u8>, SpiralError> {
     encoded.map_err(|e| SpiralError::InvalidResponse {
@@ -214,6 +336,29 @@ impl Replica {
             excluded: with_state(OverrideState::Excluded),
             from_host,
         })
+    }
+
+    /// Every catalog track that is downloaded, queued, removing or out of
+    /// date, by id, with the edits not yet sent applied. A track not here
+    /// is not downloaded. One read for a whole list.
+    pub fn download_statuses(&self) -> Result<HashMap<String, DownloadStatus>, SpiralError> {
+        Ok(self
+            .with(|r| r.download_statuses())?
+            .into_iter()
+            .map(|(id, s)| (id, s.into()))
+            .collect())
+    }
+
+    /// What switching auto-download on would download, for its
+    /// confirmation.
+    pub fn switch_on_preview(&self) -> Result<SwitchOnPreview, SpiralError> {
+        Ok(self.with(|r| r.switch_on_preview())?.into())
+    }
+
+    /// How many files are held and their bytes, without reading each one.
+    pub fn held_summary(&self) -> Result<HeldSummary, SpiralError> {
+        let (files, bytes) = self.with(|r| r.held_summary())?;
+        Ok(HeldSummary { files, bytes })
     }
 
     /// Stores the JSON body of `GET /v1/devices/self/downloads/plan`. Edits
