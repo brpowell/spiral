@@ -33,6 +33,8 @@ final class DownloadsModel {
     private(set) var usedBytes: UInt64 = 0
     /// Files held.
     private(set) var heldCount = 0
+    /// Tracks queued or out of date: waiting to download.
+    private(set) var waitingCount = 0
     /// The last edit that couldn't be recorded.
     private(set) var editError: String?
     /// "Download over Cellular", saved in user defaults.
@@ -50,7 +52,13 @@ final class DownloadsModel {
     private let settings: DownloadSettings
     private let kick: @Sendable (Kick) async -> Void
     private let freeSpace: @Sendable () -> UInt64?
-    private var generation = 0
+    /// The reload under way; a reload asked for meanwhile runs once after it.
+    private var reloading: Task<Void, Never>?
+    private var reloadAgain = false
+    /// Engine passes reload at most once per this interval.
+    private let engineReloadInterval: Duration
+    private var engineReloadWaiting = false
+    private var lastEngineReload: ContinuousClock.Instant?
     private static let log = Logger(subsystem: "com.spiralpowered.music", category: "downloads")
 
     init(
@@ -58,8 +66,10 @@ final class DownloadsModel {
         worker: ReplicaWorker = .shared,
         settings: DownloadSettings = DownloadSettings(),
         freeSpace: @escaping @Sendable () -> UInt64? = { DownloadFolder.standard.freeBytes() },
+        engineReloadInterval: Duration = .seconds(1),
         kick: @escaping @Sendable (Kick) async -> Void
     ) {
+        self.engineReloadInterval = engineReloadInterval
         self.replica = replica
         self.worker = worker
         self.settings = settings
@@ -129,23 +139,54 @@ final class DownloadsModel {
 
     // MARK: Reads and events
 
-    /// Reads the statuses, the switch and the space used again.
+    /// Reads the statuses, the switch and the space used again. Reloads
+    /// don't overlap: one asked for while another runs makes that one go
+    /// once more, and this returns after a read that started after the call.
     func reload() async {
-        generation += 1
-        let mine = generation
+        if let reloading {
+            reloadAgain = true
+            await reloading.value
+            return
+        }
+        let task = Task {
+            repeat {
+                reloadAgain = false
+                await read()
+            } while reloadAgain
+            reloading = nil
+        }
+        reloading = task
+        await task.value
+    }
+
+    private struct Read: Sendable {
+        var statuses: [String: DownloadStatus]
+        var waiting: Int
+        var auto: Bool
+        var held: HeldSummary
+    }
+
+    private func read() async {
         let replica = replica
-        guard let read = try? await worker.run({
-            (try replica.downloadStatuses(), try replica.downloadPlan().auto, try replica.heldFiles())
-        }), generation == mine else { return }
-        statuses = read.0
-        auto = read.1
-        usedBytes = read.2.reduce(0) { $0 + $1.byteSize }
-        heldCount = read.2.count
+        guard let read = try? await worker.run({ () throws -> Read in
+            let statuses = try replica.downloadStatuses()
+            let waiting = statuses.values.reduce(0) { $0 + ($1 == .queued || $1 == .outOfDate ? 1 : 0) }
+            return Read(
+                statuses: statuses, waiting: waiting, auto: try replica.downloadPlan().auto,
+                held: try replica.heldSummary())
+        }) else { return }
+        // Set only what changed: each set re-renders the rows that read it.
+        if statuses != read.statuses { statuses = read.statuses }
+        if waitingCount != read.waiting { waitingCount = read.waiting }
+        if auto != read.auto { auto = read.auto }
+        if usedBytes != read.held.bytes { usedBytes = read.held.bytes }
+        if heldCount != Int(read.held.files) { heldCount = Int(read.held.files) }
         // A download that's no longer queued is done or cancelled.
-        progress = progress.filter { id, _ in
+        let stillDownloading = progress.filter { id, _ in
             let status = statuses[id]
             return status == .queued || status == .outOfDate
         }
+        if stillDownloading.count != progress.count { progress = stillDownloading }
     }
 
     /// A download wrote more.
@@ -158,9 +199,19 @@ final class DownloadsModel {
         progress[trackId] = nil
     }
 
-    /// The engine ended a pass.
+    /// The engine ended a pass that changed something. Reloads at most once
+    /// per `engineReloadInterval`: with auto-download on, every finished file
+    /// ends a pass.
     func engineChanged(_ state: DownloadEngine.State) async {
-        pausedForSpace = state.pausedForSpace
+        if pausedForSpace != state.pausedForSpace { pausedForSpace = state.pausedForSpace }
+        guard !engineReloadWaiting else { return }
+        engineReloadWaiting = true
+        if let lastEngineReload {
+            let wait = engineReloadInterval - (ContinuousClock.now - lastEngineReload)
+            if wait > .zero { try? await Task.sleep(for: wait) }
+        }
+        engineReloadWaiting = false
+        lastEngineReload = .now
         await reload()
     }
 }

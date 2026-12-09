@@ -301,6 +301,14 @@ impl From<sync_downloads::SwitchOnPreview> for SwitchOnPreview {
     }
 }
 
+/// The files the device holds, counted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct HeldSummary {
+    pub files: u64,
+    /// Their byte sizes added up: the space downloads use.
+    pub bytes: u64,
+}
+
 /// Encoding a request body only fails on a bug: report it, don't panic.
 fn body(encoded: serde_json::Result<Vec<u8>>) -> Result<Vec<u8>, SpiralError> {
     encoded.map_err(|e| SpiralError::InvalidResponse {
@@ -345,6 +353,12 @@ impl Replica {
     /// confirmation.
     pub fn switch_on_preview(&self) -> Result<SwitchOnPreview, SpiralError> {
         Ok(self.with(|r| r.switch_on_preview())?.into())
+    }
+
+    /// How many files are held and their bytes, without reading each one.
+    pub fn held_summary(&self) -> Result<HeldSummary, SpiralError> {
+        let (files, bytes) = self.with(|r| r.held_summary())?;
+        Ok(HeldSummary { files, bytes })
     }
 
     /// Stores the JSON body of `GET /v1/devices/self/downloads/plan`. Edits

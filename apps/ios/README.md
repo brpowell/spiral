@@ -121,9 +121,11 @@ playing if the host can't be reached for the tracks after it.
 ### Controls
 
 `DownloadsModel` (`Downloads/DownloadsModel.swift`) is what the controls read and call. It holds
-each track's status from `downloadStatuses()`, reloaded after every engine pass, every catalog
-change and every edit; per-track progress from the session's `didWriteData` (told at most once a
-percent); the auto switch; the space held files use; and whether the engine is paused for space.
+each track's status from `downloadStatuses()`, reloaded after every catalog change and every
+edit, and at most once a second after engine passes that changed something (reloads never
+overlap); per-track progress from the session's `didWriteData` (told at most once a percent, in
+order with each download's end); the auto switch; the space held files use, from
+`heldSummary()`; and whether the engine is paused for space.
 Each control edits the plan through the replica, then runs a full engine pass, so the edit is
 PATCHed and downloads start at once:
 

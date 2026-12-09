@@ -515,4 +515,5 @@ fn switch_on_preview_splits_off_exclusions() {
     assert_eq!(preview.excluded, ["c"]);
     assert_eq!(preview.excluded_bytes, 100);
     assert_eq!(preview.excluded_bytes_to_download, 100);
+    assert_eq!(r.held_summary().unwrap(), (1, 100));
 }

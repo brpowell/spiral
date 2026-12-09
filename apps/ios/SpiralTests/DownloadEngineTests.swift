@@ -116,7 +116,12 @@ final class DownloadEngineTests: XCTestCase {
     private var host: FakeDownloadHost!
     private var downloader: FakeDownloader!
     private var defaults: UserDefaults!
-    private var free: UInt64? = 64 << 30
+    /// Free space the engines see; changing it changes what a running engine reads.
+    private let freeSpace = FreeSpace()
+    private var free: UInt64? {
+        get { freeSpace.value }
+        set { freeSpace.value = newValue }
+    }
 
     override func setUpWithError() throws {
         root = URL.temporaryDirectory.appending(path: "downloads-\(UUID().uuidString)")
@@ -134,11 +139,11 @@ final class DownloadEngineTests: XCTestCase {
     }
 
     private func engine(replicaId: String = "pairing") -> DownloadEngine {
-        let free = free
+        let freeSpace = freeSpace
         return DownloadEngine(
             replica: replica, replicaId: replicaId, host: host, downloader: downloader, folder: folder,
             deviceName: "Test Phone", worker: .shared, etags: ETagStore(defaults: defaults),
-            freeBytes: { free })
+            freeBytes: { freeSpace.value })
     }
 
     /// A finished download of `trackId` waiting in Incoming, as the
@@ -305,12 +310,10 @@ final class DownloadEngineTests: XCTestCase {
         let started = await downloader.started
         XCTAssertTrue(started.isEmpty)
 
-        // Room again: the next pass starts it and the pause ends.
+        // Room again: the same engine's next pass starts it and the pause ends.
         free = 64 << 30
-        let roomy = self.engine()
-        await roomy.observe { states.append($0) }
-        await roomy.run(.files)
-        paused = await roomy.pausedForSpace
+        await engine.run(.files)
+        paused = await engine.pausedForSpace
         XCTAssertFalse(paused)
         XCTAssertEqual(states.all.last, DownloadEngine.State(pausedForSpace: false))
         let startedNow = await downloader.started
@@ -329,6 +332,38 @@ final class DownloadEngineTests: XCTestCase {
         await engine.run(.files)
         paused = await engine.pausedForSpace
         XCTAssertFalse(paused)
+    }
+
+    func testAPassThatStartsNothingStillRecomputesThePause() async throws {
+        free = DownloadEngine.reserveBytes + 500
+        try pin(["t1"])
+        let engine = engine()
+        await engine.run()
+        var paused = await engine.pausedForSpace
+        XCTAssertTrue(paused)
+
+        // Offline, only recording: the pause still follows the free space.
+        free = 64 << 30
+        await engine.run(.record)
+        paused = await engine.pausedForSpace
+        XCTAssertFalse(paused)
+    }
+
+    func testOnlyPassesThatChangeSomethingAreTold() async throws {
+        try replica.storeDownloadPlanJson(json: Data(#"{"auto":false}"#.utf8))
+        let engine = engine()
+        let states = StateLog()
+        await engine.observe { states.append($0) }
+        await engine.run(.files)
+        let told = states.all.count
+        await engine.run(.files)
+        await engine.run(.files)
+        XCTAssertEqual(states.all.count, told, "nothing changed")
+
+        try arrive("t1")
+        try pin(["t1"])
+        await engine.run(.files)
+        XCTAssertEqual(states.all.count, told + 1, "a file was recorded")
     }
 
     func testAFileEventRunsNoPlanSync() async throws {
@@ -611,6 +646,16 @@ private actor Flag {
 }
 
 /// States an engine told, in order.
+final class FreeSpace: @unchecked Sendable {
+    private let lock = NSLock()
+    private var bytes: UInt64? = 64 << 30
+
+    var value: UInt64? {
+        get { lock.withLock { bytes } }
+        set { lock.withLock { bytes = newValue } }
+    }
+}
+
 final class StateLog: @unchecked Sendable {
     private let lock = NSLock()
     private var states: [DownloadEngine.State] = []

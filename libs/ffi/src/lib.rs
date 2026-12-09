@@ -23,7 +23,7 @@ mod replica;
 
 pub use downloads::{
     group_download_status, DownloadPlanEdit, DownloadPlanInfo, DownloadStatus, GroupCoverage,
-    GroupDownload, HeldFile, HeldReportOutcome, HeldReportRequest, PendingRemoval,
+    GroupDownload, HeldFile, HeldReportOutcome, HeldReportRequest, HeldSummary, PendingRemoval,
     PlanPatchRequest, QueuedDownload, RemovalReason, SwitchOnPreview,
 };
 pub use library::{AlbumInfo, ArtistInfo, ArtistMode, PlaylistInfo, TrackInfo};

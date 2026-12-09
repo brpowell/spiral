@@ -22,7 +22,6 @@ Android can use it through Kotlin bindings later.
     `audioVersion`.
   - `playlists()` returns each playlist with its track ids in order.
   - `albums()` returns albums with their track ids in album order and the front image.
-  - `albumTrackIds(albumKey:)` and `playlistTrackIds(playlistId:)` return one group's track ids.
   - `artists(mode:)` returns artists with their track ids, plus their album keys. Tracks go
     album by album, as on the desktop: by album title (code point order, unknown first), then
     album key so same-titled albums stay apart, then disc, track number and title. Re-sort the
@@ -48,7 +47,8 @@ Android can use it through Kotlin bindings later.
     or out of date to its status in one read (pending edits included); a track not in the map is
     not downloaded. `groupDownloadStatus(statuses:)` counts an album's or playlist's statuses
     (downloaded, wanted, held, and all/some/none). `switchOnPreview()` gives the track count and
-    sizes for the auto-download confirmation, with the excluded tracks apart.
+    sizes for the auto-download confirmation, with the excluded tracks apart. `heldSummary()`
+    counts the held files and their bytes without reading each one.
 - Errors are `SpiralError`. Bad input throws and never panics.
 
 ## Building the XCFramework

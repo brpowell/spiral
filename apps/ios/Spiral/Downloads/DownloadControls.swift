@@ -16,6 +16,21 @@ struct DownloadActions: Equatable {
     }
 }
 
+/// A track row's one swipe action: Download while the track isn't wanted
+/// (not downloaded, or still on the phone but being removed), Remove
+/// Download while it is.
+enum SwipeAction: Equatable {
+    case download
+    case remove
+
+    init(_ status: DownloadStatus) {
+        switch status {
+        case .notDownloaded, .removing: self = .download
+        case .downloaded, .queued, .outOfDate: self = .remove
+        }
+    }
+}
+
 /// Download and Remove Download for some tracks, as menu items.
 struct DownloadMenuItems: View {
     let trackIds: [String]
@@ -54,12 +69,12 @@ private struct TrackDownloadActions: ViewModifier {
             .contextMenu { DownloadMenuItems(trackIds: [trackId]) }
             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                 if let downloads {
-                    let actions = DownloadActions(downloads.group([trackId]))
-                    if actions.remove {
+                    switch SwipeAction(downloads.status(trackId)) {
+                    case .remove:
                         Button("Remove Download", systemImage: "minus.circle", role: .destructive) {
                             Task { await downloads.removeDownload([trackId]) }
                         }
-                    } else if actions.download {
+                    case .download:
                         Button("Download", systemImage: "arrow.down.circle") {
                             Task { await downloads.download([trackId]) }
                         }
@@ -188,9 +203,8 @@ struct DownloadsSection: View {
                 .accessibilityIdentifier("downloadOverCellular")
             LabeledContent("Space Used", value: String(
                 localized: "\(DownloadText.bytes(downloads.usedBytes)) · \(downloads.heldCount) songs"))
-            let waiting = downloads.statuses.values.filter { $0 == .queued || $0 == .outOfDate }.count
-            if waiting > 0 {
-                LabeledContent("Waiting to Download", value: waiting.formatted())
+            if downloads.waitingCount > 0 {
+                LabeledContent("Waiting to Download", value: downloads.waitingCount.formatted())
             }
             if downloads.pausedForSpace {
                 Label("Paused: not enough space", systemImage: "exclamationmark.triangle")

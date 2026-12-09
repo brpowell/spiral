@@ -177,9 +177,7 @@ fn statuses_groups_and_the_switch_on_preview() {
         .into_iter()
         .find(|a| a.title.as_deref() == Some("Homogenic"))
         .unwrap();
-    let ids = r.album_track_ids(homogenic.key.clone()).unwrap();
-    assert_eq!(ids, homogenic.track_ids);
-    assert!(r.album_track_ids("nope".into()).unwrap().is_empty());
+    let ids = homogenic.track_ids.clone();
     r.edit_download_plan(DownloadPlanEdit::Pin {
         track_ids: ids.clone(),
     })
@@ -209,9 +207,8 @@ fn statuses_groups_and_the_switch_on_preview() {
     assert_eq!(album.coverage, GroupCoverage::Some);
 
     // The playlist, in its own order: t4 then t1.
-    let mix = r.playlist_track_ids("p1".into()).unwrap();
+    let mix = r.playlists().unwrap()[0].track_ids.clone();
     assert_eq!(mix, ["t4", "t1"]);
-    assert!(r.playlist_track_ids("nope".into()).unwrap().is_empty());
     let playlist = of(&mix);
     assert_eq!(playlist.coverage, GroupCoverage::None);
     assert_eq!(playlist.wanted, 1);
@@ -236,4 +233,8 @@ fn statuses_groups_and_the_switch_on_preview() {
     assert_eq!(excluded, expected);
     assert_eq!(preview.excluded_bytes, 3000);
     assert_eq!(preview.excluded_bytes_to_download, 2000);
+
+    // The space used, without reading every held file.
+    let summary = r.held_summary().unwrap();
+    assert_eq!((summary.files, summary.bytes), (1, 1000));
 }

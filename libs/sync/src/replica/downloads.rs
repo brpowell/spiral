@@ -219,6 +219,20 @@ impl Replica {
             .optional()?)
     }
 
+    /// How many files the device holds and their bytes added up: the space
+    /// downloads use, without reading each file.
+    pub fn held_summary(&self) -> Result<(u64, u64)> {
+        let (files, bytes): (i64, i64) = self.conn.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(byte_size), 0) FROM held_files",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        Ok((
+            u64::try_from(files).unwrap_or(0),
+            u64::try_from(bytes).unwrap_or(0),
+        ))
+    }
+
     /// The held set: each held track at its audio version.
     pub fn held_set(&self) -> Result<HeldSet> {
         read_held_set(&self.conn, "held_files")

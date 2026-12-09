@@ -92,11 +92,15 @@ actor DownloadEngine {
     /// No download starts before this, after `hostFailureLimit` failures in a row.
     private var hostBackoff: (count: Int, until: ContinuousClock.Instant)?
     /// The next download in the queue doesn't fit in the free space above
-    /// `reserveBytes`. Set by each pass that gets to starting downloads.
+    /// `reserveBytes`. Worked out again by every pass, network or not.
     private(set) var pausedForSpace = false
-    /// Told after each pass, on the engine's actor: what's held or wanted
-    /// may have changed.
+    /// Told after a pass that may have changed what's held or wanted, or
+    /// changed `State`, on the engine's actor.
     private var onPass: (@Sendable (State) -> Void)?
+    /// The pass under way recorded, removed or took a plan.
+    private var touched = false
+    /// The state last told.
+    private var told: State?
     /// Passes started, by kind, for tests.
     private(set) var passes: [Pass] = []
     private let log = Logger(subsystem: "com.spiralpowered.music", category: "downloads")
@@ -154,8 +158,13 @@ actor DownloadEngine {
         let task = Task {
             while let next = pending, !closed {
                 pending = nil
+                touched = false
                 await pass(next)
-                if !closed { onPass?(State(pausedForSpace: pausedForSpace)) }
+                let state = State(pausedForSpace: pausedForSpace)
+                if !closed, touched || state != told {
+                    told = state
+                    onPass?(state)
+                }
             }
             // In the same actor turn as the loop's last check: a call after
             // this starts a new task instead of joining a finished one.
@@ -224,6 +233,17 @@ actor DownloadEngine {
     // MARK: A pass
 
     private func pass(_ kind: Pass) async {
+        // A pass that doesn't get to starting downloads (offline, a record
+        // pass) still works out the pause, so a stale one doesn't show.
+        if await !passReachingSchedule(kind), !closed {
+            if let next = await nextDownloads()?.next {
+                pausedForSpace = Self.blocked(next.first, free: freeBytes())
+            }
+        }
+    }
+
+    /// The pass itself. True if it got to `schedule()`.
+    private func passReachingSchedule(_ kind: Pass) async -> Bool {
         if let after {
             await after.value
             self.after = nil
@@ -233,17 +253,21 @@ actor DownloadEngine {
             try folder.prepare()
         } catch {
             log.error("downloads: can't prepare the folder: \(String(describing: error), privacy: .public)")
-            return
+            return false
         }
         var changed = await receiveArrivals()
-        guard !closed else { return }
+        if changed { touched = true }
+        guard !closed else { return false }
         if !cleaned {
             await removeStrays()
             cleaned = true
         }
-        guard !closed else { return }
-        if await applyRemovals() { changed = true }
-        guard kind > .record, !closed else { return }
+        guard !closed else { return false }
+        if await applyRemovals() {
+            changed = true
+            touched = true
+        }
+        guard kind > .record, !closed else { return false }
         do throws(TransportError) {
             if kind == .full {
                 do {
@@ -251,24 +275,28 @@ actor DownloadEngine {
                 } catch .busy {
                     // A rename held back: the host stores the download fields anyway.
                 }
-                guard !closed else { return }
+                guard !closed else { return false }
                 try await report()
-                guard !closed else { return }
+                guard !closed else { return false }
                 try await sendPlanEdits()
-                guard !closed else { return }
+                guard !closed else { return false }
                 try await fetchPlan()
-                guard !closed else { return }
+                guard !closed else { return false }
                 // A new plan may have unwanted something.
-                if await applyRemovals() { try await report() }
+                if await applyRemovals() {
+                    touched = true
+                    try await report()
+                }
             } else if changed {
                 try await report()
             }
         } catch {
             log.info("downloads: \(String(describing: kind), privacy: .public) pass stopped: \(String(describing: error), privacy: .public)")
-            return
+            return false
         }
-        guard !closed else { return }
+        guard !closed else { return false }
         await schedule()
+        return true
     }
 
     /// Records each finished file. Another pairing's files are deleted.
@@ -364,6 +392,7 @@ actor DownloadEngine {
         do {
             try await worker.run { try replica.planPatchAnsweredJson(throughSeq: through, json: answer.body) }
             etags.save(answer.etag, for: replicaId)
+            touched = true
         } catch {
             log.error("downloads: can't take the plan: \(String(describing: error), privacy: .public)")
         }
@@ -381,37 +410,54 @@ actor DownloadEngine {
         do {
             try await worker.run { try replica.storeDownloadPlanJson(json: answer.body) }
             etags.save(answer.etag, for: replicaId)
+            touched = true
             log.info("downloads: plan updated")
         } catch {
             log.error("downloads: can't take the plan: \(String(describing: error), privacy: .public)")
         }
     }
 
-    /// Cancels downloads no longer wanted and starts the next ones.
-    private func schedule() async {
+    /// The downloads in flight that are still wanted, those no longer wanted
+    /// (stale), and the queued tracks that could start now: not in flight,
+    /// not finished and waiting to be recorded, not waiting after a failure.
+    private func nextDownloads() async -> (inFlight: [FileDownload], stale: [FileDownload], next: [QueuedDownload])? {
         let replica = replica
-        guard let queue = try? await worker.run({ try replica.downloadQueue() }) else { return }
+        guard let queue = try? await worker.run({ try replica.downloadQueue() }) else { return nil }
         let wanted = Dictionary(queue.map { ($0.trackId, $0.audioVersion) }, uniquingKeysWith: { a, _ in a })
         var inFlight = await downloader.inFlight()
         let stale = inFlight.filter { $0.replicaId != replicaId || wanted[$0.trackId] != $0.audioVersion }
-        if !stale.isEmpty {
-            await downloader.cancel(trackIds: Set(stale.map(\.trackId)))
-            inFlight.removeAll { stale.contains($0) }
-        }
+        inFlight.removeAll { stale.contains($0) }
         // Finished but not yet recorded: don't download them again.
         let busy = Set(inFlight.map(\.trackId)).union(folder.arrivals().map(\.trackId))
         let at = now()
         let next = queue.filter { item in
             !busy.contains(item.trackId) && (backoff[item.trackId].map { $0.until <= at } ?? true)
         }
-        if next.isEmpty { pausedForSpace = false }
+        return (inFlight, stale, next)
+    }
+
+    /// Whether `item` would eat into the reserve. Unknown sizes never do.
+    static func blocked(_ item: QueuedDownload?, free: UInt64?) -> Bool {
+        guard let size = item?.fileSize, let free else { return false }
+        return free <= size + reserveBytes
+    }
+
+    /// Cancels downloads no longer wanted and starts the next ones.
+    private func schedule() async {
+        guard let found = await nextDownloads() else { return }
+        if !found.stale.isEmpty {
+            await downloader.cancel(trackIds: Set(found.stale.map(\.trackId)))
+        }
+        let inFlight = found.inFlight
+        let next = found.next
+        var free = freeBytes()
+        // Before any early return, so the pause is never stale.
+        pausedForSpace = Self.blocked(next.first, free: free)
         let slots = Self.maxInFlight - inFlight.count
-        guard slots > 0, !next.isEmpty else { return }
-        if let hostBackoff, hostBackoff.until > at { return }
+        guard slots > 0, !next.isEmpty, !pausedForSpace else { return }
+        if let hostBackoff, hostBackoff.until > now() { return }
         let endpoint: (base: URL, token: String)
         do throws(TransportError) { endpoint = try await host.downloadEndpoint() } catch { return }
-        var free = freeBytes()
-        pausedForSpace = false
         for item in next.prefix(slots) {
             guard !closed else { return }
             if let size = item.fileSize, let room = free {

@@ -29,7 +29,8 @@ final class DownloadControlsTests: XCTestCase {
     private func model(free: UInt64? = 64 << 30) -> DownloadsModel {
         let kicks = kicks!
         return DownloadsModel(
-            replica: replica, settings: DownloadSettings(defaults: defaults), freeSpace: { free }
+            replica: replica, settings: DownloadSettings(defaults: defaults), freeSpace: { free },
+            engineReloadInterval: .zero
         ) { kicks.append($0) }
     }
 
@@ -138,6 +139,32 @@ final class DownloadControlsTests: XCTestCase {
         XCTAssertEqual(actions, DownloadActions(model.group(["t4"])))
         XCTAssertTrue(actions.download)
         XCTAssertFalse(actions.remove)
+    }
+
+    func testTheSwipeOffersDownloadUnlessTheTrackIsWanted() {
+        XCTAssertEqual(SwipeAction(.notDownloaded), .download)
+        XCTAssertEqual(SwipeAction(.removing), .download, "still on the phone, but not wanted")
+        XCTAssertEqual(SwipeAction(.queued), .remove)
+        XCTAssertEqual(SwipeAction(.outOfDate), .remove)
+        XCTAssertEqual(SwipeAction(.downloaded), .remove)
+    }
+
+    func testWaitingCountsQueuedTracks() async throws {
+        let model = model()
+        await model.download(["t1", "t2"])
+        XCTAssertEqual(model.waitingCount, 2)
+        try hold("t1")
+        await model.reload()
+        XCTAssertEqual(model.waitingCount, 1)
+    }
+
+    func testOverlappingReloadsEachSeeTheLatestState() async throws {
+        let model = model()
+        async let first: Void = model.reload()
+        try hold("t1")
+        async let second: Void = model.reload()
+        _ = await (first, second)
+        XCTAssertEqual(model.heldCount, 1, "the second reload read after the file was held")
     }
 
     func testSpaceUsedCountsHeldFiles() async throws {
