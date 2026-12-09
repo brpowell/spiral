@@ -504,13 +504,19 @@ fn write_track_file(
     let Some((root, format)) = organize else {
         return Ok(None);
     };
-    library_organize::relocate_track_after_metadata(
+    let moved = library_organize::relocate_track_after_metadata(
         &root.to_string_lossy(),
         format,
         path,
         metadata,
         move_lyrics_sidecar,
-    )
+    )?;
+    // A move across volumes copies the file and may not keep its mtime.
+    if let (Some(new_path), Some((db, track_id))) = (&moved, own) {
+        let conn = db.lock().map_err(|e| e.to_string())?;
+        source_scan::record_stat(&conn, track_id, new_path, false)?;
+    }
+    Ok(moved)
 }
 
 #[tauri::command]

@@ -160,53 +160,116 @@ fn own_writes<R>(f: impl FnOnce(&mut OwnWrites) -> R) -> R {
     f(lock(&OWN_WRITES).get_or_insert_with(OwnWrites::default))
 }
 
-/// Where a reconcile pass starts in [`OWN_WRITES`]. Writes that finished
-/// before it recorded their stat already, so they are forgotten.
-fn own_writes_mark() -> u64 {
+/// Where a reconcile pass starts in [`OWN_WRITES`]: the latest write's
+/// `seq`, and the files being written then. Taken before the pass loads the
+/// stored stats, so a write running then may finish before the pass reaches
+/// its file, leaving the stored stat older than the file.
+struct OwnWritesMark {
+    seq: u64,
+    in_flight: HashSet<String>,
+}
+
+/// Mark where a pass starts. Writes that finished before it recorded their
+/// stat already, so they are forgotten.
+fn own_writes_mark() -> OwnWritesMark {
     own_writes(|w| {
         let in_flight = &w.in_flight;
         w.began.retain(|key, _| in_flight.contains_key(key));
-        w.seq
+        OwnWritesMark {
+            seq: w.seq,
+            in_flight: w.in_flight.keys().cloned().collect(),
+        }
     })
 }
 
-/// True when Spiral is writing into `path`, or began writing into it after
-/// `mark`.
-fn written_by_spiral(path: &str, mark: u64) -> bool {
+/// True when Spiral is writing into `path`, was when the pass began, or began
+/// writing into it since.
+fn written_by_spiral(path: &str, mark: &OwnWritesMark) -> bool {
     let key = track_identity::path_key(path);
-    own_writes(|w| w.in_flight.contains_key(&key) || w.began.get(&key).is_some_and(|&s| s > mark))
+    mark.in_flight.contains(&key)
+        || own_writes(|w| {
+            w.in_flight.contains_key(&key) || w.began.get(&key).is_some_and(|&s| s > mark.seq)
+        })
+}
+
+/// One running write in [`OWN_WRITES`], ended on drop (a panicking write
+/// included), so a file is never skipped for good.
+struct InFlight {
+    key: String,
+    /// Another write into the same file was already running.
+    overlapping: bool,
+}
+
+impl InFlight {
+    fn begin(path: &Path) -> Self {
+        let key = track_identity::path_key(&path.to_string_lossy());
+        let overlapping = own_writes(|w| {
+            w.seq += 1;
+            w.began.insert(key.clone(), w.seq);
+            let n = w.in_flight.entry(key.clone()).or_default();
+            *n += 1;
+            *n > 1
+        });
+        Self { key, overlapping }
+    }
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        own_writes(|w| {
+            if let Some(n) = w.in_flight.get_mut(&self.key) {
+                *n -= 1;
+                if *n == 0 {
+                    w.in_flight.remove(&self.key);
+                }
+            }
+        });
+    }
+}
+
+/// The size and modification time stored for track `track_id`, if both are.
+fn stored_stat(conn: &Connection, track_id: &TrackId) -> Option<(i64, i64)> {
+    conn.query_row(
+        "SELECT file_size, file_mtime_ms FROM tracks WHERE id = ?1",
+        params![track_id],
+        |row| {
+            Ok(row
+                .get::<_, Option<i64>>(0)?
+                .zip(row.get::<_, Option<i64>>(1)?))
+        },
+    )
+    .ok()
+    .flatten()
 }
 
 /// Write into track `track_id`'s file at `path` as Spiral (tags, a rating,
 /// lyrics), then record the file's new size and modification time, so a
 /// later reconcile sees no outside change and leaves `audio_version` alone. A
-/// reconcile running meanwhile skips the file. Don't hold `db` when calling.
+/// reconcile running meanwhile skips the file. A file that had already
+/// changed outside Spiral before the write (not scanned yet) would have that
+/// change hidden by the new stat, so its `audio_version` goes up instead.
+/// Don't hold `db` when calling.
 pub fn own_write<T, E>(
     db: &Mutex<Connection>,
     track_id: &TrackId,
     path: &Path,
     write: impl FnOnce() -> Result<T, E>,
 ) -> Result<T, E> {
-    let key = track_identity::path_key(&path.to_string_lossy());
-    own_writes(|w| {
-        w.seq += 1;
-        *w.in_flight.entry(key.clone()).or_default() += 1;
-        w.began.insert(key.clone(), w.seq);
-    });
+    let flight = InFlight::begin(path);
+    // With another write into the file still running, the file may differ
+    // from the stored stat by that write alone, so it's no sign of an
+    // outside change.
+    let changed_outside = !flight.overlapping
+        && file_stat(path).is_some_and(|now| {
+            stored_stat(&lock(db), track_id).is_some_and(|stored| stored != now)
+        });
     let result = write();
     if result.is_ok() {
-        if let Err(err) = record_stat(&lock(db), track_id, path, false) {
+        if let Err(err) = record_stat(&lock(db), track_id, path, changed_outside) {
             eprintln!("record stat of {}: {err}", path.display());
         }
     }
-    own_writes(|w| {
-        if let Some(n) = w.in_flight.get_mut(&key) {
-            *n -= 1;
-            if *n == 0 {
-                w.in_flight.remove(&key);
-            }
-        }
-    });
+    drop(flight);
     result
 }
 
@@ -618,7 +681,7 @@ fn reconcile_watched(
             };
             let mut row = known.remove(&path);
             // Spiral is writing it and records its stat itself.
-            if written_by_spiral(&path, own_mark) {
+            if written_by_spiral(&path, &own_mark) {
                 done += 1;
                 continue;
             }
@@ -706,7 +769,7 @@ fn reconcile_watched(
         done += finished_reads.load(Ordering::Relaxed);
         for (job, read) in jobs.into_iter().zip(reads) {
             // Spiral wrote into it since it was looked at: its stat is stale.
-            if written_by_spiral(&job.path, own_mark) {
+            if written_by_spiral(&job.path, &own_mark) {
                 continue;
             }
             if let Some(track_id) = job.repoint {
@@ -781,7 +844,7 @@ fn reconcile_watched(
 
     let gone: Vec<TrackId> = known
         .iter()
-        .filter(|(path, t)| !t.missing && !written_by_spiral(path, own_mark))
+        .filter(|(path, t)| !t.missing && !written_by_spiral(path, &own_mark))
         .map(|(_, t)| t.id.clone())
         .collect();
     let conn = lock(db);
@@ -1581,6 +1644,58 @@ mod tests {
         assert_eq!(fx.reconcile(id), summary(id, 0, 0, 0, 0));
         assert_eq!(audio_version(&fx, &a_id), 1);
         assert!(!fx.tracks(id)[0].2, "not marked missing");
+    }
+
+    #[test]
+    fn a_write_running_when_a_pass_starts_is_skipped_by_that_pass() {
+        let path = "/spiral-own-writes-test/running/a.wav";
+        let flight = InFlight::begin(Path::new(path));
+        let mark = own_writes_mark();
+        // It finishes before the pass reaches the file: the stat the pass
+        // loaded at its start is older than the file.
+        drop(flight);
+        assert!(written_by_spiral(path, &mark));
+        // The next pass starts after it and has the recorded stat.
+        assert!(!written_by_spiral(path, &own_writes_mark()));
+    }
+
+    #[test]
+    fn spirals_write_over_an_unscanned_outside_change_bumps_once() {
+        let fx = Fixture::new("version-own-over-outside");
+        let id = fx.watch("Collection");
+        let a = fx.wav("Collection/a.wav");
+        fx.reconcile(id);
+        let a_id = fx.track_id(&a);
+
+        // Re-ripped while Spiral wasn't looking, then rated before a scan.
+        fs::copy(wav::tagged_fixture_path(), &a).unwrap();
+        own_write(&fx.db, &a_id, &a, || {
+            crate::rating_tags::write_rating_to_file(&a, 204)
+        })
+        .unwrap();
+        assert_eq!(audio_version(&fx, &a_id), 2);
+        fx.reconcile(id);
+        assert_eq!(audio_version(&fx, &a_id), 2);
+    }
+
+    #[test]
+    fn a_panicking_write_does_not_hide_its_file_from_later_passes() {
+        let fx = Fixture::new("version-own-panic");
+        let id = fx.watch("Collection");
+        let a = fx.wav("Collection/a.wav");
+        fx.reconcile(id);
+        let a_id = fx.track_id(&a);
+
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            own_write(&fx.db, &a_id, &a, || -> Result<(), String> {
+                panic!("write failed")
+            })
+        }));
+        assert!(panicked.is_err());
+
+        fs::copy(wav::tagged_fixture_path(), &a).unwrap();
+        assert_eq!(fx.reconcile(id), summary(id, 0, 1, 0, 0));
+        assert_eq!(audio_version(&fx, &a_id), 2);
     }
 
     #[test]
