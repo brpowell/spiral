@@ -176,7 +176,8 @@ pub struct PairedDeviceInfo {
     /// Unix milliseconds, to within a minute. `None` if it never connected
     /// after pairing.
     pub last_seen_at_ms: Option<i64>,
-    /// When it last said it holds the library up to `last_synced_rev`:
+    /// When it last caught up: said it holds the library up to
+    /// `last_synced_rev`, or reported the downloads it holds.
     /// Unix milliseconds, to within a minute. `None` until it syncs after
     /// pairing.
     pub last_synced_at_ms: Option<i64>,

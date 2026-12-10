@@ -749,8 +749,7 @@ impl DeviceStore {
         let conn = self.conn();
         let mut synced = self.synced_times();
         let due = synced.get(device_id).is_none_or(|&(last_ms, last_rev)| {
-            last_rev != rev
-                || now_ms.saturating_sub(last_ms) >= LAST_SYNCED_EVERY.as_millis() as i64
+            last_rev != rev || last_synced_is_stale(last_ms, now_ms)
         });
         if !due {
             return Ok(false);
@@ -773,6 +772,38 @@ impl DeviceStore {
         Ok(stored)
     }
 
+    /// Notes that `device_id` caught up with its downloads as of `now_ms`
+    /// (`PUT /v1/devices/self/downloads`): a sync too, at the rev it last
+    /// said it holds. Stored as [`synced`](Self::synced) does while the rev
+    /// stays the same, and not at all before the device's first sync.
+    pub fn synced_downloads(&self, device_id: &str, now_ms: i64) -> Result<bool, DeviceStoreError> {
+        let conn = self.conn();
+        let mut synced = self.synced_times();
+        if let Some(&(last_ms, _)) = synced.get(device_id) {
+            if !last_synced_is_stale(last_ms, now_ms) {
+                return Ok(false);
+            }
+        }
+        let rev: Option<u64> = conn
+            .query_row(
+                "UPDATE devices SET last_synced_at_ms = ?2 \
+                 WHERE id = ?1 AND last_synced_at_ms <= ?2 AND last_synced_rev IS NOT NULL \
+                 RETURNING last_synced_rev",
+                params![device_id, now_ms],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(rev) = rev {
+            synced.insert(device_id.to_owned(), (now_ms, rev));
+        }
+        drop(synced);
+        drop(conn);
+        if rev.is_some() {
+            self.changed();
+        }
+        Ok(rev.is_some())
+    }
+
     fn synced_times(&self) -> MutexGuard<'_, HashMap<String, (i64, u64)>> {
         self.synced.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -784,6 +815,11 @@ impl DeviceStore {
     fn index(&self) -> MutexGuard<'_, HashMap<[u8; 32], Indexed>> {
         self.index.lock().unwrap_or_else(|e| e.into_inner())
     }
+}
+
+/// Whether a last-synced time stored at `last_ms` is old enough to refresh.
+fn last_synced_is_stale(last_ms: i64, now_ms: i64) -> bool {
+    now_ms.saturating_sub(last_ms) >= LAST_SYNCED_EVERY.as_millis() as i64
 }
 
 /// The lock file next to a store's database: `devices.db.lock`.
@@ -1085,6 +1121,30 @@ mod tests {
         let store = DeviceStore::open(dir.path()).unwrap();
         assert!(!store.synced(&id, 6, t + 3_000).unwrap());
         assert_eq!(last_synced(&store), (Some(t + 62_000), Some(7)));
+    }
+
+    #[test]
+    fn catching_up_with_downloads_refreshes_the_last_sync() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = DeviceStore::open(dir.path()).unwrap();
+        let issued = store.issue("Phone", None).unwrap();
+        let (id, t) = (issued.device.id, issued.device.created_at_ms);
+
+        // Not before it has the library.
+        assert!(!store.synced_downloads(&id, t).unwrap());
+        assert_eq!(last_synced(&store), (None, None));
+
+        assert!(store.synced(&id, 5, t).unwrap());
+        assert!(!store.synced_downloads(&id, t + 59_999).unwrap());
+        assert!(store.synced_downloads(&id, t + 60_000).unwrap());
+        assert_eq!(last_synced(&store), (Some(t + 60_000), Some(5)));
+        // The time never goes back.
+        drop(store);
+        let store = DeviceStore::open(dir.path()).unwrap();
+        assert!(!store.synced_downloads(&id, t + 1_000).unwrap());
+        assert!(store.synced_downloads(&id, t + 60_001).unwrap());
+        assert_eq!(last_synced(&store), (Some(t + 60_001), Some(5)));
+        assert!(!store.synced_downloads("not-a-device", t).unwrap());
     }
 
     #[test]

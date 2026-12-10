@@ -394,6 +394,9 @@ cursor for another library, or past the latest rev, is 409 and isn't kept. A new
 once; the same rev again refreshes the time at most once a minute. Each stored sync tells the
 host's UI to reload its device list (`DeviceStore::subscribe`). Pairing again clears it.
 
+A report of what the device holds (`PUT /v1/devices/self/downloads`) refreshes the time too, at
+most once a minute: removing a download, or finishing one, is also a sync.
+
 ### The live channel
 
 A device holds `wss://…/v1/devices/self/live` open for as long as it can, and is connected

@@ -24,8 +24,9 @@ use axum::routing::{get, patch, post, put, MethodRouter};
 use axum::{middleware, Json, Router};
 use serde::{Deserialize, Serialize};
 use spiral_sync::{
-    clean_device_name, DeviceHello, HeldReport, LibraryId, PairRefused, PairRefusedReason,
-    PairRequest, PairResponse, PairWaitRequest, PlanPatch, ReconnectRequest, Rev, SyncCursor,
+    clean_device_name, DeviceHello, HeldReport, HeldReportResponse, LibraryId, PairRefused,
+    PairRefusedReason, PairRequest, PairResponse, PairWaitRequest, PlanPatch, ReconnectRequest,
+    Rev, SyncCursor,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -752,7 +753,7 @@ async fn edit_download_plan(
 
 /// `PUT /v1/devices/self/downloads`: what the calling device holds now
 /// ([`HeldReport`]). Answers 200 with a
-/// [`HeldReportResponse`](spiral_sync::HeldReportResponse):
+/// [`HeldReportResponse`]:
 ///
 /// - a delta is applied to the host's copy and the result hashed: `ok` if
 ///   it matches the delta's hash, and the copy is kept; `inventory_needed`
@@ -776,7 +777,12 @@ async fn report_held(
         let answer = devices
             .report_held(&device.device_id, &report)
             .map_err(HostLibraryError::storage)?;
-        devices.transfers().confirmed(&device.device_id);
+        if answer == Some(HeldReportResponse::Ok) {
+            devices.transfers().confirmed(&device.device_id);
+            devices
+                .synced_downloads(&device.device_id, now_ms())
+                .map_err(HostLibraryError::storage)?;
+        }
         Ok(answer)
     })
     .await?

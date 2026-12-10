@@ -164,3 +164,20 @@ async fn an_ack_needs_a_paired_device() {
     let response = ack(&host.app, "not-a-token", LIBRARY, 5).await;
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
+
+#[tokio::test]
+async fn reporting_downloads_refreshes_the_last_sync() {
+    let host = host();
+    let phone = host.devices.issue("Phone", None).unwrap();
+    let id = &phone.device.id;
+    let long_ago = phone.device.created_at_ms - 600_000;
+    assert!(host.devices.synced(id, 5, long_ago).unwrap());
+
+    let report = json!({ "type": "inventory", "held": [] }).to_string();
+    let path = "/v1/devices/self/downloads";
+    let response = send(&host.app, "PUT", path, &phone.token, Some(report)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let (at, rev) = last_synced(&host.devices, id);
+    assert!(at.unwrap() >= phone.device.created_at_ms);
+    assert_eq!(rev, Some(5));
+}

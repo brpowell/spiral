@@ -33,9 +33,9 @@ export interface PairedDevice {
    */
   lastSeenAtMs: number | null;
   /**
-   * Unix milliseconds, to within a minute: when it last said it holds the
-   * library up to `lastSyncedRev` (it stored what it fetched, or found
-   * nothing new). Null until it syncs after pairing.
+   * Unix milliseconds, to within a minute: when it last caught up: said it
+   * holds the library up to `lastSyncedRev`, or reported the downloads it
+   * holds. Null until it syncs after pairing.
    */
   lastSyncedAtMs: number | null;
   /** The library rev it holds, as of `lastSyncedAtMs`. */
