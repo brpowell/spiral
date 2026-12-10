@@ -31,6 +31,7 @@ function device(id: string, name: string): PairedDevice {
     lastSyncedRev: null,
     supportsDownloads: false,
     freeBytes: null,
+    totalBytes: null,
   };
 }
 

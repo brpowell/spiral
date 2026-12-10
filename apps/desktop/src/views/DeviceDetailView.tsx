@@ -1,10 +1,24 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { Button } from "@/components/common/Button/Button";
+import { ContextMenuItem } from "@/components/ContextMenu/ContextMenu";
 import { DeviceDownloads } from "@/components/DeviceDownloads/DeviceDownloads";
-import { IconSmartphone } from "@/components/icons";
-import { formatDeviceTime } from "@/lib/devices/libraryHost";
+import { DeviceStorageBar } from "@/components/DeviceStorageBar/DeviceStorageBar";
+import {
+  IconRefresh,
+  IconSettings,
+  IconSmartphone,
+  IconUnlink,
+} from "@/components/icons";
+import { ManageDeviceDialog } from "@/components/ManageDeviceDialog/ManageDeviceDialog";
+import { MenuButton } from "@/components/MenuButton/MenuButton";
+import { UnpairDeviceDialog } from "@/components/UnpairDeviceDialog/UnpairDeviceDialog";
+import { useDeviceDownloads } from "@/hooks/useDeviceDownloads";
+import { useRelativeDate } from "@/hooks/useRelativeDate";
+import { deviceStorage } from "@/lib/devices/storage";
 import {
   useConnectedDevicesStore,
+  useDeviceSyncPercent,
   useIsDeviceConnected,
 } from "@/store/useConnectedDevicesStore";
 import { useNavigationStore } from "@/store/useNavigationStore";
@@ -16,8 +30,8 @@ import "./DeviceDetailView.css";
 
 /**
  * A paired device's page, where its relationship with this library is
- * managed: the device and when it last synced, then its downloads, or a line
- * saying it can't store any. Closes itself when the device disconnects or is
+ * managed: the device, how far along its sync is or when it last synced, its storage, its settings and unpairing it, then its
+ * downloads, or a line saying it can't store any. Closes itself when the device disconnects or is
  * revoked.
  *
  * The device chose its name, so it is only ever rendered as text.
@@ -29,7 +43,21 @@ export function DeviceDetailView({ deviceId }: { deviceId: string }) {
   );
   const loaded = usePairedDevicesStore((s) => s.loaded);
   const connected = useIsDeviceConnected(deviceId);
+  const syncPercent = useDeviceSyncPercent(deviceId);
   const presenceLoaded = useConnectedDevicesStore((s) => s.loaded);
+  const lastSynced = useRelativeDate(device?.lastSyncedAtMs);
+  const downloads = useDeviceDownloads(
+    device?.supportsDownloads ? deviceId : null,
+  );
+  const storage = useMemo(
+    () =>
+      device && downloads.loaded
+        ? deviceStorage(device, downloads.loaded.rows)
+        : null,
+    [device, downloads.loaded],
+  );
+  const [managing, setManaging] = useState(false);
+  const [unpairing, setUnpairing] = useState(false);
   const closeDevice = useNavigationStore((s) => s.closeDevice);
   const scrollRef = useRef<HTMLDivElement>(null);
 
@@ -58,17 +86,67 @@ export function DeviceDetailView({ deviceId }: { deviceId: string }) {
                 <bdi>{device.name}</bdi>
               </h1>
               <p className="device-detail__stats">
-                {device.lastSyncedAtMs != null
-                  ? t("library:device.lastSynced", {
-                      date: formatDeviceTime(device.lastSyncedAtMs),
-                    })
-                  : t("library:device.neverSynced")}
+                {syncPercent != null ? (
+                  <>
+                    <IconRefresh
+                      className="device-detail__syncing-icon"
+                      aria-hidden
+                    />
+                    {t("library:device.syncing", { percent: syncPercent })}
+                  </>
+                ) : lastSynced != null ? (
+                  t("library:device.lastSynced", {
+                    date: lastSynced,
+                  })
+                ) : (
+                  t("library:device.neverSynced")
+                )}
               </p>
+              {storage ? (
+                <DeviceStorageBar
+                  className="device-detail__storage"
+                  storage={storage}
+                />
+              ) : null}
+              <div className="detail-view__actions">
+                {device.supportsDownloads ? (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => setManaging(true)}
+                  >
+                    <IconSettings />
+                    {t("library:device.manage.button")}
+                  </Button>
+                ) : null}
+                <MenuButton
+                  triggerPlacement="below-start"
+                  ariaLabel={t("library:device.manage.more")}
+                  size="sm"
+                  variant="secondary"
+                >
+                  {(close) => (
+                    <ContextMenuItem
+                      icon={<IconUnlink />}
+                      label={t("library:device.manage.unpair")}
+                      className="context-menu__danger"
+                      onClick={() => {
+                        close();
+                        setUnpairing(true);
+                      }}
+                    />
+                  )}
+                </MenuButton>
+              </div>
             </div>
           </section>
         </div>
         {device.supportsDownloads ? (
-          <DeviceDownloads device={device} scrollRef={scrollRef} />
+          <DeviceDownloads
+            device={device}
+            downloads={downloads}
+            scrollRef={scrollRef}
+          />
         ) : (
           <p className="device-detail__unsupported">
             {/* Until it first syncs, it hasn't said whether it can. */}
@@ -78,6 +156,17 @@ export function DeviceDetailView({ deviceId }: { deviceId: string }) {
           </p>
         )}
       </div>
+      <ManageDeviceDialog
+        open={managing && device.supportsDownloads}
+        onClose={() => setManaging(false)}
+        device={device}
+        downloads={downloads}
+      />
+      <UnpairDeviceDialog
+        open={unpairing}
+        onClose={() => setUnpairing(false)}
+        device={device}
+      />
     </div>
   );
 }

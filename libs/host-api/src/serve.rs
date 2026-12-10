@@ -86,7 +86,9 @@ pub struct ServeConfig {
     /// 64 KiB chunks) within this time. One that pauses an audio stream for
     /// longer must reconnect and resume with a `Range` request.
     pub write_stall_timeout: Duration,
-    /// HTTP/2: streams one connection may have open at once.
+    /// HTTP/2: streams one connection may have open at once. A device hands
+    /// iOS hundreds of downloads and leaves it to this how many run at once:
+    /// iOS opens a few connections and fills each (4 were seen).
     pub http2_max_concurrent_streams: u32,
     /// HTTP/2: how often an idle connection is pinged. A peer that doesn't
     /// answer within the same interval is disconnected.
@@ -102,13 +104,13 @@ impl Default for ServeConfig {
             max_connections: 64,
             max_untrusted_connections: 16,
             max_untrusted_per_peer: 8,
-            max_trusted_per_device: 8,
+            max_trusted_per_device: 12,
             handshake_timeout: Duration::from_secs(10),
             untrusted_timeout: Duration::from_secs(10),
             header_read_timeout: Duration::from_secs(15),
             idle_timeout: Duration::from_secs(30),
             write_stall_timeout: Duration::from_secs(30),
-            http2_max_concurrent_streams: 32,
+            http2_max_concurrent_streams: 8,
             http2_keep_alive_interval: Duration::from_secs(30),
             drain_timeout: Duration::from_secs(10),
         }

@@ -65,7 +65,7 @@ show_qr_code(&invite.to_uri());
   `devices.db.lock`), since two stores would keep separate token indexes.
 - **Trusted connections.** A connection is untrusted until a request on it authenticates.
   Untrusted connections get a short life and can be closed to make room for newcomers; trusted
-  ones can't, but one device may hold at most 8 of them (`max_trusted_per_device`), so a
+  ones can't, but one device may hold at most 12 of them (`max_trusted_per_device`), so a
   single token can't take every slot. A route that checks a credential of its own, such as
   pairing, marks its connection trusted with the `ConnectionTrust` in the request's extensions.
   A trusted connection whose request then fails auth, such as a revoked device's, loses its
@@ -295,13 +295,13 @@ The defaults in `ServeConfig`:
 | Open connections | 64 | When every slot is trusted, new connections are closed at once. |
 | Untrusted connections | 16 | When full, one is closed for the newcomer: the oldest still in its TLS handshake, else the oldest. |
 | Untrusted connections per peer | 8 | A peer is one IP address. Over it, the peer's own oldest goes. |
-| Trusted connections per device | 8 | Per paired device (token). Its next connection's request gets 503 and the connection closes; other devices are unaffected. |
+| Trusted connections per device | 12 | Per paired device (token). Its next connection's request gets 503 and the connection closes; other devices are unaffected. |
 | TLS handshake | 10 s | |
 | Untrusted life | 10 s | From the handshake to the first authenticated request. |
 | HTTP/1 request headers | 15 s | |
 | Idle connection | 30 s | No request in flight. A response still streaming counts as in flight. |
 | Write stall | 30 s | Per response: how long the peer may leave a chunk untaken. HTTP/2 pings don't count. |
-| HTTP/2 streams per connection | 32 | |
+| HTTP/2 streams per connection | 8 | |
 | HTTP/2 ping interval | 30 s | A peer that doesn't answer is disconnected. |
 | Drain | 10 s | How long in-flight requests get once a connection is asked to close. |
 
@@ -330,7 +330,7 @@ never takes a slot.
 | Time to respond | 30 s | Until the status and headers are sent. Then 503 `timed out`. Bodies aren't timed. |
 | Requests at once | 128 | Each counts until its headers are sent. |
 | Snapshots at once | 2 | Each counts until its body is sent or dropped. |
-| Audio responses at once | 32 | Each counts until its body is sent or dropped. |
+| Audio responses at once | 64 | Each counts until its body is sent or dropped. |
 | Request body | 4 KiB | Larger is 413, checked before auth. |
 | Download request body | 16 MiB | `PUT /v1/devices/self/downloads` and `PATCH /v1/devices/self/downloads/plan` only (see below). |
 | Download requests at once | 2 | The two routes above, across all devices. One more is 503 before its body is read. |
@@ -379,9 +379,9 @@ every 10 s (`HostLimits::rename_interval`): a change sooner is 429 with `Retry-A
 dropped, and the name it sends on its next connection wins. The name it has already is always
 204.
 
-The hello may also say `"supports_downloads": true` and `"free_bytes": N`. The host stores them
-in `devices.db` whatever happens to the name, 429 included, for its device page. Leaving them out
-means no downloads and unknown free space.
+The hello may also say `"supports_downloads": true`, `"free_bytes": N` and
+`"total_bytes": N` (the size of its storage). The host stores them in `devices.db` whatever happens to the name, 429 included, for its device page. Leaving them out
+means no downloads and unknown storage.
 
 ### Reporting a sync
 
@@ -393,6 +393,9 @@ or fail to apply. The host keeps the time and rev in `devices.db` (`last_synced_
 cursor for another library, or past the latest rev, is 409 and isn't kept. A new rev is stored at
 once; the same rev again refreshes the time at most once a minute. Each stored sync tells the
 host's UI to reload its device list (`DeviceStore::subscribe`). Pairing again clears it.
+
+A report of what the device holds (`PUT /v1/devices/self/downloads`) refreshes the time too, at
+most once a minute: removing a download, or finishing one, is also a sync.
 
 ### The live channel
 
@@ -409,7 +412,17 @@ A device holds `wss://…/v1/devices/self/live` open for as long as it can, and 
 
 Messages are JSON text, `{ "v": 1, "type": ... }` (`libs/sync/src/live.rs`). Either end ignores a
 `v` or `type` it doesn't know. They are only notices; data stays on the HTTP routes. A device says
-which types it wants with `{ "v": 1, "type": "subscribe", "types": [] }`. The host sends none yet.
+which types it wants with `{ "v": 1, "type": "subscribe", "types": ["plan_changed"] }`. The host
+sends `plan_changed` when its device page edits the device's download plan, so the device syncs
+at once.
+
+While a device syncs it says how far along it is, `{ "v": 1, "type": "sync", "percent": 42 }`, and
+a `null` percent when it's done. The host keeps that for its UI (`DeviceStore::sync_progress`) until
+the channel closes.
+
+The host sees for itself which tracks a device is downloading (`DeviceStore::transfers`): those it
+asks for whole, since playing a track asks for ranges of it. So this shows even while iOS downloads
+with the app suspended.
 
 ### Offline downloads
 

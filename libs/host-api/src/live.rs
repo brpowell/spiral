@@ -4,10 +4,11 @@
 //! Its messages are in [`spiral_sync`]'s `live` module.
 
 use crate::presence::PresenceHold;
+use crate::sync_progress::SyncReporter;
 use axum::extract::ws::{close_code, CloseFrame, Message};
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
-use spiral_sync::DeviceMessage;
-use std::collections::BTreeSet;
+use spiral_sync::{DeviceMessage, HostMessage};
+use std::collections::{BTreeSet, HashMap};
 use std::fmt::Display;
 use std::future::Future;
 use std::time::Duration;
@@ -40,13 +41,58 @@ enum End {
     Stopping,
 }
 
+/// The host's edits of one device's download plan, since the channel opened.
+pub(crate) struct PlanEdits {
+    edits: watch::Receiver<HashMap<String, u64>>,
+    device_id: String,
+    seen: u64,
+}
+
+impl PlanEdits {
+    pub(crate) fn new(mut edits: watch::Receiver<HashMap<String, u64>>, device_id: String) -> Self {
+        let seen = edits
+            .borrow_and_update()
+            .get(&device_id)
+            .copied()
+            .unwrap_or_default();
+        PlanEdits {
+            edits,
+            device_id,
+            seen,
+        }
+    }
+
+    /// Returns after the next edit, or at once if there was one since the
+    /// last call. Never once the store is gone.
+    async fn edited(&mut self) {
+        let PlanEdits {
+            edits,
+            device_id,
+            seen,
+        } = self;
+        let count = |edits: &HashMap<String, u64>| edits.get(device_id).copied().unwrap_or(0);
+        let now = match edits.wait_for(|edits| count(edits) != *seen).await {
+            Ok(edits) => Some(count(&edits)),
+            Err(_) => None,
+        };
+        let Some(now) = now else {
+            return std::future::pending().await;
+        };
+        *seen = now;
+    }
+}
+
 /// Runs a device's channel until either end closes it, with `hold` keeping
 /// the device connected meanwhile. `presence` is a subscription taken before
-/// `hold`, so a revoke in between isn't missed.
+/// `hold`, so a revoke in between isn't missed. What the device says of its
+/// syncs goes to `sync`, and it is told of each of `plan`'s edits if it
+/// subscribed to them.
 pub(crate) async fn run<S, E>(
     mut socket: S,
     hold: PresenceHold,
     mut presence: watch::Receiver<BTreeSet<String>>,
+    sync: SyncReporter,
+    mut plan: PlanEdits,
     stopping: impl Future<Output = ()>,
 ) where
     S: Stream<Item = Result<Message, E>> + Sink<Message, Error = E> + Unpin,
@@ -56,6 +102,7 @@ pub(crate) async fn run<S, E>(
     // When the device was last heard from.
     let mut heard = Instant::now();
     let mut unanswered = 0;
+    let mut subscribed = BTreeSet::new();
     let mut pings = tokio::time::interval_at(heard + PING_INTERVAL, PING_INTERVAL);
     pings.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let end = loop {
@@ -69,7 +116,7 @@ pub(crate) async fn run<S, E>(
                     heard = Instant::now();
                     unanswered = 0;
                     if let Message::Text(text) = message {
-                        received(&text);
+                        received(&text, &sync, &mut subscribed);
                     }
                 }
                 Some(Err(e)) => {
@@ -86,12 +133,18 @@ pub(crate) async fn run<S, E>(
                 let ping = socket.send(Message::Ping(Default::default()));
                 let _ = tokio::time::timeout(SEND_TIMEOUT, ping).await;
             }
+            () = plan.edited(), if subscribed.contains(HostMessage::PlanChanged.kind()) => {
+                let notice = socket.send(Message::Text(HostMessage::PlanChanged.to_text().into()));
+                let _ = tokio::time::timeout(SEND_TIMEOUT, notice).await;
+            }
             changed = presence.changed() => if changed.is_err() {
                 break End::Revoked;
             },
             () = &mut stopping => break End::Stopping,
         }
     };
+    // A sync shows only while the device can be heard.
+    drop(sync);
     tracing::debug!(?end, "a device's live channel ended");
     let code = match end {
         End::Closed => {
@@ -120,12 +173,13 @@ pub(crate) async fn run<S, E>(
     let _ = tokio::time::timeout(SEND_TIMEOUT, goodbye).await;
 }
 
-fn received(text: &str) {
+fn received(text: &str, sync: &SyncReporter, subscribed: &mut BTreeSet<String>) {
     match DeviceMessage::parse(text) {
-        // The host has nothing to send yet, whatever the device asks for.
         Ok(Some(DeviceMessage::Subscribe { types })) => {
             tracing::debug!(?types, "a device subscribed");
+            *subscribed = types;
         }
+        Ok(Some(DeviceMessage::Sync { percent })) => sync.report(percent),
         Ok(_) => tracing::debug!("ignored a live message of an unknown kind"),
         Err(e) => tracing::debug!(error = %e, "ignored a malformed live message"),
     }
@@ -135,6 +189,7 @@ fn received(text: &str) {
 mod tests {
     use super::*;
     use crate::presence::{DevicePresence, IDLE_WINDOW};
+    use crate::sync_progress::SyncProgress;
     use futures_channel::mpsc;
     use std::convert::Infallible;
     use std::pin::Pin;
@@ -172,6 +227,10 @@ mod tests {
         }
     }
 
+    fn no_edits() -> watch::Sender<HashMap<String, u64>> {
+        watch::Sender::new(HashMap::new())
+    }
+
     /// The device's end.
     struct Device {
         to_host: mpsc::UnboundedSender<Message>,
@@ -182,15 +241,35 @@ mod tests {
 
     impl Device {
         fn connect(presence: &DevicePresence) -> Device {
+            Device::connect_to(presence, &SyncProgress::default(), &no_edits())
+        }
+
+        fn connect_reporting(presence: &DevicePresence, progress: &SyncProgress) -> Device {
+            Device::connect_to(presence, progress, &no_edits())
+        }
+
+        fn connect_to(
+            presence: &DevicePresence,
+            progress: &SyncProgress,
+            plans: &watch::Sender<HashMap<String, u64>>,
+        ) -> Device {
             presence.touch("phone");
             let changes = presence.subscribe();
             let hold = presence.hold("phone");
             let (to_host, incoming) = mpsc::unbounded();
             let (outgoing, from_host) = mpsc::unbounded();
             let (stop, stopped) = oneshot::channel::<()>();
-            let task = tokio::spawn(run(Pipe { incoming, outgoing }, hold, changes, async {
-                let _ = stopped.await;
-            }));
+            let sync = progress.reporter("phone");
+            let task = tokio::spawn(run(
+                Pipe { incoming, outgoing },
+                hold,
+                changes,
+                sync,
+                PlanEdits::new(plans.subscribe(), "phone".into()),
+                async {
+                    let _ = stopped.await;
+                },
+            ));
             Device {
                 to_host,
                 from_host,
@@ -376,6 +455,64 @@ mod tests {
         phone.stop.take().unwrap().send(()).unwrap();
         assert_eq!(phone.close_code().await, close_code::AWAY);
         assert!(!connected(&presence));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_sync_shows_until_it_or_the_channel_ends() {
+        let presence = DevicePresence::default();
+        let progress = SyncProgress::default();
+        let phone = Device::connect_reporting(&presence, &progress);
+        let say = |text: &str| phone.send(Message::Text(text.into()));
+
+        say(r#"{"v":1,"type":"sync","percent":42}"#);
+        settle().await;
+        assert_eq!(progress.syncing()["phone"], 42);
+        say(r#"{"v":1,"type":"sync","percent":null}"#);
+        settle().await;
+        assert!(progress.syncing().is_empty());
+
+        say(r#"{"v":1,"type":"sync","percent":7}"#);
+        settle().await;
+        assert_eq!(progress.syncing()["phone"], 7);
+        phone.send(Message::Close(None));
+        settle().await;
+        assert!(progress.syncing().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_subscriber_is_told_of_edits_to_its_plan() {
+        let presence = DevicePresence::default();
+        let plans = watch::Sender::new(HashMap::from([("phone".to_owned(), 3)]));
+        let edit = |id: &str| plans.send_modify(|e| *e.entry(id.to_owned()).or_default() += 1);
+        let mut phone = Device::connect_to(&presence, &SyncProgress::default(), &plans);
+        let told = |phone: &mut Device| {
+            let mut texts = Vec::new();
+            while let Ok(message) = phone.from_host.try_recv() {
+                if let Message::Text(text) = message {
+                    texts.push(text.to_string());
+                }
+            }
+            texts
+        };
+
+        // Not before it asks.
+        edit("phone");
+        settle().await;
+        assert!(told(&mut phone).is_empty());
+        let subscribe = r#"{"v":1,"type":"subscribe","types":["plan_changed"]}"#;
+        phone.send(Message::Text(subscribe.into()));
+        settle().await;
+        assert_eq!(told(&mut phone), [HostMessage::PlanChanged.to_text()]);
+
+        edit("tablet");
+        settle().await;
+        assert!(told(&mut phone).is_empty(), "another device's");
+        // Edits close together need one notice.
+        edit("phone");
+        edit("phone");
+        settle().await;
+        assert_eq!(told(&mut phone), [HostMessage::PlanChanged.to_text()]);
+        assert!(connected(&presence));
     }
 
     #[tokio::test(start_paused = true)]

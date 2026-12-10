@@ -1847,6 +1847,16 @@ export async function editDeviceDownloads(
   return invoke<boolean>("edit_device_downloads", { deviceId, edit });
 }
 
+/**
+ * Switches a device's auto-download on for tracks added from now on, leaving
+ * the rest of the library off it. False for a device that isn't paired.
+ */
+export async function autoDownloadNewTracks(
+  deviceId: string,
+): Promise<boolean> {
+  return invoke<boolean>("auto_download_new_tracks", { deviceId });
+}
+
 function normalizePlaybackSession(
   raw: Record<string, unknown> | null | undefined,
 ): PlaybackSession | null {

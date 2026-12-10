@@ -107,6 +107,11 @@ actor FakeDownloader: FileDownloading {
         cancelled.formUnion(trackIds)
         running.removeAll { trackIds.contains($0.trackId) }
     }
+
+    /// The addresses downloads were kept at, when asked.
+    private(set) var keptAt: [URL] = []
+
+    func cancel(notAt base: URL) async { keptAt.append(base) }
 }
 
 final class DownloadEngineTests: XCTestCase {
@@ -219,18 +224,17 @@ final class DownloadEngineTests: XCTestCase {
 
     // MARK: Downloads
 
-    func testPinnedTracksStartInOrderUpToTheLimit() async throws {
+    func testPinnedTracksAllStartInOrder() async throws {
         try pin(["t1", "t2", "t3", "t4", "t5"])
         await engine().run()
 
         let started = await downloader.started
-        XCTAssertEqual(started.map(\.trackId), ["t1", "t2", "t3"])
-        XCTAssertEqual(started.count, DownloadEngine.maxInFlight)
+        XCTAssertEqual(started.map(\.trackId), ["t1", "t2", "t3", "t4", "t5"])
         XCTAssertEqual(Set(started.map(\.audioVersion)), ["1"])
         XCTAssertEqual(Set(started.map(\.replicaId)), ["pairing"])
     }
 
-    func testDownloadsInFlightTakeTheirSlots() async throws {
+    func testDownloadsInFlightAreNotStartedAgain() async throws {
         try pin(["t1", "t2", "t3", "t4"])
         await downloader.set(running: [
             FileDownload(trackId: "t1", audioVersion: "1", replicaId: "pairing"),
@@ -239,7 +243,36 @@ final class DownloadEngineTests: XCTestCase {
         await engine().run()
 
         let started = await downloader.started
+        XCTAssertEqual(started.map(\.trackId), ["t3", "t4"], "those in flight aren't started again")
+    }
+
+    func testDownloadsInFlightKeepTheirSpace() async throws {
+        // Room for three of 1000 bytes, two of them in flight.
+        free = DownloadEngine.reserveBytes + 3500
+        try pin(["t1", "t2", "t3", "t4"])
+        await downloader.set(running: [
+            FileDownload(trackId: "t1", audioVersion: "1", replicaId: "pairing"),
+            FileDownload(trackId: "t2", audioVersion: "1", replicaId: "pairing"),
+        ])
+        let engine = engine()
+        await engine.run()
+
+        let started = await downloader.started
         XCTAssertEqual(started.map(\.trackId), ["t3"])
+        let paused = await engine.pausedForSpace
+        XCTAssertFalse(paused, "some are downloading")
+    }
+
+    func testAFullPassDropsDownloadsFromAnOldAddress() async throws {
+        try pin(["t1"])
+        await downloader.set(running: [FileDownload(trackId: "t1", audioVersion: "1", replicaId: "pairing")])
+        let engine = engine()
+        await engine.run(.files)
+        var keptAt = await downloader.keptAt
+        XCTAssertTrue(keptAt.isEmpty)
+        await engine.run(.full)
+        keptAt = await downloader.keptAt
+        XCTAssertEqual(keptAt.count, 1)
     }
 
     func testDownloadsNoLongerWantedAreCancelled() async throws {
@@ -315,7 +348,7 @@ final class DownloadEngineTests: XCTestCase {
         await engine.run(.files)
         paused = await engine.pausedForSpace
         XCTAssertFalse(paused)
-        XCTAssertEqual(states.all.last, DownloadEngine.State(pausedForSpace: false))
+        XCTAssertEqual(states.all.last, DownloadEngine.State(pausedForSpace: false, downloading: true))
         let startedNow = await downloader.started
         XCTAssertEqual(startedNow.map(\.trackId), ["t1"])
     }
@@ -632,11 +665,12 @@ final class DownloadEngineTests: XCTestCase {
     }
 
     func testTheHelloSaysDownloadsAreSupported() throws {
-        let body = try JSONEncoder().encode(DeviceHello(deviceName: "Phone", freeBytes: 42))
+        let body = try JSONEncoder().encode(DeviceHello(deviceName: "Phone", freeBytes: 42, totalBytes: 64))
         let json = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
         XCTAssertEqual(json["device_name"] as? String, "Phone")
         XCTAssertEqual(json["supports_downloads"] as? Bool, true)
         XCTAssertEqual(json["free_bytes"] as? Int, 42)
+        XCTAssertEqual(json["total_bytes"] as? Int, 64)
     }
 }
 

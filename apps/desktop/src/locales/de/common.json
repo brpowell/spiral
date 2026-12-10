@@ -4,6 +4,13 @@
   "untitled": "Ohne Titel",
   "cancel": "Abbrechen",
   "save": "Speichern",
+  "relativeDate": {
+    "justNow": "gerade eben",
+    "monthDay": {
+      "other": "{{day}}. {{month}}"
+    },
+    "withYear": "{{date}} {{year}}"
+  },
   "sidebar": {
     "navAria": "Hauptnavigation"
   }

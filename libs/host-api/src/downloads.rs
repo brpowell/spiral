@@ -50,12 +50,13 @@ impl DeviceStore {
             .iter()
             .map(|edit| with_at_ms(edit, edit.at_ms().min(now_ms)))
             .collect();
-        self.apply_edits(device_id, &edits)
+        Ok(self.apply_edits(device_id, &edits)?.map(|(plan, _)| plan))
     }
 
     /// Applies the host's own edits (its device page) in order, each stamped
     /// with the host's clock now whatever `at_ms` it carries, and returns the
-    /// whole plan after them. The device fetches it on its next sync.
+    /// whole plan after them. The device is told on its live channel, if it has
+    /// one open, and otherwise fetches it on its next sync.
     pub fn edit_download_plan_as_host(
         &self,
         device_id: &str,
@@ -63,7 +64,14 @@ impl DeviceStore {
     ) -> Result<Option<DownloadPlan>, DeviceStoreError> {
         let now = now_ms();
         let edits: Vec<PlanEdit> = edits.iter().map(|edit| with_at_ms(edit, now)).collect();
-        self.apply_edits(device_id, &edits)
+        Ok(self.apply_edits(device_id, &edits)?.map(|(plan, changed)| {
+            if changed {
+                self.plan_edits.send_modify(|edits| {
+                    *edits.entry(device_id.to_owned()).or_default() += 1;
+                });
+            }
+            plan
+        }))
     }
 
     /// Takes a device's report of what it holds (`PUT /v1/devices/self/downloads`).
@@ -145,11 +153,12 @@ impl DeviceStore {
             .send_modify(|count| *count = count.wrapping_add(1));
     }
 
+    /// The plan after `edits`, and whether they changed it.
     fn apply_edits(
         &self,
         device_id: &str,
         edits: &[PlanEdit],
-    ) -> Result<Option<DownloadPlan>, DeviceStoreError> {
+    ) -> Result<Option<(DownloadPlan, bool)>, DeviceStoreError> {
         let conn = self.conn();
         if !device_exists(&conn, device_id)? {
             return Ok(None);
@@ -164,10 +173,11 @@ impl DeviceStore {
         }
         tx.commit()?;
         drop(conn);
-        if plan != before {
+        let changed = plan != before;
+        if changed {
             self.downloads_changed();
         }
-        Ok(Some(plan))
+        Ok(Some((plan, changed)))
     }
 }
 
@@ -560,7 +570,7 @@ mod tests {
         store
             .report_held(&id, &inventory(&[("a", "1"), ("b", "1")]))
             .unwrap();
-        store.store_hello(&id, true, Some(5)).unwrap();
+        store.store_hello(&id, true, Some(5), Some(9)).unwrap();
         let plan = store.download_plan(&id).unwrap().unwrap();
 
         let again = store.issue("Phone", Some(&install)).unwrap();
@@ -575,6 +585,7 @@ mod tests {
         let listed = &store.list().unwrap()[0];
         assert!(!listed.supports_downloads);
         assert_eq!(listed.free_bytes, None);
+        assert_eq!(listed.total_bytes, None);
     }
 
     #[test]

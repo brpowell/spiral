@@ -401,6 +401,7 @@ pub fn run() {
             commands::library_host::answer_pairing_request,
             commands::library_host::get_device_downloads,
             commands::library_host::edit_device_downloads,
+            commands::library_host::auto_download_new_tracks,
             commands::playback_session::get_playback_session,
             commands::playback_session::save_playback_session,
             commands::track_list_preferences::get_track_list_preferences,

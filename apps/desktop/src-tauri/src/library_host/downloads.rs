@@ -9,8 +9,7 @@
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use spiral_sync::{
-    download_status, DownloadPlan, DownloadStatus, HeldSet, OverrideState, PlanEdit,
-    SwitchOffChoice,
+    download_status, DownloadPlan, DownloadStatus, HeldSet, PlanEdit, SwitchOffChoice,
 };
 use std::collections::HashSet;
 
@@ -155,20 +154,15 @@ impl StatusCounts {
     }
 }
 
-/// What switching auto-download on would send: the tracks still to
-/// download and their size, with excluded tracks left off or included.
+/// What "Download everything" would still send.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SwitchOnPreview {
-    /// Tracks the user removed earlier: they stay off unless included.
-    pub excluded: usize,
-    /// Tracks to download, exclusions kept.
+    /// Tracks not on the device at their current version, removed ones
+    /// included.
     pub tracks: usize,
     /// Their size in bytes, as far as it is known.
     pub bytes: u64,
-    /// Tracks to download with the exclusions cleared.
-    pub tracks_with_excluded: usize,
-    pub bytes_with_excluded: u64,
 }
 
 /// A page of a device's tracks, with the totals the page needs whatever
@@ -234,19 +228,9 @@ pub fn device_downloads(
         let current = Some(track.audio_version.as_str());
         let status = download_status(plan, held, &track.id, current).into();
 
-        // Switching on wants every track not excluded; those not held at
-        // the current version are still to download.
         if held.audio_version(&track.id) != current {
-            let size = track.file_size.unwrap_or(0);
-            switch_on.tracks_with_excluded += 1;
-            switch_on.bytes_with_excluded += size;
-            if plan.override_for(&track.id) != Some(OverrideState::Excluded) {
-                switch_on.tracks += 1;
-                switch_on.bytes += size;
-            }
-        }
-        if plan.override_for(&track.id) == Some(OverrideState::Excluded) {
-            switch_on.excluded += 1;
+            switch_on.tracks += 1;
+            switch_on.bytes += track.file_size.unwrap_or(0);
         }
 
         page(DownloadTrack {
@@ -287,11 +271,11 @@ pub enum DownloadsEdit {
     Pin { track_ids: Vec<String> },
     /// Take these tracks off the device: excludes each, clearing any pin.
     Exclude { track_ids: Vec<String> },
-    /// Auto-download on; `clear_exclusions` is "Include them too".
-    SwitchOn { clear_exclusions: bool },
-    /// Auto-download off; `keep` keeps the downloaded files (pins them),
-    /// otherwise they are removed.
-    SwitchOff { keep: bool },
+    /// Auto-download on, with everything: the whole library, tracks removed
+    /// earlier too.
+    DownloadEverything,
+    /// Auto-download off, keeping what is downloaded (pins it).
+    SwitchOff,
 }
 
 impl DownloadsEdit {
@@ -301,16 +285,12 @@ impl DownloadsEdit {
         match self {
             DownloadsEdit::Pin { track_ids } => PlanEdit::Pin { track_ids, at_ms },
             DownloadsEdit::Exclude { track_ids } => PlanEdit::Exclude { track_ids, at_ms },
-            DownloadsEdit::SwitchOn { clear_exclusions } => PlanEdit::SwitchOn {
-                clear_exclusions,
+            DownloadsEdit::DownloadEverything => PlanEdit::SwitchOn {
+                clear_exclusions: true,
                 at_ms,
             },
-            DownloadsEdit::SwitchOff { keep } => PlanEdit::SwitchOff {
-                downloaded: if keep {
-                    SwitchOffChoice::Keep
-                } else {
-                    SwitchOffChoice::RemoveAll
-                },
+            DownloadsEdit::SwitchOff => PlanEdit::SwitchOff {
+                downloaded: SwitchOffChoice::Keep,
                 at_ms,
             },
         }

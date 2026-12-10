@@ -92,7 +92,7 @@ plays to its end), one pass:
 1. Records files that finished (`recordDownload`), then deletes the file each one replaced.
 2. Once per launch, deletes files in the downloads folder that `heldFiles()` doesn't list.
 3. Records pending removals (`recordRemoval`), then deletes their files.
-4. Says hello (`supports_downloads: true`, `free_bytes`), reports the held set
+4. Says hello (`supports_downloads: true`, `free_bytes`, `total_bytes`), reports the held set
    (`PUT /v1/devices/self/downloads`: a delta with the set's hash, or the whole set when the host
    answers `inventory_needed`), PATCHes plan edits made here, then GETs the plan with
    `If-None-Match`. The held set goes first, so a switch-off with Keep pins what the phone holds.
@@ -136,9 +136,11 @@ PATCHed and downloads start at once:
   out of date or removing; nothing when not downloaded.
 - The Computer tab has a Downloads section: the auto-download switch, "Download over Cellular",
   space used, songs waiting, and "Paused: not enough space" when the next file would leave less
-  than 1 GiB free. Switching on confirms with the song count, size and free space, and names the
-  songs removed earlier with an unchecked "Include them too". Switching off asks "Keep Downloaded
-  Files" (the default) or "Remove All".
+  than 1 GiB free. Switching on asks "Download Everything" (songs removed earlier too) or "Not
+  Now" (only songs added from now on), with the size and free space. Switching off keeps
+  what is downloaded.
+- Automatic downloads try a song once, when it's added to the library. One removed here stays off
+  until it is downloaded again, or everything is.
 
 Logs are under the `downloads` category:
 

@@ -67,7 +67,9 @@ impl Default for HostLimits {
             response_timeout: Duration::from_secs(30),
             max_in_flight: 128,
             max_snapshots: 2,
-            max_audio_streams: 32,
+            // More than one device's downloads take, so there is always one to
+            // play (see `ServeConfig::http2_max_concurrent_streams`).
+            max_audio_streams: 64,
             max_body_bytes: 4 * 1024,
             max_downloads_body_bytes: 16 * 1024 * 1024,
             max_downloads_requests: 2,

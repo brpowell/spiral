@@ -522,19 +522,22 @@ fn device_hello_with_and_without_downloads() {
             device_name: "iPhone".into(),
             supports_downloads: true,
             free_bytes: Some(64_000_000_000),
+            total_bytes: Some(128_000_000_000),
         },
         json!({
             "device_name": "iPhone",
             "supports_downloads": true,
             "free_bytes": 64000000000u64,
+            "total_bytes": 128000000000u64,
         }),
     );
-    // An older client sends only its name: no downloads, free space unknown.
+    // An older client sends only its name: no downloads, storage unknown.
     pins(
         &DeviceHello {
             device_name: "iPhone".into(),
             supports_downloads: false,
             free_bytes: None,
+            total_bytes: None,
         },
         json!({ "device_name": "iPhone" }),
     );

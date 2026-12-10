@@ -129,11 +129,11 @@
     "paired": "Paired devices",
     "lastSeen": "Last seen {{date}}",
     "connectedNow": "Connected now",
-    "revoke": "Revoke…",
-    "revokeAria": "Revoke {{name}}",
-    "revokeTitle": "Revoke this device?",
-    "revokeBody": "<name></name> will no longer be able to connect. To use it again, pair it again.",
-    "revokeConfirm": "Revoke",
+    "unpair": "Unpair…",
+    "unpairAria": "Unpair {{name}}",
+    "unpairTitle": "Unpair this device?",
+    "unpairBody": "<name></name> will no longer be able to connect. To use it again, pair it again.",
+    "unpairConfirm": "Unpair",
     "connectDevice": "Connect a device…"
   },
   "metadata": {

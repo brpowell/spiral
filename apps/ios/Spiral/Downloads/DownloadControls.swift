@@ -187,16 +187,15 @@ enum DownloadText {
 /// prompts, cellular, space used and the paused-for-space state.
 struct DownloadsSection: View {
     @Bindable var downloads: DownloadsModel
-    let library: LibraryModel
     @State private var confirmingOn = false
-    @State private var confirmingOff = false
+    @State private var preview: SwitchOnPreview?
 
     var body: some View {
         Section {
             Toggle("Download Automatically", isOn: Binding(
                 get: { downloads.auto },
                 set: { on in
-                    if on { confirmingOn = true } else { confirmingOff = true }
+                    Task { if on { await switchOn() } else { await downloads.switchOff() } }
                 }))
                 .accessibilityIdentifier("autoDownload")
             Toggle("Download over Cellular", isOn: $downloads.overCellular)
@@ -221,99 +220,84 @@ struct DownloadsSection: View {
             if downloads.pausedForSpace {
                 Text("Downloads go on when more than 1 GB is free.")
             } else {
-                Text("Automatic downloads keep the whole library on this phone, except songs you removed.")
+                Text("When new songs are added to your library, they download to this phone when it syncs.")
             }
         }
         .sheet(isPresented: $confirmingOn) {
-            SwitchOnSheet(downloads: downloads, library: library)
+            SwitchOnSheet(downloads: downloads, preview: preview)
         }
-        .alert("Turn Off Automatic Downloads?", isPresented: $confirmingOff) {
-            Button("Keep Downloaded Files") {
-                Task { await downloads.switchOff(keepDownloaded: true) }
-            }
-            .keyboardShortcut(.defaultAction)
-            Button("Remove All", role: .destructive) {
-                Task { await downloads.switchOff(keepDownloaded: false) }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Songs already on this phone can stay. New songs won't download.")
+    }
+
+    /// Asks whether to download everything now, unless it's all here.
+    private func switchOn() async {
+        preview = await downloads.switchOnPreview()
+        if preview?.tracks == 0 {
+            await downloads.switchOn(everything: true)
+        } else {
+            confirmingOn = true
         }
     }
 }
 
-/// Confirms switching auto-download on: how many songs, their size, the
-/// space free, and the songs removed earlier, which stay off unless
-/// "Include them too" is checked.
+/// Switching auto-download on: download the whole library now, with its size
+/// and the space free, or only songs added from now on.
 private struct SwitchOnSheet: View {
     let downloads: DownloadsModel
-    let library: LibraryModel
+    /// Nil if it couldn't be read.
+    let preview: SwitchOnPreview?
     @Environment(\.dismiss) private var dismiss
-    @State private var preview: SwitchOnPreview?
-    @State private var includeExcluded = false
 
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    // In the form, where it can wrap: too long for the bar.
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Download your full library now?")
+                            .font(.headline)
+                            .accessibilityAddTraits(.isHeader)
+                        Text("If not, new songs will still automatically download later.")
+                            .foregroundStyle(.secondary)
+                    }
+                }
                 if let preview {
-                    content(preview)
-                } else {
-                    ProgressView()
+                    size(preview)
+                }
+                Section {
+                    Button("Download Everything") { answer(everything: true) }
+                        .bold()
+                        .accessibilityIdentifier("downloadEverything")
+                    Button("Not Now") { answer(everything: false) }
+                        .accessibilityIdentifier("downloadNotNow")
                 }
             }
-            .navigationTitle("Download Automatically")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
                 }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Turn On") {
-                        let include = includeExcluded
-                        dismiss()
-                        Task { await downloads.switchOn(includeExcluded: include) }
-                    }
-                    .disabled(preview == nil)
-                    .accessibilityIdentifier("confirmAutoDownload")
-                }
             }
         }
         .presentationDetents([.medium, .large])
-        .task { preview = await downloads.switchOnPreview() }
     }
 
-    @ViewBuilder private func content(_ preview: SwitchOnPreview) -> some View {
-        let include = includeExcluded && !preview.excluded.isEmpty
-        let count = preview.tracks + (include ? UInt64(preview.excluded.count) : 0)
-        let bytes = preview.bytes + (include ? preview.excludedBytes : 0)
-        let toDownload = preview.bytesToDownload + (include ? preview.excludedBytesToDownload : 0)
+    private func answer(everything: Bool) {
+        dismiss()
+        Task { await downloads.switchOn(everything: everything) }
+    }
+
+    private func size(_ preview: SwitchOnPreview) -> some View {
         Section {
-            Text("Download \(Int(count)) songs (\(DownloadText.bytes(bytes))) to this phone?")
+            LabeledContent("To Download", value: String(
+                localized: "\(DownloadText.bytes(preview.bytes)) · \(Int(preview.tracks)) songs"))
             if let free = downloads.freeBytes() {
                 LabeledContent("Free on This Phone", value: DownloadText.bytes(free))
-                if toDownload + DownloadEngine.reserveBytes > free {
+                if preview.bytes + DownloadEngine.reserveBytes > free {
                     Label("Not everything fits. Downloads pause when 1 GB is left.",
                           systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.orange)
                 }
             }
         }
-        if !preview.excluded.isEmpty {
-            Section {
-                Text("\(preview.excluded.count) songs you removed earlier will stay off this phone.")
-                ForEach(preview.excluded.prefix(Self.namesShown), id: \.self) { id in
-                    Text(library.tracksById[id]?.title ?? id)
-                        .foregroundStyle(.secondary)
-                }
-                if preview.excluded.count > Self.namesShown {
-                    Text("And \(preview.excluded.count - Self.namesShown) more")
-                        .foregroundStyle(.secondary)
-                }
-                Toggle("Include them too", isOn: $includeExcluded)
-                    .accessibilityIdentifier("includeExcluded")
-            }
-        }
     }
-
-    private static let namesShown = 5
 }

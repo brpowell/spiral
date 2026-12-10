@@ -517,6 +517,7 @@ async fn revoke_goes_through_the_one_shared_store() {
             last_synced_rev: None,
             supports_downloads: false,
             free_bytes: None,
+            total_bytes: None,
         }]
     );
     let auth = DeviceAuth::new(Arc::clone(&store));
@@ -547,10 +548,13 @@ async fn the_device_page_reads_and_edits_downloads_through_the_store() {
     let fx = Fixture::new("downloads");
     let store = fx.host.devices().await.unwrap();
     let id = store.issue("iPhone", None).unwrap().device.id;
-    store.store_hello(&id, true, Some(5_000)).unwrap();
+    store
+        .store_hello(&id, true, Some(5_000), Some(9_000))
+        .unwrap();
     let listed = fx.host.list_devices().await.unwrap();
     assert!(listed[0].supports_downloads);
     assert_eq!(listed[0].free_bytes, Some(5_000));
+    assert_eq!(listed[0].total_bytes, Some(9_000));
 
     let (plan, held) = fx.host.download_state(id.clone()).await.unwrap().unwrap();
     assert!(!plan.auto);
@@ -601,7 +605,7 @@ async fn the_device_page_reads_and_edits_downloads_through_the_store() {
     let (_, held) = fx.host.download_state(id.clone()).await.unwrap().unwrap();
     assert_eq!(held.audio_version("a"), Some("1"));
 
-    // Switching on, with "Include them too".
+    // Switching on, with everything.
     assert!(fx
         .host
         .edit_downloads(
@@ -615,7 +619,11 @@ async fn the_device_page_reads_and_edits_downloads_through_the_store() {
         .unwrap());
     let (plan, _) = fx.host.download_state(id.clone()).await.unwrap().unwrap();
     assert!(plan.auto);
-    assert_eq!(plan.override_for("b"), None, "Include them too clears it");
+    assert_eq!(
+        plan.override_for("b"),
+        None,
+        "downloading everything clears it"
+    );
 }
 
 #[tokio::test]
@@ -727,6 +735,8 @@ async fn presence_reaches_the_listener_and_clears_on_stop() {
     assert!(auth.authenticate(&issued.token).await.is_some());
     let connected = ConnectedDevices {
         connected: vec![issued.device.id.clone()],
+        syncing: Default::default(),
+        downloading: Default::default(),
     };
     assert_eq!(fx.next_presence().await, connected);
     assert_eq!(fx.host.connected_devices().await, connected);
@@ -743,10 +753,16 @@ async fn presence_reaches_the_listener_and_clears_on_stop() {
 fn connected_devices_serialize_as_a_list_of_ids() {
     let connected = ConnectedDevices {
         connected: vec!["a".into(), "b".into()],
+        syncing: [("b".to_string(), 42)].into(),
+        downloading: [("b".to_string(), vec!["t1".to_string()])].into(),
     };
     assert_eq!(
         serde_json::to_value(&connected).unwrap(),
-        serde_json::json!({ "connected": ["a", "b"] })
+        serde_json::json!({
+            "connected": ["a", "b"],
+            "syncing": { "b": 42 },
+            "downloading": { "b": ["t1"] },
+        })
     );
 }
 

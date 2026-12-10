@@ -24,6 +24,9 @@ export type TrackListColumnId =
   | "source"
   | "size";
 
+/** Where a track on its way to a device is, shown in place of its number. */
+export type TrackTransferState = "waiting" | "downloading";
+
 export type TrackListSortField = Extract<
   TrackListColumnId,
   | "title"

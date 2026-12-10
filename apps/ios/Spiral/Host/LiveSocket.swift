@@ -3,24 +3,61 @@ import Foundation
 /// The live channel to the host (`GET /v1/devices/self/live`): a WebSocket
 /// that shows this phone as connected there while it's open.
 protocol LiveSocket: AnyObject, Sendable {
-    /// Returns once the channel has closed or broken, whoever did it.
-    func ended() async
+    /// The host's next notice, or nil once the channel has closed or broken,
+    /// whoever did it.
+    func next() async -> HostNotice?
     /// Whether the host answers a ping in time.
     func ping(within timeout: Duration) async -> Bool
+    /// Tells the host something. Lost if the channel has ended.
+    func send(_ message: LiveMessage) async
     /// Says goodbye, so the host knows at once, and returns when the channel
     /// has closed.
     func close() async
 }
 
 /// Messages to the host on the live channel: `DeviceMessage` in
-/// `libs/sync/src/live.rs`. Anything the host sends is ignored for now.
-struct LiveMessage: Encodable {
-    let v = 1
-    let type: String
-    let types: [String]
+/// `libs/sync/src/live.rs`.
+enum LiveMessage: Encodable, Equatable {
+    /// Which of the host's messages this app wants: all it knows.
+    case subscribe
+    /// How far along a sync is, 0 to 100, or nil once it's done.
+    case sync(percent: Int?)
 
-    /// Which of the host's messages this app wants. It sends none yet.
-    static let subscribe = LiveMessage(type: "subscribe", types: [])
+    private enum Key: CodingKey {
+        case v, type, types, percent
+    }
+
+    func encode(to encoder: any Encoder) throws {
+        var message = encoder.container(keyedBy: Key.self)
+        try message.encode(1, forKey: .v)
+        switch self {
+        case .subscribe:
+            try message.encode("subscribe", forKey: .type)
+            try message.encode(HostNotice.allCases.map(\.rawValue), forKey: .types)
+        case .sync(let percent):
+            try message.encode("sync", forKey: .type)
+            try message.encode(percent, forKey: .percent)
+        }
+    }
+}
+
+/// What the host says on the live channel: `HostMessage` in
+/// `libs/sync/src/live.rs`.
+enum HostNotice: String, CaseIterable, Sendable {
+    /// This phone's downloads were changed on the host.
+    case planChanged = "plan_changed"
+
+    /// Nil for a message this app doesn't know.
+    init?(text: String) {
+        struct Message: Decodable {
+            let v: Int
+            let type: String
+        }
+        guard let message = try? JSONDecoder().decode(Message.self, from: Data(text.utf8)),
+              message.v == 1
+        else { return nil }
+        self.init(rawValue: message.type)
+    }
 }
 
 /// What became of opening a live channel at an address that answered.
@@ -41,8 +78,11 @@ final class HostSocket: LiveSocket {
         self.task = task
     }
 
-    func ended() async {
-        while (try? await task.receive()) != nil {}
+    func next() async -> HostNotice? {
+        while let message = try? await task.receive() {
+            if case .string(let text) = message, let notice = HostNotice(text: text) { return notice }
+        }
+        return nil
     }
 
     func ping(within timeout: Duration) async -> Bool {
@@ -79,8 +119,8 @@ final class HostSocket: LiveSocket {
         task.cancel()
     }
 
-    fileprivate func subscribe() async {
-        guard let data = try? JSONEncoder().encode(LiveMessage.subscribe) else { return }
+    func send(_ message: LiveMessage) async {
+        guard let data = try? JSONEncoder().encode(message) else { return }
         try? await task.send(.string(String(decoding: data, as: UTF8.self)))
     }
 
@@ -115,7 +155,7 @@ extension HostClient {
             socket.cancel()
         }
         guard let error else {
-            await socket.subscribe()
+            await socket.send(.subscribe)
             return .open(socket)
         }
         socket.cancel()

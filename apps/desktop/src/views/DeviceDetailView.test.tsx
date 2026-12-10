@@ -1,4 +1,4 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   resetConnectedDevicesForTests,
@@ -33,6 +33,7 @@ const phone: PairedDevice = {
   lastSyncedRev: 5,
   supportsDownloads: false,
   freeBytes: null,
+  totalBytes: null,
 };
 
 function showDevices(devices: PairedDevice[], connected: string[] = ["phone"]) {
@@ -54,14 +55,31 @@ describe("DeviceDetailView", () => {
     useNavigationStore.getState().setView("library");
   });
 
+  it("shows how far along a sync is until it ends", () => {
+    showDevices([{ ...phone, lastSyncedAtMs: Date.now() }]);
+    render(<DeviceDetailView deviceId="phone" />);
+    const sync = (syncing: Record<string, number>) =>
+      act(() => useConnectedDevicesStore.setState({ syncing }));
+    sync({ phone: 0 });
+    expect(screen.getByText("Syncing… 0%")).toBeInTheDocument();
+    expect(screen.queryByText(/^Last synced/)).toBeNull();
+    sync({ phone: 42, tablet: 80 });
+    expect(screen.getByText("Syncing… 42%")).toBeInTheDocument();
+    sync({ tablet: 80 });
+    expect(screen.queryByText(/Syncing/)).toBeNull();
+    expect(screen.getByText("Last synced just now")).toBeInTheDocument();
+  });
+
   it("shows the device's name and when it last synced", () => {
-    showDevices([phone]);
+    showDevices([
+      { ...phone, lastSyncedAtMs: Date.now() - 2 * 60 * 60 * 1000 },
+    ]);
     render(<DeviceDetailView deviceId="phone" />);
     expect(
       screen.getByRole("heading", { level: 1, name: "Kitchen iPhone" }),
     ).toBeInTheDocument();
     expect(screen.queryByText("Connected")).toBeNull();
-    expect(screen.getByText(/^Last synced Nov 20, 2026/)).toBeInTheDocument();
+    expect(screen.getByText("Last synced 2 hours ago")).toBeInTheDocument();
     expect(screen.queryByText(/^Paired/)).toBeNull();
   });
 
@@ -103,6 +121,80 @@ describe("DeviceDetailView", () => {
       "phone",
       expect.objectContaining({ status: null }),
     );
+  });
+
+  it("shows the device's storage once its downloads load", async () => {
+    vi.mocked(getDeviceDownloads).mockResolvedValueOnce({
+      auto: false,
+      counts: {
+        downloaded: 1,
+        queued: 0,
+        removing: 0,
+        outOfDate: 0,
+        notDownloaded: 0,
+      },
+      total: 1,
+      pages: [
+        {
+          offset: 0,
+          tracks: [
+            {
+              id: "a",
+              title: "Song",
+              artist: null,
+              album: null,
+              fileSize: 8_000_000_000,
+              status: "downloaded",
+            },
+          ],
+        },
+      ],
+      switchOn: {
+        tracks: 0,
+        bytes: 0,
+      },
+    });
+    showDevices([
+      {
+        ...phone,
+        supportsDownloads: true,
+        totalBytes: 128_000_000_000,
+        freeBytes: 20_000_000_000,
+      },
+    ]);
+    render(<DeviceDetailView deviceId="phone" />);
+    expect(
+      await screen.findByRole("list", { name: "Device storage" }),
+    ).toHaveTextContent("Spiral 8 GBOther 100 GBFree 20 GB");
+  });
+
+  it("opens the settings dialog", async () => {
+    showDevices([{ ...phone, supportsDownloads: true }]);
+    render(<DeviceDetailView deviceId="phone" />);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Edit Settings" }));
+    expect(
+      await screen.findByRole("dialog", { name: "Device settings" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Unpair" })).toBeNull();
+  });
+
+  it("has no settings for a device that can't store downloads", () => {
+    showDevices([phone]);
+    render(<DeviceDetailView deviceId="phone" />);
+    expect(screen.queryByRole("button", { name: "Edit Settings" })).toBeNull();
+  });
+
+  it("asks before unpairing, from the more menu", async () => {
+    showDevices([phone]);
+    render(<DeviceDetailView deviceId="phone" />);
+    fireEvent.click(
+      screen.getByRole("button", { name: "More device actions" }),
+    );
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Unpair" }));
+    expect(
+      await screen.findByRole("dialog", { name: "Unpair this device?" }),
+    ).toBeInTheDocument();
   });
 
   it("closes when the device is revoked", () => {

@@ -5,7 +5,7 @@ private final class FakeSocket: LiveSocket, @unchecked Sendable {
     private let lock = NSLock()
     private var _answers = true
     private var _closed = false
-    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private let notices = AsyncStream.makeStream(of: HostNotice.self)
 
     /// Whether pings are answered.
     var answers: Bool {
@@ -14,29 +14,27 @@ private final class FakeSocket: LiveSocket, @unchecked Sendable {
     }
     /// This end closed it.
     var closed: Bool { lock.withLock { _closed } }
-    private var over = false
 
     /// The host closes it.
-    func drop() {
-        let waiting = lock.withLock {
-            over = true
-            defer { waiters = [] }
-            return waiters
-        }
-        waiting.forEach { $0.resume() }
-    }
+    func drop() { notices.continuation.finish() }
 
-    func ended() async {
-        await withCheckedContinuation { continuation in
-            let now = lock.withLock {
-                if !over { waiters.append(continuation) }
-                return over
-            }
-            if now { continuation.resume() }
-        }
+    /// The host says something.
+    func say(_ notice: HostNotice) { notices.continuation.yield(notice) }
+
+    func next() async -> HostNotice? {
+        var iterator = notices.stream.makeAsyncIterator()
+        return await iterator.next()
     }
 
     func ping(within timeout: Duration) async -> Bool { answers }
+
+    /// What this end sent.
+    var sent: [LiveMessage] { lock.withLock { _sent } }
+    private var _sent: [LiveMessage] = []
+
+    func send(_ message: LiveMessage) async {
+        lock.withLock { _sent.append(message) }
+    }
 
     func close() async {
         lock.withLock { _closed = true }
@@ -267,6 +265,47 @@ final class LiveConnectionTests: XCTestCase {
     func testTheSubscriptionIsWhatTheHostReads() throws {
         // As in `libs/sync/src/live.rs`.
         let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(LiveMessage.subscribe)) as? NSDictionary
-        XCTAssertEqual(json, ["v": 1, "type": "subscribe", "types": [String]()])
+        XCTAssertEqual(json, ["v": 1, "type": "subscribe", "types": ["plan_changed"]])
+    }
+
+    func testReadsOnlyTheNoticesItKnows() {
+        // As in `libs/sync/src/live.rs`.
+        XCTAssertEqual(HostNotice(text: #"{"v":1,"type":"plan_changed"}"#), .planChanged)
+        for text in [#"{"v":2,"type":"plan_changed"}"#, #"{"v":1,"type":"later"}"#, "hi"] {
+            XCTAssertNil(HostNotice(text: text), text)
+        }
+    }
+
+    func testHearsEveryNotice() async {
+        var heard = 0
+        live.onNotice = { if $0 == .planChanged { heard += 1 } }
+        live.isForeground = true
+        await until("connected") { live.state == .connected }
+        host.sockets[0].say(.planChanged)
+        await until("heard") { heard == 1 }
+        host.sockets[0].say(.planChanged)
+        await until("heard again") { heard == 2 }
+        XCTAssertEqual(live.state, .connected)
+    }
+
+    func testASyncIsWhatTheHostReads() throws {
+        func json(_ message: LiveMessage) throws -> NSDictionary? {
+            try JSONSerialization.jsonObject(with: JSONEncoder().encode(message)) as? NSDictionary
+        }
+        XCTAssertEqual(try json(.sync(percent: 42)), ["v": 1, "type": "sync", "percent": 42])
+        XCTAssertEqual(try json(.sync(percent: nil)), ["v": 1, "type": "sync", "percent": NSNull()])
+    }
+
+    func testTheHostHearsHowFarASyncIs() async throws {
+        live.syncPercent = 10
+        live.isForeground = true
+        await until("the sync under way") { self.host.sockets.first?.sent == [.sync(percent: 10)] }
+
+        live.syncPercent = 60
+        live.syncPercent = 60
+        live.syncPercent = nil
+        await until("its end") {
+            self.host.sockets.first?.sent == [.sync(percent: 10), .sync(percent: 60), .sync(percent: nil)]
+        }
     }
 }

@@ -78,6 +78,7 @@ const phone: PairedDevice = {
   lastSyncedRev: null,
   supportsDownloads: false,
   freeBytes: null,
+  totalBytes: null,
 };
 
 /** Paired, but it never connected since. */
@@ -90,6 +91,7 @@ const neverSeen: PairedDevice = {
   lastSyncedRev: null,
   supportsDownloads: false,
   freeBytes: null,
+  totalBytes: null,
 };
 
 function emitStatus(status: LibraryHostStatus) {
@@ -137,7 +139,11 @@ describe("DevicesSection", () => {
     tauri.getLibraryHostStatus.mockResolvedValue(off);
     tauri.listPairedDevices.mockResolvedValue([]);
     tauri.revokePairedDevice.mockResolvedValue(true);
-    tauri.getConnectedDevices.mockResolvedValue({ connected: [] });
+    tauri.getConnectedDevices.mockResolvedValue({
+      connected: [],
+      syncing: {},
+      downloading: {},
+    });
     resetConnectedDevicesForTests();
     closeConnectDevice();
   });
@@ -318,7 +324,11 @@ describe("DevicesSection", () => {
 
   it("lights up a connected device and says so", async () => {
     tauri.listPairedDevices.mockResolvedValue([phone, neverSeen]);
-    tauri.getConnectedDevices.mockResolvedValue({ connected: ["dev-1"] });
+    tauri.getConnectedDevices.mockResolvedValue({
+      connected: ["dev-1"],
+      syncing: {},
+      downloading: {},
+    });
     await renderSection();
     const list = await screen.findByRole("list", { name: "Paired devices" });
     const [ipadRow, phoneRow] = within(list).getAllByRole("listitem");
@@ -337,7 +347,9 @@ describe("DevicesSection", () => {
     const loads = tauri.listPairedDevices.mock.calls.length;
     const handler = events.handlers.get("library-host://presence");
     if (!handler) throw new Error("not listening for presence");
-    act(() => handler({ payload: { connected: [] } }));
+    act(() =>
+      handler({ payload: { connected: [], syncing: {}, downloading: {} } }),
+    );
     expect(phoneRow).toHaveTextContent(/Last seen Mar 4, 2026/);
     expect(
       within(phoneRow).queryByTestId("device-connected-light"),
@@ -406,7 +418,7 @@ describe("DevicesSection", () => {
     tauri.listPairedDevices.mockResolvedValue([phone, neverSeen]);
     await renderSection();
     fireEvent.click(
-      await screen.findByRole("button", { name: "Revoke Bryan's iPhone" }),
+      await screen.findByRole("button", { name: "Unpair Bryan's iPhone" }),
     );
     const dialog = await screen.findByRole("dialog");
     expect(dialog).toHaveTextContent(
@@ -426,12 +438,12 @@ describe("DevicesSection", () => {
     expect(tauri.revokePairedDevice).not.toHaveBeenCalled();
 
     fireEvent.click(
-      screen.getByRole("button", { name: "Revoke Bryan's iPhone" }),
+      screen.getByRole("button", { name: "Unpair Bryan's iPhone" }),
     );
     tauri.listPairedDevices.mockResolvedValue([neverSeen]);
     fireEvent.click(
       within(await screen.findByRole("dialog")).getByRole("button", {
-        name: "Revoke",
+        name: "Unpair",
       }),
     );
     await waitFor(() =>

@@ -16,6 +16,7 @@ use spiral_sync::{
     ChangesResponse, DownloadPlan, HeldSet, HeldTrack, HostState, LibraryId, Rev, Snapshot,
     SyncCursor,
 };
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -38,6 +39,15 @@ impl HostLibrary for StateOnly {
 
     fn snapshot(&self) -> HostFuture<'_, Snapshot> {
         Box::pin(async { Err(HostLibraryError::Unsupported) })
+    }
+
+    fn track_file<'a>(&'a self, _track_id: &'a str) -> HostFuture<'a, Option<PathBuf>> {
+        // Any file does.
+        Box::pin(async {
+            Ok(Some(
+                concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml").into(),
+            ))
+        })
     }
 
     fn changes<'a>(&'a self, _cursor: &'a SyncCursor) -> HostFuture<'a, ChangesResponse> {
@@ -143,7 +153,7 @@ fn inventory(tracks: &[(&str, &str)]) -> Value {
 async fn the_hello_stores_the_download_fields() {
     let host = host();
     let phone = host.devices.issue("Phone", None).unwrap();
-    let hello = json!({ "device_name": "Phone", "supports_downloads": true, "free_bytes": 1234 });
+    let hello = json!({ "device_name": "Phone", "supports_downloads": true, "free_bytes": 1234, "total_bytes": 5678 });
     let response = send(
         &host.app,
         "PUT",
@@ -156,6 +166,7 @@ async fn the_hello_stores_the_download_fields() {
     let device = &host.devices.list().unwrap()[0];
     assert!(device.supports_downloads);
     assert_eq!(device.free_bytes, Some(1234));
+    assert_eq!(device.total_bytes, Some(5678));
 
     // An older client leaves them out.
     let hello = json!({ "device_name": "Phone" });
@@ -170,6 +181,7 @@ async fn the_hello_stores_the_download_fields() {
     let device = &host.devices.list().unwrap()[0];
     assert!(!device.supports_downloads);
     assert_eq!(device.free_bytes, None);
+    assert_eq!(device.total_bytes, None);
 }
 
 #[tokio::test]
@@ -559,4 +571,34 @@ fn now_ms() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_millis() as i64
+}
+
+#[tokio::test]
+async fn a_whole_file_counts_as_downloading_until_the_device_reports() {
+    let host = host();
+    let issued = host.devices.issue("iPhone", None).unwrap();
+    let (id, token) = (issued.device.id.as_str(), issued.token.as_str());
+    let audio = |range: Option<&str>| {
+        let mut get = request("GET", "/v1/tracks/t1/audio", Some(token));
+        if let Some(range) = range {
+            get = get.header("range", range);
+        }
+        host.app.clone().oneshot(get.body(Body::empty()).unwrap())
+    };
+    let downloading = || host.devices.transfers().downloading();
+
+    // Playing a track asks for parts of it.
+    let part = audio(Some("bytes=0-1")).await.unwrap();
+    assert_eq!(part.status(), StatusCode::PARTIAL_CONTENT);
+    assert!(downloading().is_empty());
+
+    let whole = audio(None).await.unwrap();
+    assert_eq!(whole.status(), StatusCode::OK);
+    assert_eq!(downloading()[id], ["t1"]);
+    whole.into_body().collect().await.unwrap();
+    assert_eq!(downloading()[id], ["t1"], "sent, but not confirmed");
+
+    let response = send(&host.app, "PUT", HELD, token, Some(inventory(&[]))).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(downloading().is_empty());
 }

@@ -180,10 +180,10 @@ fn pages_and_ranges_are_capped() {
     assert_eq!(page.total, MAX_PAGE + 5);
 }
 
-/// The switch-on prompt counts what is still to download, and how many
-/// tracks the user removed earlier.
+/// The switch-on prompt counts everything still to download, tracks the
+/// user removed earlier too.
 #[test]
-fn the_switch_on_preview_leaves_out_held_and_excluded_tracks() {
+fn the_switch_on_preview_counts_everything_not_held() {
     let catalog = [
         track("a", "1", 100),
         track("b", "1", 200),
@@ -204,12 +204,9 @@ fn the_switch_on_preview_leaves_out_held_and_excluded_tracks() {
     assert_eq!(
         page.switch_on,
         SwitchOnPreview {
-            excluded: 1,
-            // b, and c's new audio.
-            tracks: 2,
-            bytes: 500,
-            tracks_with_excluded: 3,
-            bytes_with_excluded: 1500,
+            // b, c's new audio, and x, removed earlier.
+            tracks: 3,
+            bytes: 1500,
         }
     );
 }
@@ -236,23 +233,16 @@ fn edits_from_the_page_become_plan_edits() {
         }
     );
     assert_eq!(
-        parse(r#"{"op":"switchOn","clearExclusions":true}"#),
+        parse(r#"{"op":"downloadEverything"}"#),
         PlanEdit::SwitchOn {
             clear_exclusions: true,
             at_ms: 0
         }
     );
     assert_eq!(
-        parse(r#"{"op":"switchOff","keep":true}"#),
+        parse(r#"{"op":"switchOff"}"#),
         PlanEdit::SwitchOff {
             downloaded: SwitchOffChoice::Keep,
-            at_ms: 0
-        }
-    );
-    assert_eq!(
-        parse(r#"{"op":"switchOff","keep":false}"#),
-        PlanEdit::SwitchOff {
-            downloaded: SwitchOffChoice::RemoveAll,
             at_ms: 0
         }
     );
@@ -270,7 +260,7 @@ fn the_page_serializes_as_the_ui_reads_it() {
     assert_eq!(json["pages"][0]["tracks"][0]["status"], "notDownloaded");
     assert_eq!(json["pages"][0]["tracks"][0]["fileSize"], 5);
     assert_eq!(json["counts"]["outOfDate"], 0);
-    assert_eq!(json["switchOn"]["tracksWithExcluded"], 1);
+    assert_eq!(json["switchOn"]["tracks"], 1);
     let query: DownloadsQuery =
         serde_json::from_str(r#"{"status":"outOfDate","ranges":[{"offset":0,"limit":50}]}"#)
             .unwrap();

@@ -33,9 +33,9 @@ export interface PairedDevice {
    */
   lastSeenAtMs: number | null;
   /**
-   * Unix milliseconds, to within a minute: when it last said it holds the
-   * library up to `lastSyncedRev` (it stored what it fetched, or found
-   * nothing new). Null until it syncs after pairing.
+   * Unix milliseconds, to within a minute: when it last caught up: said it
+   * holds the library up to `lastSyncedRev`, or reported the downloads it
+   * holds. Null until it syncs after pairing.
    */
   lastSyncedAtMs: number | null;
   /** The library rev it holds, as of `lastSyncedAtMs`. */
@@ -44,6 +44,8 @@ export interface PairedDevice {
   supportsDownloads: boolean;
   /** Free space for downloads in bytes, as its last hello said. */
   freeBytes: number | null;
+  /** The size of its storage in bytes, as its last hello said. */
+  totalBytes: number | null;
 }
 
 /**
@@ -53,6 +55,10 @@ export interface PairedDevice {
 export interface ConnectedDevices {
   /** Device ids, sorted. */
   connected: string[];
+  /** Those syncing, by id: how far along, 0 to 100. */
+  syncing: Record<string, number>;
+  /** The ids of the tracks being sent to each, by device id. */
+  downloading: Record<string, string[]>;
 }
 
 /**
@@ -144,16 +150,11 @@ export interface DownloadTrack {
 /** How many tracks have each status. */
 export type DownloadStatusCounts = Record<TrackDownloadStatus, number>;
 
-/** What switching auto-download on would send. */
+/** What "Download everything" would still send. */
 export interface SwitchOnPreview {
-  /** Tracks the user removed earlier, which stay off unless included. */
-  excluded: number;
-  /** Tracks still to download, exclusions kept, and their size in bytes. */
+  /** Tracks not on the device yet, removed ones included, and their size. */
   tracks: number;
   bytes: number;
-  /** The same with the exclusions cleared. */
-  tracksWithExcluded: number;
-  bytesWithExcluded: number;
 }
 
 /** Pages of a device's tracks, with the totals its page shows. */
@@ -194,5 +195,5 @@ export interface DownloadsQuery {
 export type DownloadsEdit =
   | { op: "pin"; trackIds: string[] }
   | { op: "exclude"; trackIds: string[] }
-  | { op: "switchOn"; clearExclusions: boolean }
-  | { op: "switchOff"; keep: boolean };
+  | { op: "downloadEverything" }
+  | { op: "switchOff" };

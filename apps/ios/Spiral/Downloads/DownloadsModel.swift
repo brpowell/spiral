@@ -29,6 +29,10 @@ final class DownloadsModel {
     private(set) var auto = false
     /// The next download doesn't fit in the free space above the reserve.
     private(set) var pausedForSpace = false
+    /// Files are downloading, as the engine says.
+    private(set) var downloading = false
+    /// The downloads since they last started.
+    private var batch = DownloadBatch()
     /// Bytes the held files take.
     private(set) var usedBytes: UInt64 = 0
     /// Files held.
@@ -107,17 +111,18 @@ final class DownloadsModel {
         await edit(.exclude(trackIds: trackIds))
     }
 
-    /// Auto-download on. `includeExcluded` is "Include them too".
-    func switchOn(includeExcluded: Bool) async {
-        await edit(.switchOn(clearExclusions: includeExcluded))
+    /// Auto-download on, with the whole library now (songs removed earlier
+    /// too), or only with songs added from now on.
+    func switchOn(everything: Bool) async {
+        await edit(.switchOn(everything: everything))
     }
 
-    /// Auto-download off, keeping what's downloaded (pins it) or removing it.
-    func switchOff(keepDownloaded: Bool) async {
-        await edit(.switchOff(keepDownloaded: keepDownloaded))
+    /// Auto-download off, keeping what's downloaded (pins it).
+    func switchOff() async {
+        await edit(.switchOff(keepDownloaded: true))
     }
 
-    /// What switching on would download, for its confirmation.
+    /// What downloading everything would still download, for its confirmation.
     func switchOnPreview() async -> SwitchOnPreview? {
         let replica = replica
         return try? await worker.run { try replica.switchOnPreview() }
@@ -162,6 +167,7 @@ final class DownloadsModel {
     private struct Read: Sendable {
         var statuses: [String: DownloadStatus]
         var waiting: Int
+        var queue: [(id: String, bytes: UInt64?)]
         var auto: Bool
         var held: HeldSummary
     }
@@ -172,7 +178,9 @@ final class DownloadsModel {
             let statuses = try replica.downloadStatuses()
             let waiting = statuses.values.reduce(0) { $0 + ($1 == .queued || $1 == .outOfDate ? 1 : 0) }
             return Read(
-                statuses: statuses, waiting: waiting, auto: try replica.downloadPlan().auto,
+                statuses: statuses, waiting: waiting,
+                queue: try replica.downloadQueue().map { ($0.trackId, $0.fileSize) },
+                auto: try replica.downloadPlan().auto,
                 held: try replica.heldSummary())
         }) else { return }
         // Set only what changed: each set re-renders the rows that read it.
@@ -181,12 +189,22 @@ final class DownloadsModel {
         if auto != read.auto { auto = read.auto }
         if usedBytes != read.held.bytes { usedBytes = read.held.bytes }
         if heldCount != Int(read.held.files) { heldCount = Int(read.held.files) }
+        var batch = downloading ? batch : DownloadBatch()
+        batch.update(queue: read.queue) { read.statuses[$0] == .downloaded }
+        if self.batch != batch { self.batch = batch }
         // A download that's no longer queued is done or cancelled.
         let stillDownloading = progress.filter { id, _ in
             let status = statuses[id]
             return status == .queued || status == .outOfDate
         }
         if stillDownloading.count != progress.count { progress = stillDownloading }
+    }
+
+    /// How far along the downloads are; nil while none run.
+    var batchProgress: DownloadBatch.Progress? {
+        guard downloading else { return nil }
+        let progress = progress
+        return batch.progress { UInt64(max(progress[$0]?.written ?? 0, 0)) }
     }
 
     /// A download wrote more.
@@ -204,6 +222,7 @@ final class DownloadsModel {
     /// ends a pass.
     func engineChanged(_ state: DownloadEngine.State) async {
         if pausedForSpace != state.pausedForSpace { pausedForSpace = state.pausedForSpace }
+        if downloading != state.downloading { downloading = state.downloading }
         guard !engineReloadWaiting else { return }
         engineReloadWaiting = true
         if let lastEngineReload {

@@ -16,7 +16,7 @@ use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
 use axum::extract::ws::{rejection::WebSocketUpgradeRejection, WebSocketUpgrade};
 use axum::extract::{DefaultBodyLimit, Extension, Path as UrlPath, Query, Request, State};
 use axum::http::header::{
-    CACHE_CONTROL, CONNECTION, CONTENT_RANGE, CONTENT_TYPE, ETAG, IF_NONE_MATCH, RETRY_AFTER,
+    CACHE_CONTROL, CONNECTION, CONTENT_RANGE, CONTENT_TYPE, ETAG, IF_NONE_MATCH, RANGE, RETRY_AFTER,
 };
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Version};
 use axum::response::{IntoResponse, Response};
@@ -24,8 +24,9 @@ use axum::routing::{get, patch, post, put, MethodRouter};
 use axum::{middleware, Json, Router};
 use serde::{Deserialize, Serialize};
 use spiral_sync::{
-    clean_device_name, DeviceHello, HeldReport, LibraryId, PairRefused, PairRefusedReason,
-    PairRequest, PairResponse, PairWaitRequest, PlanPatch, ReconnectRequest, Rev, SyncCursor,
+    clean_device_name, DeviceHello, HeldReport, HeldReportResponse, LibraryId, PairRefused,
+    PairRefusedReason, PairRequest, PairResponse, PairWaitRequest, PlanPatch, ReconnectRequest,
+    Rev, SyncCursor,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -522,7 +523,7 @@ impl Drop for TrustedForPairing {
 
 /// `PUT /v1/devices/self`: the calling device says what it is now, each
 /// time it connects. The host takes the name it sends ([`DeviceHello`]),
-/// and stores whether it supports downloads and its free space.
+/// and stores whether it supports downloads and its storage.
 /// 204, 400 for a name with nothing visible in it, or 429 with
 /// `Retry-After` for a change within [`HostLimits::rename_interval`] of the
 /// device's last one. The name it has already is always 204. The download
@@ -547,7 +548,12 @@ async fn device_hello(
                 .map_err(HostLibraryError::storage)?;
             if renamed.is_some() {
                 devices
-                    .store_hello(&id, hello.supports_downloads, hello.free_bytes)
+                    .store_hello(
+                        &id,
+                        hello.supports_downloads,
+                        hello.free_bytes,
+                        hello.total_bytes,
+                    )
                     .map_err(HostLibraryError::storage)?;
             }
             Ok(renamed)
@@ -639,6 +645,8 @@ async fn device_live(
     if !hold.is_holding() {
         return Err(ApiError::NotFound);
     }
+    let sync = devices.sync_progress().reporter(&device.device_id);
+    let plan = live::PlanEdits::new(devices.plan_edits.subscribe(), device.device_id);
     Ok(upgrade
         .max_message_size(live::MAX_MESSAGE_BYTES)
         .max_frame_size(live::MAX_MESSAGE_BYTES)
@@ -650,7 +658,7 @@ async fn device_live(
                     None => std::future::pending().await,
                 }
             };
-            live::run(socket, hold, presence, stopping).await;
+            live::run(socket, hold, presence, sync, plan, stopping).await;
         }))
 }
 
@@ -745,7 +753,7 @@ async fn edit_download_plan(
 
 /// `PUT /v1/devices/self/downloads`: what the calling device holds now
 /// ([`HeldReport`]). Answers 200 with a
-/// [`HeldReportResponse`](spiral_sync::HeldReportResponse):
+/// [`HeldReportResponse`]:
 ///
 /// - a delta is applied to the host's copy and the result hashed: `ok` if
 ///   it matches the delta's hash, and the copy is kept; `inventory_needed`
@@ -766,9 +774,16 @@ async fn report_held(
         Err(response) => return Ok(*response),
     };
     let answer = blocking(move || {
-        devices
+        let answer = devices
             .report_held(&device.device_id, &report)
-            .map_err(HostLibraryError::storage)
+            .map_err(HostLibraryError::storage)?;
+        if answer == Some(HeldReportResponse::Ok) {
+            devices.transfers().confirmed(&device.device_id);
+            devices
+                .synced_downloads(&device.device_id, now_ms())
+                .map_err(HostLibraryError::storage)?;
+        }
+        Ok(answer)
     })
     .await?
     .ok_or(ApiError::NotFound)?;
@@ -898,6 +913,7 @@ async fn changes(
 /// clients read.
 async fn track_audio(
     State(state): State<AppState>,
+    Extension(device): Extension<AuthedDevice>,
     id: Result<UrlPath<String>, PathRejection>,
     request: Request,
 ) -> Result<Response, ApiError> {
@@ -909,12 +925,18 @@ async fn track_audio(
         .await?
         .ok_or(ApiError::NotFound)?;
     let content_type = audio_content_type(&path);
+    let whole = !request.headers().contains_key(RANGE);
     let mut response = serve_file(path, request).await?;
     if let Some(content_type) = content_type {
         if response.status().is_success() {
             response
                 .headers_mut()
                 .insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
+        }
+    }
+    if let Some(devices) = state.devices {
+        if whole && response.status() == StatusCode::OK {
+            response = devices.transfers().watch(&device.device_id, &id, response);
         }
     }
     Ok(limits::hold_until_sent(response, permit))

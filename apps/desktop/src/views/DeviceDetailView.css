@@ -12,6 +12,18 @@
     text-align: center;
   }
 
+  .device-detail__meta {
+    width: 100%;
+  }
+
+  .device-detail__storage {
+    margin-inline: auto;
+  }
+
+  .device-detail__storage .segmented-bar__key {
+    justify-content: center;
+  }
+
   .device-detail__tile {
     width: min(220px, 70vw);
   }
@@ -51,7 +63,34 @@
 .device-detail__stats {
   margin: 0;
   font-size: 0.9rem;
+  font-variant-numeric: tabular-nums;
   color: var(--color-text-secondary);
+}
+
+.device-detail__syncing-icon {
+  width: 1em;
+  height: 1em;
+  margin-right: 0.4em;
+  vertical-align: -0.125em;
+  color: var(--color-accent);
+  animation: device-detail-spin 1.2s linear infinite;
+}
+
+@keyframes device-detail-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .device-detail__syncing-icon {
+    animation: none;
+  }
+}
+
+.device-detail__storage {
+  max-width: 28rem;
+  margin-top: 1rem;
 }
 
 .device-detail__unsupported {

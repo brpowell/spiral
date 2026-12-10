@@ -14,22 +14,48 @@ import type { ConnectedDevices } from "@/types/libraryHost";
 interface ConnectedDevicesState {
   /** Connected device ids. */
   connected: ReadonlySet<string>;
+  /** Devices syncing, by id: how far along, 0 to 100. */
+  syncing: Readonly<Record<string, number>>;
+  /** The ids of the tracks being sent to each device, by its id. */
+  downloading: Readonly<Record<string, ReadonlySet<string>>>;
   /** Whether the first load or event has arrived. */
   loaded: boolean;
 }
 
 export const useConnectedDevicesStore = create<ConnectedDevicesState>(() => ({
   connected: new Set(),
+  syncing: {},
+  downloading: {},
   loaded: false,
 }));
 
 let started: Promise<void> | null = null;
 
+/**
+ * `ids` as a set: `current` itself while they're the same. A sync's progress
+ * arrives often, and what reads the sets needn't render for it.
+ */
+function asSet(
+  ids: readonly string[],
+  current: ReadonlySet<string> | undefined,
+): ReadonlySet<string> {
+  return current?.size === ids.length && ids.every((id) => current.has(id))
+    ? current
+    : new Set(ids);
+}
+
 function apply(payload: ConnectedDevices) {
-  useConnectedDevicesStore.setState({
-    connected: new Set(payload.connected),
+  useConnectedDevicesStore.setState(({ connected, downloading }) => ({
+    connected: asSet(payload.connected, connected),
+    syncing: payload.syncing,
+    downloading: Object.fromEntries(
+      Object.entries(payload.downloading).map(([deviceId, trackIds]) => [
+        deviceId,
+        asSet(trackIds, downloading[deviceId]),
+      ]),
+    ),
     loaded: true,
-  });
+  }));
 }
 
 /**
@@ -69,8 +95,33 @@ export function useIsDeviceConnected(deviceId: string): boolean {
   return useConnectedDevicesStore((state) => state.connected.has(deviceId));
 }
 
+/** How far along the device's sync is, 0 to 100; null when it isn't syncing. */
+export function useDeviceSyncPercent(deviceId: string): number | null {
+  useEffect(() => {
+    void startConnectedDevices();
+  }, []);
+  return useConnectedDevicesStore((state) => state.syncing[deviceId] ?? null);
+}
+
+const NONE: ReadonlySet<string> = new Set();
+
+/** The ids of the tracks being sent to the device. */
+export function useDeviceDownloading(deviceId: string): ReadonlySet<string> {
+  useEffect(() => {
+    void startConnectedDevices();
+  }, []);
+  return useConnectedDevicesStore(
+    (state) => state.downloading[deviceId] ?? NONE,
+  );
+}
+
 /** For tests: forget the subscription and the set. */
 export function resetConnectedDevicesForTests() {
   started = null;
-  useConnectedDevicesStore.setState({ connected: new Set(), loaded: false });
+  useConnectedDevicesStore.setState({
+    connected: new Set(),
+    syncing: {},
+    downloading: {},
+    loaded: false,
+  });
 }

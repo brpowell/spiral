@@ -31,6 +31,7 @@ use spiral_host_api::{
     ServeConfig, SqliteHostLibrary, DEVICES_FILE,
 };
 use spiral_sync::{DownloadPlan, HeldSet, PlanEdit};
+use std::collections::BTreeMap;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
@@ -65,7 +66,7 @@ pub const STATUS_EVENT: &str = "library-host://status";
 pub const DEVICES_EVENT: &str = "library-host://devices";
 
 /// Emitted with [`ConnectedDevices`] whenever the set of connected devices
-/// changes, and with none when the host stops.
+/// or what they are syncing changes, and with none when the host stops.
 pub const PRESENCE_EVENT: &str = "library-host://presence";
 
 /// In the app data folder: the TLS key and `devices.db`. Never in the
@@ -175,7 +176,8 @@ pub struct PairedDeviceInfo {
     /// Unix milliseconds, to within a minute. `None` if it never connected
     /// after pairing.
     pub last_seen_at_ms: Option<i64>,
-    /// When it last said it holds the library up to `last_synced_rev`:
+    /// When it last caught up: said it holds the library up to
+    /// `last_synced_rev`, or reported the downloads it holds.
     /// Unix milliseconds, to within a minute. `None` until it syncs after
     /// pairing.
     pub last_synced_at_ms: Option<i64>,
@@ -185,6 +187,8 @@ pub struct PairedDeviceInfo {
     pub supports_downloads: bool,
     /// Free space for downloads, in bytes, as its last hello said.
     pub free_bytes: Option<u64>,
+    /// The size of its storage, in bytes, as its last hello said.
+    pub total_bytes: Option<u64>,
 }
 
 impl From<PairedDevice> for PairedDeviceInfo {
@@ -198,6 +202,7 @@ impl From<PairedDevice> for PairedDeviceInfo {
             last_synced_rev: device.last_synced_rev,
             supports_downloads: device.supports_downloads,
             free_bytes: device.free_bytes,
+            total_bytes: device.total_bytes,
         }
     }
 }
@@ -210,17 +215,26 @@ impl From<PairedDevice> for PairedDeviceInfo {
 pub struct ConnectedDevices {
     /// Device ids, sorted.
     pub connected: Vec<String>,
+    /// Those syncing, by id: how far along, 0 to 100.
+    pub syncing: BTreeMap<String, u8>,
+    /// The ids of the tracks being sent to each connected device, by its id.
+    pub downloading: BTreeMap<String, Vec<String>>,
 }
 
 impl ConnectedDevices {
-    fn from_ids<'a>(ids: impl IntoIterator<Item = &'a String>) -> Self {
+    fn of(store: &DeviceStore) -> Self {
+        let connected = store.presence().connected();
+        let mut downloading = store.transfers().downloading();
+        downloading.retain(|device_id, _| connected.contains(device_id));
         ConnectedDevices {
-            connected: ids.into_iter().cloned().collect(),
+            connected: connected.into_iter().collect(),
+            syncing: store.sync_progress().syncing(),
+            downloading,
         }
     }
 }
 
-/// Told of each change to the connected devices.
+/// Told of each change to the connected devices and their syncs.
 type PresenceListener = dyn Fn(&ConnectedDevices) + Send + Sync;
 
 /// What the settings ask for, read each time the host reconciles.
@@ -356,7 +370,7 @@ impl LibraryHost {
         self
     }
 
-    /// Calls `on_presence` whenever the connected devices change, including
+    /// Calls `on_presence` whenever the connected devices or their syncs change, including
     /// to none when the host stops.
     pub fn with_presence_listener(
         mut self,
@@ -456,6 +470,7 @@ impl LibraryHost {
         let store = tokio::task::spawn_blocking(move || DeviceStore::open(&dir))
             .await
             .map_err(|e| HostError::other(e.to_string()))??;
+        let store = Arc::new(store);
         if let Some(on_devices) = &self.on_devices {
             let on_devices = Arc::clone(on_devices);
             let mut changes = store.subscribe();
@@ -484,16 +499,26 @@ impl LibraryHost {
         }
         if let Some(on_presence) = &self.on_presence {
             let on_presence = Arc::clone(on_presence);
-            let mut changes = store.presence().subscribe();
-            // Ends with the store, like the devices listener.
+            let mut presence = store.presence().subscribe();
+            let mut syncs = store.sync_progress().subscribe();
+            let mut transfers = store.transfers().subscribe();
+            // Weak, so it ends with the store, like the devices listener.
+            let weak = Arc::downgrade(&store);
             tokio::spawn(async move {
-                while changes.changed().await.is_ok() {
-                    let connected = ConnectedDevices::from_ids(changes.borrow_and_update().iter());
-                    on_presence(&connected);
+                loop {
+                    let changed = tokio::select! {
+                        changed = presence.changed() => changed,
+                        changed = syncs.changed() => changed,
+                        changed = transfers.changed() => changed,
+                    };
+                    let (Ok(()), Some(store)) = (changed, weak.upgrade()) else {
+                        break;
+                    };
+                    on_presence(&ConnectedDevices::of(&store));
                 }
             });
         }
-        Ok(Arc::clone(slot.insert(Arc::new(store))))
+        Ok(Arc::clone(slot.insert(store)))
     }
 
     /// The host's TLS identity, created on first use. Chunk 5's invite
@@ -538,7 +563,7 @@ impl LibraryHost {
     /// open, which it always is while the host runs.
     pub async fn connected_devices(&self) -> ConnectedDevices {
         match self.devices.lock().await.as_ref() {
-            Some(store) => ConnectedDevices::from_ids(&store.presence().connected()),
+            Some(store) => ConnectedDevices::of(store),
             None => ConnectedDevices::default(),
         }
     }

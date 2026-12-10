@@ -13,7 +13,7 @@ use spiral_host_api::{
     ServeConfig,
 };
 use spiral_sync::{
-    ChangesResponse, DeviceInstallId, HostState, LibraryId, Rev, Snapshot, SyncCursor,
+    ChangesResponse, DeviceInstallId, HostState, LibraryId, PlanEdit, Rev, Snapshot, SyncCursor,
 };
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -271,4 +271,46 @@ async fn an_open_channel_keeps_its_connection_slot() {
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn a_device_says_how_far_its_sync_is() {
+    let host = Host::start(ServeConfig::default()).await;
+    let phone = host.devices.issue("iPhone", None).unwrap();
+    let mut socket = host.open(&phone.token).await.unwrap();
+    let mut changes = host.devices.sync_progress().subscribe();
+    let report = Message::Text(r#"{"v":1,"type":"sync","percent":42}"#.into());
+    socket.send(report).await.unwrap();
+    let id = phone.device.id.as_str();
+    tokio::time::timeout(SOON, changes.wait_for(|syncing| syncing.contains_key(id)))
+        .await
+        .expect("the report")
+        .unwrap();
+    assert_eq!(host.devices.sync_progress().syncing()[id], 42);
+}
+
+#[tokio::test]
+async fn a_device_hears_of_the_hosts_edits_but_not_its_own() {
+    let host = Host::start(ServeConfig::default()).await;
+    let phone = host.devices.issue("Phone", None).unwrap();
+    let mut socket = host.open(&phone.token).await.unwrap();
+    let hello = r#"{"v":1,"type":"subscribe","types":["plan_changed"]}"#;
+    socket.send(Message::text(hello)).await.unwrap();
+
+    let pin = |id: &str| {
+        [PlanEdit::Pin {
+            track_ids: vec![id.into()],
+            at_ms: 1,
+        }]
+    };
+    let id = &phone.device.id;
+    host.devices.edit_download_plan(id, &pin("a"), 1).unwrap();
+    let quiet = tokio::time::timeout(Duration::from_millis(300), socket.next()).await;
+    assert!(quiet.is_err(), "its own edit");
+    host.devices
+        .edit_download_plan_as_host(id, &pin("b"))
+        .unwrap();
+    let heard = tokio::time::timeout(SOON, socket.next()).await.unwrap();
+    let text = heard.unwrap().unwrap().into_text().unwrap();
+    assert!(text.contains("plan_changed"), "{text}");
 }

@@ -139,10 +139,8 @@ fn an_inventory_follows_a_mismatch() {
 #[test]
 fn switching_on_and_off_from_the_device() {
     let (_dir, r) = synced();
-    r.edit_download_plan(DownloadPlanEdit::SwitchOn {
-        clear_exclusions: false,
-    })
-    .unwrap();
+    r.edit_download_plan(DownloadPlanEdit::SwitchOn { everything: true })
+        .unwrap();
     let plan = r.download_plan().unwrap();
     assert!(plan.auto && !plan.from_host);
     assert_eq!(r.download_queue().unwrap().len(), 5);
@@ -213,7 +211,7 @@ fn statuses_groups_and_the_switch_on_preview() {
     assert_eq!(playlist.coverage, GroupCoverage::None);
     assert_eq!(playlist.wanted, 1);
 
-    // Remove download on the album, then the switch-on preview names it.
+    // Remove download on the album, and it counts as still to download.
     r.edit_download_plan(DownloadPlanEdit::Exclude {
         track_ids: ids.clone(),
     })
@@ -223,16 +221,8 @@ fn statuses_groups_and_the_switch_on_preview() {
         DownloadStatus::Removing
     );
     let preview = r.switch_on_preview().unwrap();
-    assert_eq!(preview.tracks, 2);
-    assert_eq!(preview.bytes, 2000);
-    assert_eq!(preview.bytes_to_download, 2000);
-    let mut excluded = preview.excluded.clone();
-    let mut expected = ids.clone();
-    excluded.sort();
-    expected.sort();
-    assert_eq!(excluded, expected);
-    assert_eq!(preview.excluded_bytes, 3000);
-    assert_eq!(preview.excluded_bytes_to_download, 2000);
+    // All five but t2, which is still on the device.
+    assert_eq!((preview.tracks, preview.bytes), (4, 4000));
 
     // The space used, without reading every held file.
     let summary = r.held_summary().unwrap();

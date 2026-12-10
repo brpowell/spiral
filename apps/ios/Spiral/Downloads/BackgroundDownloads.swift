@@ -19,6 +19,8 @@ protocol FileDownloading: Sendable {
     func start(_ download: FileDownload, base: URL, token: String) async
     /// Cancels every download in flight for these tracks.
     func cancel(trackIds: Set<String>) async
+    /// Cancels every download from an address other than `base`.
+    func cancel(notAt base: URL) async
 }
 
 /// Audio downloads on a background `URLSession`, so they carry on while the
@@ -92,7 +94,6 @@ final class BackgroundDownloads: NSObject, FileDownloading, URLSessionDownloadDe
         config.httpShouldSetCookies = false
         config.tlsMinimumSupportedProtocolVersion = .TLSv13
         config.tlsMaximumSupportedProtocolVersion = .TLSv13
-        config.httpMaximumConnectionsPerHost = DownloadEngine.maxInFlight
         // Between packets; the whole file may take as long as it takes.
         config.timeoutIntervalForRequest = 60
         config.timeoutIntervalForResource = 24 * 60 * 60
@@ -169,6 +170,14 @@ final class BackgroundDownloads: NSObject, FileDownloading, URLSessionDownloadDe
     func cancel(trackIds: Set<String>) async {
         for task in await session.allTasks {
             if let download = Self.download(of: task), trackIds.contains(download.trackId) {
+                cancel(task)
+            }
+        }
+    }
+
+    func cancel(notAt base: URL) async {
+        for task in await session.allTasks {
+            if let url = task.originalRequest?.url, url.host() != base.host() || url.port != base.port {
                 cancel(task)
             }
         }

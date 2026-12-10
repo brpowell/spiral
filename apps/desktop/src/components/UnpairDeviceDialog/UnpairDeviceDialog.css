@@ -1,0 +1,4 @@
+.unpair-device__error {
+  color: var(--color-danger, #e55);
+  font-size: 0.85rem;
+}

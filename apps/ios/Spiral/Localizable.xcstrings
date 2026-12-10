@@ -125,45 +125,16 @@
         }
       }
     },
-    "%lld songs you removed earlier will stay off this phone." : {
-      "comment" : "When turning on automatic downloads: songs excluded with Remove Download.",
-      "localizations" : {
-        "en" : {
-          "variations" : {
-            "plural" : {
-              "one" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%lld song you removed earlier will stay off this phone."
-                }
-              },
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%lld songs you removed earlier will stay off this phone."
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "Addresses" : {
 
     },
     "Albums" : {
 
     },
-    "And %lld more" : {
-      "comment" : "After the first few names of songs removed earlier."
-    },
     "Artist Not Found" : {
 
     },
     "Artists" : {
-
-    },
-    "Automatic downloads keep the whole library on this phone, except songs you removed." : {
 
     },
     "Can't reach %@" : {
@@ -227,43 +198,16 @@
     "Download" : {
 
     },
-    "Download %lld songs (%@) to this phone?" : {
-      "comment" : "Confirming automatic downloads: the song count and their total size.",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Download %#@songs@ (%2$@) to this phone?"
-          },
-          "substitutions" : {
-            "songs" : {
-              "argNum" : 1,
-              "formatSpecifier" : "lld",
-              "variations" : {
-                "plural" : {
-                  "one" : {
-                    "stringUnit" : {
-                      "state" : "translated",
-                      "value" : "%arg song"
-                    }
-                  },
-                  "other" : {
-                    "stringUnit" : {
-                      "state" : "translated",
-                      "value" : "%arg songs"
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "Download Automatically" : {
 
     },
+    "Download Everything" : {
+
+    },
     "Download over Cellular" : {
+
+    },
+    "Download your full library now?" : {
 
     },
     "Downloaded" : {
@@ -297,10 +241,7 @@
     "Host" : {
 
     },
-    "Include them too" : {
-      "comment" : "Unchecked by default: also download the songs removed earlier."
-    },
-    "Keep Downloaded Files" : {
+    "If not, new songs will still automatically download later." : {
 
     },
     "Library" : {
@@ -319,6 +260,9 @@
 
     },
     "Not everything fits. Downloads pause when 1 GB is left." : {
+
+    },
+    "Not Now" : {
 
     },
     "Not paired" : {
@@ -369,9 +313,6 @@
     "Previous" : {
 
     },
-    "Remove All" : {
-
-    },
     "Remove Download" : {
 
     },
@@ -397,9 +338,6 @@
 
     },
     "Songs" : {
-
-    },
-    "Songs already on this phone can stay. New songs won't download." : {
 
     },
     "Space Used" : {
@@ -459,13 +397,10 @@
     "This song couldn't be played on this phone." : {
 
     },
+    "To Download" : {
+
+    },
     "Try Again" : {
-
-    },
-    "Turn Off Automatic Downloads?" : {
-
-    },
-    "Turn On" : {
 
     },
     "Unknown Album" : {
@@ -497,6 +432,9 @@
 
     },
     "Waiting to download" : {
+
+    },
+    "When new songs are added to your library, they download to this phone when it syncs." : {
 
     }
   },
