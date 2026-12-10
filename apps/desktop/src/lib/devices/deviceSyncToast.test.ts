@@ -4,10 +4,7 @@ import { useBackgroundTasksStore } from "@/store/useBackgroundTasksStore";
 import { useConnectedDevicesStore } from "@/store/useConnectedDevicesStore";
 import { usePairedDevicesStore } from "@/store/usePairedDevicesStore";
 import type { PairedDevice } from "@/types/libraryHost";
-import {
-  DEVICE_SYNC_TOAST_DELAY_MS,
-  startDeviceSyncToasts,
-} from "./deviceSyncToast";
+import { startDeviceSyncToasts } from "./deviceSyncToast";
 
 vi.mock("@/lib/scheduling", () => ({
   waitForPaint: () => Promise.resolve(),
@@ -56,15 +53,11 @@ describe("startDeviceSyncToasts", () => {
     vi.useRealTimers();
   });
 
-  it("shows a long sync's progress until it ends", async () => {
+  it("shows a sync's progress from its start until it ends", async () => {
     await sync({ phone: 10 });
-    await wait(DEVICE_SYNC_TOAST_DELAY_MS - 1);
-    expect(tasks()).toEqual([]);
-
-    await wait(1);
     expect(tasks()).toMatchObject([
       {
-        label: "Syncing…",
+        label: "Syncing device…",
         detail: "Phone",
         status: "running",
         progress: { current: 10, total: 100 },
@@ -79,33 +72,28 @@ describe("startDeviceSyncToasts", () => {
     expect(tasks()).toEqual([]);
   });
 
-  it("stays quiet for a short sync, and times the next one afresh", async () => {
-    await sync({ phone: 10 });
-    await wait(DEVICE_SYNC_TOAST_DELAY_MS - 100);
+  it("shows at once when a sync starts, and for the next one too", async () => {
+    useConnectedDevicesStore.setState({ syncing: { phone: 0 } });
+    expect(tasks()).toHaveLength(1);
     await sync({});
-    await sync({ phone: 0 });
-    await wait(DEVICE_SYNC_TOAST_DELAY_MS - 100);
     expect(tasks()).toEqual([]);
-    await wait(100);
+    await sync({ phone: 0 });
     expect(tasks()).toHaveLength(1);
   });
 
   it("shows each device's own toast, again for a later sync", async () => {
     await sync({ phone: 10, tablet: 20 });
-    await wait(DEVICE_SYNC_TOAST_DELAY_MS);
     expect(tasks().map((task) => task.detail)).toEqual(["Phone", "Tablet"]);
 
     await sync({ tablet: 30 });
     expect(tasks().map((task) => task.detail)).toEqual(["Tablet"]);
 
     await sync({ phone: 5, tablet: 40 });
-    await wait(DEVICE_SYNC_TOAST_DELAY_MS);
     expect(tasks().map((task) => task.detail)).toEqual(["Tablet", "Phone"]);
   });
 
   it("takes its toasts down when stopped", async () => {
     await sync({ phone: 10 });
-    await wait(DEVICE_SYNC_TOAST_DELAY_MS);
     stop();
     await wait(0);
     expect(tasks()).toEqual([]);

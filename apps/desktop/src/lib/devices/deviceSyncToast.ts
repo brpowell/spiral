@@ -12,9 +12,6 @@ import {
   usePairedDevicesStore,
 } from "@/store/usePairedDevicesStore";
 
-/** A sync only gets a toast if it runs this long. */
-export const DEVICE_SYNC_TOAST_DELAY_MS = 3000;
-
 function syncPercent(deviceId: string): number | undefined {
   return useConnectedDevicesStore.getState().syncing[deviceId];
 }
@@ -75,34 +72,22 @@ function showDeviceSyncToast(
 }
 
 /**
- * Shows a background toast for each device whose sync takes a while. Returns
- * a function that stops.
+ * Shows a background toast for each device syncing, for just as long as its
+ * page's header says it is. Returns a function that stops.
  */
 export function startDeviceSyncToasts(): () => void {
   const stopping = new AbortController();
-  /** Syncs too new for a toast, by device id. */
-  const waiting = new Map<string, number>();
   const shown = new Set<string>();
 
   const check = () => {
-    if (stopping.signal.aborted) return;
-    for (const [deviceId, timer] of waiting) {
-      if (syncPercent(deviceId) !== undefined) continue;
-      window.clearTimeout(timer);
-      waiting.delete(deviceId);
-    }
     for (const deviceId of Object.keys(
       useConnectedDevicesStore.getState().syncing,
     )) {
-      if (waiting.has(deviceId) || shown.has(deviceId)) continue;
-      const timer = window.setTimeout(() => {
-        waiting.delete(deviceId);
-        shown.add(deviceId);
-        showDeviceSyncToast(deviceId, stopping.signal, () => {
-          shown.delete(deviceId);
-        });
-      }, DEVICE_SYNC_TOAST_DELAY_MS);
-      waiting.set(deviceId, timer);
+      if (shown.has(deviceId)) continue;
+      shown.add(deviceId);
+      showDeviceSyncToast(deviceId, stopping.signal, () => {
+        shown.delete(deviceId);
+      });
     }
   };
 
@@ -112,8 +97,7 @@ export function startDeviceSyncToasts(): () => void {
   check();
 
   return () => {
-    stopping.abort();
     unsubscribe();
-    for (const timer of waiting.values()) window.clearTimeout(timer);
+    stopping.abort();
   };
 }
