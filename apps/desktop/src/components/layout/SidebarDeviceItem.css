@@ -1,6 +1,0 @@
-/* Connected: a green light on the device icon's corner, as in Preferences. */
-.status-indicator-anchor > .sidebar-device-item__light {
-  top: auto;
-  bottom: -0.1rem;
-  background: var(--color-alert-success);
-}

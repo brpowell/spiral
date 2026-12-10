@@ -35,7 +35,7 @@ const phone: PairedDevice = {
   freeBytes: null,
 };
 
-function showDevices(devices: PairedDevice[], connected: string[] = []) {
+function showDevices(devices: PairedDevice[], connected: string[] = ["phone"]) {
   usePairedDevicesStore.setState({ devices, loaded: true });
   useConnectedDevicesStore.setState({
     connected: new Set(connected),
@@ -54,37 +54,21 @@ describe("DeviceDetailView", () => {
     useNavigationStore.getState().setView("library");
   });
 
-  it("shows the device's name, that it's connected, and when it last synced", () => {
-    showDevices([phone], ["phone"]);
+  it("shows the device's name and when it last synced", () => {
+    showDevices([phone]);
     render(<DeviceDetailView deviceId="phone" />);
     expect(
       screen.getByRole("heading", { level: 1, name: "Kitchen iPhone" }),
     ).toBeInTheDocument();
-    expect(screen.getByText("Connected")).toBeInTheDocument();
+    expect(screen.queryByText("Connected")).toBeNull();
     expect(screen.getByText(/^Last synced Nov 20, 2026/)).toBeInTheDocument();
     expect(screen.queryByText(/^Paired/)).toBeNull();
   });
 
   it("says when a device hasn't synced since pairing", () => {
-    showDevices(
-      [{ ...phone, lastSyncedAtMs: null, lastSyncedRev: null }],
-      ["phone"],
-    );
+    showDevices([{ ...phone, lastSyncedAtMs: null, lastSyncedRev: null }]);
     render(<DeviceDetailView deviceId="phone" />);
     expect(screen.getByText("Not synced yet")).toBeInTheDocument();
-  });
-
-  it("says when a disconnected device was last seen", () => {
-    showDevices([phone]);
-    render(<DeviceDetailView deviceId="phone" />);
-    expect(screen.queryByText("Connected")).toBeNull();
-    expect(screen.getByText(/^Last seen Nov 20, 2026/)).toBeInTheDocument();
-  });
-
-  it("counts pairing as seen for a device that never connected since", () => {
-    showDevices([{ ...phone, lastSeenAtMs: null }]);
-    render(<DeviceDetailView deviceId="phone" />);
-    expect(screen.getByText(/^Last seen Mar 3, 2026/)).toBeInTheDocument();
   });
 
   it("says when a device doesn't support downloads", () => {
@@ -122,10 +106,24 @@ describe("DeviceDetailView", () => {
   });
 
   it("closes when the device is revoked", () => {
-    showDevices([phone], ["phone"]);
+    showDevices([phone]);
     render(<DeviceDetailView deviceId="phone" />);
     act(() => usePairedDevicesStore.setState({ devices: [] }));
     expect(useNavigationStore.getState().deviceId).toBeNull();
+  });
+
+  it("closes when the device disconnects", () => {
+    showDevices([phone]);
+    render(<DeviceDetailView deviceId="phone" />);
+    expect(useNavigationStore.getState().deviceId).toBe("phone");
+    act(() => useConnectedDevicesStore.setState({ connected: new Set() }));
+    expect(useNavigationStore.getState().deviceId).toBeNull();
+  });
+
+  it("waits for presence before deciding the device is disconnected", () => {
+    usePairedDevicesStore.setState({ devices: [phone], loaded: true });
+    render(<DeviceDetailView deviceId="phone" />);
+    expect(useNavigationStore.getState().deviceId).toBe("phone");
   });
 
   it("waits for the list before deciding the device is gone", () => {

@@ -105,8 +105,7 @@
   "revealInFileManager": "Show in File Manager",
   "sidebar": {
     "navAria": "Main navigation",
-    "playlistsEmpty": "No playlists yet",
-    "connectedDeviceAria": "{{name}}, connected"
+    "playlistsEmpty": "No playlists yet"
   },
   "updates": {
     "available": {
