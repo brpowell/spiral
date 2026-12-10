@@ -1,6 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { Trans, useTranslation } from "react-i18next";
-import { AlertConfirmation } from "@/components/common/AlertConfirmation/AlertConfirmation";
+import { useTranslation } from "react-i18next";
 import { Button } from "@/components/common/Button/Button";
 import {
   Modal,
@@ -9,26 +8,19 @@ import {
   ModalHeader,
   ModalTitle,
 } from "@/components/common/Modal/Modal";
-import { DeviceName } from "@/components/DeviceName/DeviceName";
 import type { DeviceDownloadsState } from "@/hooks/useDeviceDownloads";
 import { useFocusTrap } from "@/hooks/useFocusTrap";
 import { describeDevicesCommandError } from "@/lib/devices/libraryHost";
 import { deviceStorage } from "@/lib/devices/storage";
-import {
-  autoDownloadNewTracks,
-  editDeviceDownloads,
-  revokePairedDevice,
-} from "@/lib/tauri";
-import { refreshPairedDevices } from "@/store/usePairedDevicesStore";
+import { autoDownloadNewTracks, editDeviceDownloads } from "@/lib/tauri";
 import type { PairedDevice } from "@/types/libraryHost";
 import { AutoDownloadField, SwitchOnPrompt } from "./AutoDownloadField";
 import "./ManageDeviceDialog.css";
 
 /**
- * Manage a paired device, from its page: whether it downloads tracks by
- * itself (if it can store any), and unpairing it. Flipping the switch changes
- * nothing until Save, which asks first when switching on. The page closes itself once the
- * device is unpaired, and this dialog with it.
+ * A paired device's settings, from its page: whether it downloads tracks by
+ * itself. Flipping the switch changes nothing until Save, which asks first
+ * when switching on.
  */
 export function ManageDeviceDialog({
   open,
@@ -48,7 +40,6 @@ export function ManageDeviceDialog({
   const [draft, setDraft] = useState<boolean | null>(null);
   const [asking, setAsking] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [unpairing, setUnpairing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useFocusTrap(dialogRef, open);
 
@@ -57,7 +48,6 @@ export function ManageDeviceDialog({
     if (!open) return;
     setDraft(null);
     setAsking(false);
-    setUnpairing(false);
     setError(null);
   }, [open]);
 
@@ -69,8 +59,7 @@ export function ManageDeviceDialog({
   );
   const auto = draft ?? summary?.auto ?? false;
   const changed = summary != null && auto !== summary.auto;
-  const shownError =
-    error ?? (device.supportsDownloads ? downloads.error : null);
+  const shownError = error ?? downloads.error;
 
   // A failure closes the question and shows here.
   const save = async (change: () => Promise<unknown>) => {
@@ -95,15 +84,6 @@ export function ManageDeviceDialog({
   const switchOff = () =>
     save(() => editDeviceDownloads(device.id, { op: "switchOff" }));
 
-  const unpair = async () => {
-    try {
-      await revokePairedDevice(device.id);
-      await refreshPairedDevices();
-    } catch (err) {
-      setError(describeDevicesCommandError(err));
-    }
-  };
-
   return (
     <>
       <Modal
@@ -120,25 +100,11 @@ export function ManageDeviceDialog({
         </ModalHeader>
         <ModalBody>
           <div className="manage-device">
-            {device.supportsDownloads ? (
-              <AutoDownloadField
-                checked={auto}
-                disabled={summary == null || saving}
-                onChange={setDraft}
-              />
-            ) : null}
-            <div>
-              <Button
-                variant="danger"
-                size="sm"
-                onClick={() => {
-                  setError(null);
-                  setUnpairing(true);
-                }}
-              >
-                {t("library:device.manage.unpair")}
-              </Button>
-            </div>
+            <AutoDownloadField
+              checked={auto}
+              disabled={summary == null || saving}
+              onChange={setDraft}
+            />
             {shownError ? (
               <p className="manage-device__error" role="alert">
                 {shownError}
@@ -146,29 +112,22 @@ export function ManageDeviceDialog({
             ) : null}
           </div>
         </ModalBody>
-        <ModalFooter
-          onCancel={onClose}
-          cancelLabel={
-            device.supportsDownloads ? t("common:cancel") : t("common:close")
-          }
-        >
-          {device.supportsDownloads ? (
-            <Button
-              variant="primary"
-              disabled={!changed}
-              isLoading={saving}
-              onClick={() => {
-                setError(null);
-                if (!auto) void switchOff();
-                // With nothing left to download, there's nothing to ask.
-                else if (summary?.switchOn.tracks === 0)
-                  void downloadEverything();
-                else setAsking(true);
-              }}
-            >
-              {t("common:save")}
-            </Button>
-          ) : null}
+        <ModalFooter onCancel={onClose} cancelLabel={t("common:cancel")}>
+          <Button
+            variant="primary"
+            disabled={!changed}
+            isLoading={saving}
+            onClick={() => {
+              setError(null);
+              if (!auto) void switchOff();
+              // With nothing left to download, there's nothing to ask.
+              else if (summary?.switchOn.tracks === 0)
+                void downloadEverything();
+              else setAsking(true);
+            }}
+          >
+            {t("common:save")}
+          </Button>
         </ModalFooter>
       </Modal>
 
@@ -183,22 +142,6 @@ export function ManageDeviceDialog({
           onNotNow={() => save(() => autoDownloadNewTracks(device.id))}
         />
       ) : null}
-
-      <AlertConfirmation
-        open={open && unpairing}
-        onClose={() => setUnpairing(false)}
-        title={t("library:device.manage.unpairTitle")}
-        confirmLabel={t("library:device.manage.unpairConfirm")}
-        onConfirm={unpair}
-      >
-        <p>
-          <Trans
-            t={t}
-            i18nKey="library:device.manage.unpairBody"
-            components={{ name: <DeviceName name={device.name} truncate /> }}
-          />
-        </p>
-      </AlertConfirmation>
     </>
   );
 }

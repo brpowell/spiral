@@ -437,12 +437,15 @@
       "freeAfter": "Free after"
     },
     "manage": {
-      "button": "Manage",
-      "title": "Manage device",
-      "unpair": "Unpair…",
-      "unpairTitle": "Unpair this device?",
-      "unpairBody": "<name></name> will no longer be able to connect. To use it again, pair it again.",
-      "unpairConfirm": "Unpair"
+      "button": "Edit Settings",
+      "title": "Device settings",
+      "more": "More device actions",
+      "unpair": "Unpair"
+    },
+    "unpair": {
+      "title": "Unpair this device?",
+      "body": "<name></name> will no longer be able to connect. To use it again, pair it again.",
+      "confirm": "Unpair"
     },
     "downloads": {
       "unsupported": "This device doesn't support downloads.",

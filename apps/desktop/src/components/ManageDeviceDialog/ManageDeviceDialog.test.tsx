@@ -11,8 +11,6 @@ import {
   autoDownloadNewTracks,
   editDeviceDownloads,
   getDeviceDownloads,
-  listPairedDevices,
-  revokePairedDevice,
 } from "@/lib/tauri";
 import type { PairedDevice, SwitchOnPreview } from "@/types/libraryHost";
 import { ManageDeviceDialog } from "./ManageDeviceDialog";
@@ -26,8 +24,6 @@ vi.mock("@/lib/tauri", async (importOriginal) => ({
   getDeviceDownloads: vi.fn(),
   autoDownloadNewTracks: vi.fn(),
   editDeviceDownloads: vi.fn(),
-  listPairedDevices: vi.fn(),
-  revokePairedDevice: vi.fn(),
 }));
 
 const phone: PairedDevice = {
@@ -78,7 +74,7 @@ async function switchAndSave() {
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
 }
 
-/** The question over the Manage dialog. */
+/** The question over the settings dialog. */
 async function prompt(): Promise<HTMLElement> {
   await waitFor(() => expect(screen.getAllByRole("dialog")).toHaveLength(2));
   return screen
@@ -110,9 +106,6 @@ describe("ManageDeviceDialog", () => {
     vi.mocked(editDeviceDownloads).mockReset();
     vi.mocked(editDeviceDownloads).mockResolvedValue(true);
     vi.mocked(autoDownloadNewTracks).mockResolvedValue(true);
-    vi.mocked(listPairedDevices).mockResolvedValue([]);
-    vi.mocked(revokePairedDevice).mockReset();
-    vi.mocked(revokePairedDevice).mockResolvedValue(true);
   });
 
   it("cancels without saving the switch", async () => {
@@ -146,51 +139,6 @@ describe("ManageDeviceDialog", () => {
       }),
     );
     await waitFor(() => expect(onClose).toHaveBeenCalled());
-  });
-
-  it("leaves out downloads for a device that can't store any", () => {
-    renderDialog({ ...phone, supportsDownloads: false });
-    expect(screen.queryByRole("switch")).toBeNull();
-    expect(screen.getByRole("button", { name: "Unpair…" })).toBeEnabled();
-    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
-    expect(screen.getByRole("button", { name: "Close" })).toBeEnabled();
-  });
-
-  describe("unpairing", () => {
-    it("asks first, then unpairs and reloads the list", async () => {
-      renderDialog();
-      fireEvent.click(screen.getByRole("button", { name: "Unpair…" }));
-      const dialog = await prompt();
-      expect(dialog).toHaveTextContent(
-        "Kitchen iPhone will no longer be able to connect.",
-      );
-      expect(revokePairedDevice).not.toHaveBeenCalled();
-      fireEvent.click(within(dialog).getByRole("button", { name: "Unpair" }));
-      expect(revokePairedDevice).toHaveBeenCalledWith("phone");
-      await waitFor(() => expect(listPairedDevices).toHaveBeenCalled());
-    });
-
-    it("does nothing when cancelled", async () => {
-      renderDialog();
-      fireEvent.click(screen.getByRole("button", { name: "Unpair…" }));
-      fireEvent.click(
-        within(await prompt()).getByRole("button", { name: "Cancel" }),
-      );
-      expect(revokePairedDevice).not.toHaveBeenCalled();
-    });
-
-    it("says why it failed", async () => {
-      vi.mocked(revokePairedDevice).mockRejectedValue({
-        kind: "other",
-        message: "disk full",
-      });
-      renderDialog();
-      fireEvent.click(screen.getByRole("button", { name: "Unpair…" }));
-      fireEvent.click(
-        within(await prompt()).getByRole("button", { name: "Unpair" }),
-      );
-      expect(await screen.findByRole("alert")).toHaveTextContent("disk full");
-    });
   });
 
   describe("switching on", () => {

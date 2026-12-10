@@ -168,13 +168,32 @@ describe("DeviceDetailView", () => {
     ).toHaveTextContent("Spiral 8 GBOther 100 GBFree 20 GB");
   });
 
-  it("opens the Manage dialog", async () => {
-    showDevices([phone]);
+  it("opens the settings dialog", async () => {
+    showDevices([{ ...phone, supportsDownloads: true }]);
     render(<DeviceDetailView deviceId="phone" />);
     expect(screen.queryByRole("dialog")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Manage" }));
+    fireEvent.click(screen.getByRole("button", { name: "Edit Settings" }));
     expect(
-      await screen.findByRole("dialog", { name: "Manage device" }),
+      await screen.findByRole("dialog", { name: "Device settings" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Unpair" })).toBeNull();
+  });
+
+  it("has no settings for a device that can't store downloads", () => {
+    showDevices([phone]);
+    render(<DeviceDetailView deviceId="phone" />);
+    expect(screen.queryByRole("button", { name: "Edit Settings" })).toBeNull();
+  });
+
+  it("asks before unpairing, from the more menu", async () => {
+    showDevices([phone]);
+    render(<DeviceDetailView deviceId="phone" />);
+    fireEvent.click(
+      screen.getByRole("button", { name: "More device actions" }),
+    );
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Unpair" }));
+    expect(
+      await screen.findByRole("dialog", { name: "Unpair this device?" }),
     ).toBeInTheDocument();
   });
 
