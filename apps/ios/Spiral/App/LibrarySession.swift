@@ -139,6 +139,11 @@ final class LibrarySession {
         player.onPlayingChanged = { live.isPlaying = $0 }
         // A refused token on the live channel: the same.
         live.onRefused = { [weak self] in Task { await self?.sync() } }
+        live.onNotice = { [weak self] notice in
+            switch notice {
+            case .planChanged: Task { await self?.planChanged() }
+            }
+        }
         live.onStateChanged = { [weak self] in self?.keepAwake() }
         live.onClosing = { Self.finishInBackground($0) }
         paths.pathUpdateHandler = { _ in Task { @MainActor in live.nudge() } }
@@ -235,6 +240,17 @@ final class LibrarySession {
         running = task
         await task.value
         running = nil
+    }
+
+    /// This phone's downloads were changed on the host: sync at once. A sync
+    /// already running may be past fetching the plan, so then just that again.
+    private func planChanged() async {
+        guard !closed else { return }
+        if running == nil {
+            await sync()
+        } else {
+            await downloads.run(.full)
+        }
     }
 
     private func runSync() async {

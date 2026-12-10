@@ -5,7 +5,7 @@ private final class FakeSocket: LiveSocket, @unchecked Sendable {
     private let lock = NSLock()
     private var _answers = true
     private var _closed = false
-    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private let notices = AsyncStream.makeStream(of: HostNotice.self)
 
     /// Whether pings are answered.
     var answers: Bool {
@@ -14,26 +14,16 @@ private final class FakeSocket: LiveSocket, @unchecked Sendable {
     }
     /// This end closed it.
     var closed: Bool { lock.withLock { _closed } }
-    private var over = false
 
     /// The host closes it.
-    func drop() {
-        let waiting = lock.withLock {
-            over = true
-            defer { waiters = [] }
-            return waiters
-        }
-        waiting.forEach { $0.resume() }
-    }
+    func drop() { notices.continuation.finish() }
 
-    func ended() async {
-        await withCheckedContinuation { continuation in
-            let now = lock.withLock {
-                if !over { waiters.append(continuation) }
-                return over
-            }
-            if now { continuation.resume() }
-        }
+    /// The host says something.
+    func say(_ notice: HostNotice) { notices.continuation.yield(notice) }
+
+    func next() async -> HostNotice? {
+        var iterator = notices.stream.makeAsyncIterator()
+        return await iterator.next()
     }
 
     func ping(within timeout: Duration) async -> Bool { answers }
@@ -275,7 +265,27 @@ final class LiveConnectionTests: XCTestCase {
     func testTheSubscriptionIsWhatTheHostReads() throws {
         // As in `libs/sync/src/live.rs`.
         let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(LiveMessage.subscribe)) as? NSDictionary
-        XCTAssertEqual(json, ["v": 1, "type": "subscribe", "types": [String]()])
+        XCTAssertEqual(json, ["v": 1, "type": "subscribe", "types": ["plan_changed"]])
+    }
+
+    func testReadsOnlyTheNoticesItKnows() {
+        // As in `libs/sync/src/live.rs`.
+        XCTAssertEqual(HostNotice(text: #"{"v":1,"type":"plan_changed"}"#), .planChanged)
+        for text in [#"{"v":2,"type":"plan_changed"}"#, #"{"v":1,"type":"later"}"#, "hi"] {
+            XCTAssertNil(HostNotice(text: text), text)
+        }
+    }
+
+    func testHearsEveryNotice() async {
+        var heard = 0
+        live.onNotice = { if $0 == .planChanged { heard += 1 } }
+        live.isForeground = true
+        await until("connected") { live.state == .connected }
+        host.sockets[0].say(.planChanged)
+        await until("heard") { heard == 1 }
+        host.sockets[0].say(.planChanged)
+        await until("heard again") { heard == 2 }
+        XCTAssertEqual(live.state, .connected)
     }
 
     func testASyncIsWhatTheHostReads() throws {

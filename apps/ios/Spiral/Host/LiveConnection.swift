@@ -47,6 +47,8 @@ final class LiveConnection {
 
     /// Called when `state` changes.
     var onStateChanged: (() -> Void)?
+    /// Called when the host says something.
+    var onNotice: ((HostNotice) -> Void)?
     /// Called when the host refuses the token. The connection has stopped.
     var onRefused: (() -> Void)?
     /// Given the work of closing the channel, so the app can ask iOS for the
@@ -160,13 +162,20 @@ final class LiveConnection {
         }
     }
 
+    private func heard(_ notice: HostNotice) {
+        Self.log.info("live: the host says \(notice.rawValue, privacy: .public)")
+        onNotice?(notice)
+    }
+
     /// Returns once the channel is over: closed, dead (the host missed a
     /// ping) or cancelled here. Whether the host answered any ping on it.
     private func watch(_ socket: any LiveSocket) async -> Bool {
         let sleep = sleep
         return await withTaskGroup(of: Bool.self) { group in
             group.addTask {
-                await socket.ended()
+                while let notice = await socket.next() {
+                    await self.heard(notice)
+                }
                 return false
             }
             group.addTask {

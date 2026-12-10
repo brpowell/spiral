@@ -409,7 +409,9 @@ A device holds `wss://…/v1/devices/self/live` open for as long as it can, and 
 
 Messages are JSON text, `{ "v": 1, "type": ... }` (`libs/sync/src/live.rs`). Either end ignores a
 `v` or `type` it doesn't know. They are only notices; data stays on the HTTP routes. A device says
-which types it wants with `{ "v": 1, "type": "subscribe", "types": [] }`. The host sends none yet.
+which types it wants with `{ "v": 1, "type": "subscribe", "types": ["plan_changed"] }`. The host
+sends `plan_changed` when its device page edits the device's download plan, so the device syncs
+at once.
 
 While a device syncs it says how far along it is, `{ "v": 1, "type": "sync", "percent": 42 }`, and
 a `null` percent when it's done. The host keeps that for its UI (`DeviceStore::sync_progress`) until

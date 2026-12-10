@@ -48,7 +48,7 @@ pub use downloads::{
 };
 pub use ids::{LibraryId, Rev};
 #[cfg(feature = "host")]
-pub use live::{DeviceMessage, LIVE_VERSION};
+pub use live::{DeviceMessage, HostMessage, LIVE_VERSION};
 pub use pairing::{
     clean_device_name, local_host_name, pairing_check_code, same_device_name, unique_device_name,
     DeviceHello, DeviceInstallId, HostAddresses, InviteError, PairClaimResponse, PairRefused,

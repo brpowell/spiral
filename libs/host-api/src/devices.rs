@@ -301,6 +301,9 @@ pub struct DeviceStore {
     /// Bumped after every change to a download plan or held set (see
     /// [`subscribe_downloads`](Self::subscribe_downloads)).
     pub(crate) download_changes: watch::Sender<u64>,
+    /// How many times the host has edited each device's download plan since
+    /// the store opened, for its live channel to tell it.
+    pub(crate) plan_edits: watch::Sender<HashMap<String, u64>>,
     /// The exclusive lock on [`lock_path`], held while the store is open.
     /// Last, so the database closes before the lock is let go.
     _lock: File,
@@ -375,6 +378,7 @@ impl DeviceStore {
             transfers: Transfers::default(),
             synced: Mutex::new(HashMap::new()),
             download_changes: watch::Sender::new(0),
+            plan_edits: watch::Sender::new(HashMap::new()),
             _lock: lock,
         })
     }

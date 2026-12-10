@@ -7,6 +7,7 @@
 //! ```json
 //! {"v":1,"type":"subscribe","types":[]}
 //! {"v":1,"type":"sync","percent":42}
+//! {"v":1,"type":"plan_changed"}
 //! ```
 //!
 //! Data never travels on it: a notice says something happened, and the
@@ -14,8 +15,7 @@
 //!
 //! Both ends ignore a message whose `v` or `type` they don't know, so either
 //! can be updated first. A host sends a device only the types it subscribed
-//! to. There are none yet: liveness needs only the WebSocket's own pings
-//! and close frames.
+//! to ([`HostMessage`]).
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -40,6 +40,27 @@ pub enum DeviceMessage {
     /// A type this version doesn't know.
     #[serde(other, skip_serializing)]
     Unknown,
+}
+
+/// What a host tells a device on the live channel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostMessage {
+    /// The device's download plan was edited on the host. Time to sync.
+    PlanChanged,
+}
+
+impl HostMessage {
+    /// The name in `type`, and in a subscription.
+    pub fn kind(self) -> &'static str {
+        match self {
+            HostMessage::PlanChanged => "plan_changed",
+        }
+    }
+
+    /// The text message.
+    pub fn to_text(self) -> String {
+        serde_json::json!({ "v": LIVE_VERSION, "type": self.kind() }).to_string()
+    }
 }
 
 impl DeviceMessage {
@@ -82,6 +103,13 @@ mod tests {
                 types: BTreeSet::new()
             })
         );
+    }
+
+    #[test]
+    fn writes_a_notice() {
+        let text: serde_json::Value =
+            serde_json::from_str(&HostMessage::PlanChanged.to_text()).unwrap();
+        assert_eq!(text, serde_json::json!({ "v": 1, "type": "plan_changed" }));
     }
 
     #[test]
