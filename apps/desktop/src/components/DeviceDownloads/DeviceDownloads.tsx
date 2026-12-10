@@ -6,21 +6,26 @@ import {
   nextSort,
   type SortState,
 } from "@/components/TrackList/trackListSort";
-import type { TrackListSortField } from "@/components/TrackList/types";
+import type {
+  TrackListSortField,
+  TrackTransferState,
+} from "@/components/TrackList/types";
 import type { DeviceDownloadsState } from "@/hooks/useDeviceDownloads";
 import { usePopularity } from "@/hooks/usePopularity";
-import { isOnDevice } from "@/lib/devices/downloads";
+import { isOnDevice, isWaiting } from "@/lib/devices/downloads";
 import { POPULARITY_COLUMN_PROFILE } from "@/lib/popularity/profiles";
 import { confirmAndApplyTrackRatings } from "@/lib/tracks/applyTrackRating";
 import type { CanonicalRating } from "@/lib/tracks/trackRating";
+import { useDeviceDownloading } from "@/store/useConnectedDevicesStore";
 import { usePlayerStore } from "@/store/usePlayerStore";
 import type { PairedDevice } from "@/types/libraryHost";
 import type { Track, TrackId } from "@/types/track";
 import "./DeviceDownloads.css";
 
 /**
- * The downloads part of a device's page: the library tracks on the device, in
- * the standard track list. A track shows once the device reports it.
+ * The downloads part of a device's page: the library tracks on the device or
+ * on their way to it, in the standard track list. One on its way is greyed
+ * out until the device reports it.
  *
  * `scrollRef` is the page's scroll container, which the list virtualizes in.
  */
@@ -51,15 +56,30 @@ export function DeviceDownloads({
   );
 
   // Library tracks only: one deleted from the library is on its way off.
-  const onDevice = useMemo(
+  const listed = useMemo(
     () =>
       loaded?.rows.flatMap((row) => {
-        const track = isOnDevice(row.status)
-          ? libraryById.get(row.id)
-          : undefined;
+        const track =
+          isOnDevice(row.status) || isWaiting(row.status)
+            ? libraryById.get(row.id)
+            : undefined;
         return track ? [track] : [];
       }) ?? [],
     [loaded, libraryById],
+  );
+
+  const downloading = useDeviceDownloading(device.id);
+  const transferStates = useMemo(
+    () =>
+      new Map<TrackId, TrackTransferState>(
+        loaded?.rows
+          .filter((row) => isWaiting(row.status))
+          .map((row) => [
+            row.id,
+            downloading.has(row.id) ? "downloading" : "waiting",
+          ]),
+      ),
+    [loaded, downloading],
   );
 
   const { scores: popularityScores } = usePopularity(
@@ -70,11 +90,11 @@ export function DeviceDownloads({
   const tracks = useMemo(
     () =>
       sort
-        ? [...onDevice].sort((a, b) =>
+        ? [...listed].sort((a, b) =>
             compareTracks(a, b, sort.field, sort.dir, popularityScores),
           )
-        : onDevice,
-    [onDevice, sort, popularityScores],
+        : listed,
+    [listed, sort, popularityScores],
   );
   const trackIds = useMemo(() => tracks.map((track) => track.id), [tracks]);
 
@@ -117,6 +137,7 @@ export function DeviceDownloads({
             pageScrollRef={scrollRef}
             showAlbumArt
             tracks={tracks}
+            transferStates={transferStates}
             selectedTrackIds={selectedTrackIds}
             currentTrackId={currentTrackId}
             playbackState={playbackState}

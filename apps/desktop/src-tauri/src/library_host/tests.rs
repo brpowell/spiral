@@ -736,6 +736,7 @@ async fn presence_reaches_the_listener_and_clears_on_stop() {
     let connected = ConnectedDevices {
         connected: vec![issued.device.id.clone()],
         syncing: Default::default(),
+        downloading: Default::default(),
     };
     assert_eq!(fx.next_presence().await, connected);
     assert_eq!(fx.host.connected_devices().await, connected);
@@ -753,10 +754,15 @@ fn connected_devices_serialize_as_a_list_of_ids() {
     let connected = ConnectedDevices {
         connected: vec!["a".into(), "b".into()],
         syncing: [("b".to_string(), 42)].into(),
+        downloading: [("b".to_string(), vec!["t1".to_string()])].into(),
     };
     assert_eq!(
         serde_json::to_value(&connected).unwrap(),
-        serde_json::json!({ "connected": ["a", "b"], "syncing": { "b": 42 } })
+        serde_json::json!({
+            "connected": ["a", "b"],
+            "syncing": { "b": 42 },
+            "downloading": { "b": ["t1"] },
+        })
     );
 }
 

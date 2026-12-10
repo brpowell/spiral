@@ -29,6 +29,7 @@ use crate::private_files::{
     check_folder, create_private_dir, create_private_file, open_private_file, FileError,
 };
 use crate::sync_progress::SyncProgress;
+use crate::transfers::Transfers;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use ring::rand::{SecureRandom, SystemRandom};
@@ -293,6 +294,7 @@ pub struct DeviceStore {
     /// revoke drops devices from it, so a revoked device never comes back.
     presence: DevicePresence,
     sync_progress: SyncProgress,
+    transfers: Transfers,
     /// Device id to the last-synced time and rev last written, for devices
     /// that synced since the store opened.
     synced: Mutex<HashMap<String, (i64, u64)>>,
@@ -370,6 +372,7 @@ impl DeviceStore {
             changes: watch::Sender::new(0),
             presence: DevicePresence::default(),
             sync_progress: SyncProgress::default(),
+            transfers: Transfers::default(),
             synced: Mutex::new(HashMap::new()),
             download_changes: watch::Sender::new(0),
             _lock: lock,
@@ -646,6 +649,11 @@ impl DeviceStore {
     /// their live channels.
     pub fn sync_progress(&self) -> &SyncProgress {
         &self.sync_progress
+    }
+
+    /// The tracks each device is downloading right now.
+    pub fn transfers(&self) -> &Transfers {
+        &self.transfers
     }
 
     /// Stores what a device's hello ([`DeviceHello`](spiral_sync::DeviceHello))

@@ -17,6 +17,11 @@ export function isOnDevice(status: TrackDownloadStatus): boolean {
   return status === "downloaded" || status === "outOfDate";
 }
 
+/** A track waiting to be sent to the device: new, or a newer version. */
+export function isWaiting(status: TrackDownloadStatus): boolean {
+  return status === "queued" || status === "outOfDate";
+}
+
 /**
  * A track the page can send: not on the device, or on its way off (sending
  * it again keeps it).

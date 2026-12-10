@@ -450,6 +450,8 @@
       "auto": "Automatically download tracks",
       "autoDescription": "When new tracks are added to your library, download them to this device when it syncs",
       "empty": "Nothing is on {{name}} yet.",
+      "trackWaiting": "Waiting to sync",
+      "trackDownloading": "Downloading to device",
       "switchOn": {
         "title": "Download your full library now?",
         "body": "If not, new tracks will still automatically download later.",

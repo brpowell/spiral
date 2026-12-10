@@ -66,7 +66,7 @@ pub const STATUS_EVENT: &str = "library-host://status";
 pub const DEVICES_EVENT: &str = "library-host://devices";
 
 /// Emitted with [`ConnectedDevices`] whenever the set of connected devices
-/// or how far along their syncs are changes, and with none when the host stops.
+/// or what they are syncing changes, and with none when the host stops.
 pub const PRESENCE_EVENT: &str = "library-host://presence";
 
 /// In the app data folder: the TLS key and `devices.db`. Never in the
@@ -216,13 +216,19 @@ pub struct ConnectedDevices {
     pub connected: Vec<String>,
     /// Those syncing, by id: how far along, 0 to 100.
     pub syncing: BTreeMap<String, u8>,
+    /// The ids of the tracks being sent to each connected device, by its id.
+    pub downloading: BTreeMap<String, Vec<String>>,
 }
 
 impl ConnectedDevices {
     fn of(store: &DeviceStore) -> Self {
+        let connected = store.presence().connected();
+        let mut downloading = store.transfers().downloading();
+        downloading.retain(|device_id, _| connected.contains(device_id));
         ConnectedDevices {
-            connected: store.presence().connected().into_iter().collect(),
+            connected: connected.into_iter().collect(),
             syncing: store.sync_progress().syncing(),
+            downloading,
         }
     }
 }
@@ -494,6 +500,7 @@ impl LibraryHost {
             let on_presence = Arc::clone(on_presence);
             let mut presence = store.presence().subscribe();
             let mut syncs = store.sync_progress().subscribe();
+            let mut transfers = store.transfers().subscribe();
             // Weak, so it ends with the store, like the devices listener.
             let weak = Arc::downgrade(&store);
             tokio::spawn(async move {
@@ -501,6 +508,7 @@ impl LibraryHost {
                     let changed = tokio::select! {
                         changed = presence.changed() => changed,
                         changed = syncs.changed() => changed,
+                        changed = transfers.changed() => changed,
                     };
                     let (Ok(()), Some(store)) = (changed, weak.upgrade()) else {
                         break;

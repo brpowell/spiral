@@ -57,6 +57,8 @@ export interface ConnectedDevices {
   connected: string[];
   /** Those syncing, by id: how far along, 0 to 100. */
   syncing: Record<string, number>;
+  /** The ids of the tracks being sent to each, by device id. */
+  downloading: Record<string, string[]>;
 }
 
 /**

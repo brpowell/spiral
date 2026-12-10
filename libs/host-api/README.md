@@ -415,6 +415,10 @@ While a device syncs it says how far along it is, `{ "v": 1, "type": "sync", "pe
 a `null` percent when it's done. The host keeps that for its UI (`DeviceStore::sync_progress`) until
 the channel closes.
 
+The host sees for itself which tracks a device is downloading (`DeviceStore::transfers`): those it
+asks for whole, since playing a track asks for ranges of it. So this shows even while iOS downloads
+with the app suspended.
+
 ### Offline downloads
 
 The host keeps a download plan per device (`spiral_sync::DownloadPlan`): the auto-download

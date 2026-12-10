@@ -2,6 +2,10 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { createRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getDeviceDownloads } from "@/lib/tauri";
+import {
+  resetConnectedDevicesForTests,
+  useConnectedDevicesStore,
+} from "@/store/useConnectedDevicesStore";
 import { usePlayerStore } from "@/store/usePlayerStore";
 import type { Track } from "@/types/track";
 import type {
@@ -150,7 +154,10 @@ function rowFor(title: string): HTMLElement {
 }
 
 describe("DeviceDownloads", () => {
-  afterEach(() => usePlayerStore.setState({ library: [] }));
+  afterEach(() => {
+    usePlayerStore.setState({ library: [] });
+    resetConnectedDevicesForTests();
+  });
 
   beforeEach(() => {
     listeners.clear();
@@ -178,21 +185,54 @@ describe("DeviceDownloads", () => {
     );
   });
 
-  it("lists only the tracks on the device, in the track list", async () => {
+  it("lists the tracks on the device or on their way, in the track list", async () => {
     renderPage();
     expect(await screen.findByText("Song a")).toBeInTheDocument();
     // An older version is still on the phone until it syncs.
     expect(screen.getByText("Song f")).toBeInTheDocument();
-    // Not there yet, never sent, on its way off, or deleted from the library.
-    for (const title of ["Song b", "Song c", "Song d", "Song e"]) {
+    expect(screen.getByText("Song b")).toBeInTheDocument();
+    // Never sent, on its way off, or deleted from the library.
+    for (const title of ["Song c", "Song d", "Song e"]) {
       expect(screen.queryByText(title)).toBeNull();
     }
-    expect(screen.getAllByRole("option")).toHaveLength(2);
+    expect(screen.getAllByRole("option")).toHaveLength(3);
     // Size is a column, read from the library track.
     expect(within(rowFor("Song a")).getByText("5 MB")).toBeInTheDocument();
     // No status column, check column or tabs.
     expect(screen.queryByRole("checkbox")).toBeNull();
     expect(screen.queryByRole("tab")).toBeNull();
+  });
+
+  it("greys out tracks on their way until the device has them", async () => {
+    renderPage();
+    await screen.findByText("Song b");
+    const greyed = (title: string) =>
+      rowFor(title).classList.contains("track-list__row--transfer");
+    const icon = (title: string, label: string) =>
+      within(rowFor(title)).queryByLabelText(label);
+    expect(greyed("Song a")).toBe(false);
+    // Not sent yet, or an older version the device is to replace.
+    for (const title of ["Song b", "Song f"]) {
+      expect(greyed(title)).toBe(true);
+      expect(icon(title, "Waiting to sync")).toBeInTheDocument();
+    }
+
+    // "a" is there already: sending it again changes nothing.
+    act(() =>
+      useConnectedDevicesStore.setState({
+        downloading: { [phone.id]: new Set(["a", "b"]) },
+      }),
+    );
+    expect(icon("Song b", "Downloading to device")).toBeInTheDocument();
+    expect(icon("Song f", "Waiting to sync")).toBeInTheDocument();
+    expect(greyed("Song a")).toBe(false);
+
+    rows = rows.map((row) =>
+      row.id === "b" ? { ...row, status: "downloaded" } : row,
+    );
+    fireDownloadsChanged();
+    await waitFor(() => expect(greyed("Song b")).toBe(false));
+    expect(icon("Song b", "Downloading to device")).toBeNull();
   });
 
   it("says when nothing is on the device", async () => {

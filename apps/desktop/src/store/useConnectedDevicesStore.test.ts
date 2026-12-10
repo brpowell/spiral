@@ -22,6 +22,7 @@ import {
   resetConnectedDevicesForTests,
   startConnectedDevices,
   useConnectedDevicesStore,
+  useDeviceDownloading,
   useIsDeviceConnected,
 } from "./useConnectedDevicesStore";
 
@@ -47,6 +48,7 @@ describe("useConnectedDevicesStore", () => {
     mockGetConnectedDevices.mockResolvedValue({
       connected: ["phone"],
       syncing: {},
+      downloading: {},
     });
   });
 
@@ -68,9 +70,9 @@ describe("useConnectedDevicesStore", () => {
 
   it("follows presence events, including the empty set on stop", async () => {
     await startConnectedDevices();
-    emit({ connected: ["phone", "tablet"], syncing: {} });
+    emit({ connected: ["phone", "tablet"], syncing: {}, downloading: {} });
     expect(connectedIds()).toEqual(["phone", "tablet"]);
-    emit({ connected: [], syncing: {} });
+    emit({ connected: [], syncing: {}, downloading: {} });
     expect(connectedIds()).toEqual([]);
   });
 
@@ -83,8 +85,8 @@ describe("useConnectedDevicesStore", () => {
     );
     const starting = startConnectedDevices();
     await vi.waitFor(() => expect(handlers.size).toBe(1));
-    emit({ connected: ["tablet"], syncing: {} });
-    resolveLoad({ connected: ["phone"], syncing: {} });
+    emit({ connected: ["tablet"], syncing: {}, downloading: {} });
+    resolveLoad({ connected: ["phone"], syncing: {}, downloading: {} });
     await starting;
     expect(connectedIds()).toEqual(["tablet"]);
   });
@@ -109,17 +111,38 @@ describe("useConnectedDevicesStore", () => {
     await vi.waitFor(() =>
       expect(useConnectedDevicesStore.getState().loaded).toBe(true),
     );
-    act(() => emit({ connected: ["tablet"], syncing: {} }));
+    act(() => emit({ connected: ["tablet"], syncing: {}, downloading: {} }));
     expect(result.current).toBe(true);
-    act(() => emit({ connected: [], syncing: {} }));
+    act(() => emit({ connected: [], syncing: {}, downloading: {} }));
     expect(result.current).toBe(false);
   });
 
   it("keeps the same set of devices while only a sync moves on", async () => {
     await startConnectedDevices();
     const { connected } = useConnectedDevicesStore.getState();
-    emit({ connected: ["phone"], syncing: { phone: 42 } });
+    emit({ connected: ["phone"], syncing: { phone: 42 }, downloading: {} });
     expect(useConnectedDevicesStore.getState().connected).toBe(connected);
     expect(useConnectedDevicesStore.getState().syncing).toEqual({ phone: 42 });
+  });
+
+  it("keeps the same set of downloads until they change", async () => {
+    await startConnectedDevices();
+    const { result } = renderHook(() => useDeviceDownloading("phone"));
+    expect(result.current.size).toBe(0);
+    const tell = (percent: number, trackIds: string[]) =>
+      act(() =>
+        emit({
+          connected: ["phone"],
+          syncing: { phone: percent },
+          downloading: { phone: trackIds },
+        }),
+      );
+    tell(1, ["a"]);
+    const first = result.current;
+    expect([...first]).toEqual(["a"]);
+    tell(2, ["a"]);
+    expect(result.current).toBe(first);
+    tell(3, ["b"]);
+    expect([...result.current]).toEqual(["b"]);
   });
 });

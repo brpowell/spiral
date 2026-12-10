@@ -35,6 +35,7 @@ import {
   type TrackListPresetId,
   type TrackListSortDir,
   type TrackListSortField,
+  type TrackTransferState,
 } from "./types";
 import { checkAllState } from "@/lib/tracks/trackCheckSelection";
 import type { Track, TrackId, TrackListId } from "@/types/track";
@@ -89,6 +90,8 @@ interface TrackListProps {
   cdImportingTrackIds?: ReadonlySet<TrackListId>;
   cdImportingActiveTrackId?: TrackListId | null;
   cdImportCompletedTrackIds?: ReadonlySet<TrackListId>;
+  /** Tracks on their way to a device: greyed out, with an icon for which. */
+  transferStates?: ReadonlyMap<TrackListId, TrackTransferState>;
   /** Grow to fill the parent. Use false when the list lives in a page-style scroller. */
   fillHeight?: boolean;
   /**
@@ -208,6 +211,7 @@ export function TrackList({
   cdImportingTrackIds,
   cdImportingActiveTrackId = null,
   cdImportCompletedTrackIds,
+  transferStates,
   fillHeight = true,
   pageScrollRef,
 }: TrackListProps) {
@@ -624,6 +628,7 @@ export function TrackList({
       cdImportingTrackIds,
       cdImportingActiveTrackId,
       cdImportCompletedTrackIds,
+      transferState: transferStates?.get(track.id),
       virtualStyle,
       tabIndex: getRowTabIndex(displayIndex),
       rowRef: setRowRef(displayIndex),

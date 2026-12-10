@@ -88,6 +88,7 @@ mod routes;
 mod serve;
 mod sqlite;
 mod sync_progress;
+mod transfers;
 
 pub use admission::ConnectionTrust;
 #[cfg(feature = "bonjour")]
@@ -110,3 +111,4 @@ pub use routes::{router, HostApi};
 pub use serve::{serve_connection, serve_tls, InvalidServeConfig, PeerIp, ServeConfig};
 pub use sqlite::{SqliteHostLibrary, AUDIO_EXTENSIONS};
 pub use sync_progress::{SyncProgress, SyncReport};
+pub use transfers::{DeviceTransfers, Transfers};

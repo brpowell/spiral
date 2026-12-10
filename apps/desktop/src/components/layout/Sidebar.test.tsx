@@ -47,6 +47,7 @@ vi.mock("@/lib/tauri", async (importOriginal) => ({
   getConnectedDevices: vi.fn(async () => ({
     connected: devices.connected,
     syncing: {},
+    downloading: {},
   })),
   listPairedDevices: vi.fn(async () => devices.paired),
 }));

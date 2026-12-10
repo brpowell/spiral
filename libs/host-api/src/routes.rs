@@ -16,7 +16,7 @@ use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
 use axum::extract::ws::{rejection::WebSocketUpgradeRejection, WebSocketUpgrade};
 use axum::extract::{DefaultBodyLimit, Extension, Path as UrlPath, Query, Request, State};
 use axum::http::header::{
-    CACHE_CONTROL, CONNECTION, CONTENT_RANGE, CONTENT_TYPE, ETAG, IF_NONE_MATCH, RETRY_AFTER,
+    CACHE_CONTROL, CONNECTION, CONTENT_RANGE, CONTENT_TYPE, ETAG, IF_NONE_MATCH, RANGE, RETRY_AFTER,
 };
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Version};
 use axum::response::{IntoResponse, Response};
@@ -772,9 +772,11 @@ async fn report_held(
         Err(response) => return Ok(*response),
     };
     let answer = blocking(move || {
-        devices
+        let answer = devices
             .report_held(&device.device_id, &report)
-            .map_err(HostLibraryError::storage)
+            .map_err(HostLibraryError::storage)?;
+        devices.transfers().confirmed(&device.device_id);
+        Ok(answer)
     })
     .await?
     .ok_or(ApiError::NotFound)?;
@@ -904,6 +906,7 @@ async fn changes(
 /// clients read.
 async fn track_audio(
     State(state): State<AppState>,
+    Extension(device): Extension<AuthedDevice>,
     id: Result<UrlPath<String>, PathRejection>,
     request: Request,
 ) -> Result<Response, ApiError> {
@@ -915,12 +918,18 @@ async fn track_audio(
         .await?
         .ok_or(ApiError::NotFound)?;
     let content_type = audio_content_type(&path);
+    let whole = !request.headers().contains_key(RANGE);
     let mut response = serve_file(path, request).await?;
     if let Some(content_type) = content_type {
         if response.status().is_success() {
             response
                 .headers_mut()
                 .insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
+        }
+    }
+    if let Some(devices) = state.devices {
+        if whole && response.status() == StatusCode::OK {
+            response = devices.transfers().watch(&device.device_id, &id, response);
         }
     }
     Ok(limits::hold_until_sent(response, permit))
