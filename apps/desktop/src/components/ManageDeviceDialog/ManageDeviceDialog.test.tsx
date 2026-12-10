@@ -284,40 +284,15 @@ describe("ManageDeviceDialog", () => {
       auto = true;
     });
 
-    it("keeps downloaded files by default", async () => {
-      renderDialog();
-      const toggle = await enabledSwitch();
-      expect(toggle).toBeChecked();
+    it("just stops, asking nothing", async () => {
+      const onClose = renderDialog();
+      expect(await enabledSwitch()).toBeChecked();
       await switchAndSave();
-      const dialog = await prompt();
-      expect(dialog).toHaveTextContent(
-        "What should happen to the tracks already on Kitchen iPhone?",
-      );
-      const buttons = within(dialog).getAllByRole("button");
-      // The primary, last button is Keep.
-      expect(buttons[buttons.length - 1]).toHaveTextContent(
-        "Keep downloaded files",
-      );
-      fireEvent.click(buttons[buttons.length - 1]);
       expect(editDeviceDownloads).toHaveBeenCalledWith("phone", {
         op: "switchOff",
-        keep: true,
       });
-    });
-
-    it("can remove all", async () => {
-      renderDialog();
-      const toggle = await enabledSwitch();
-      expect(toggle).toBeChecked();
-      await switchAndSave();
-      const dialog = await prompt();
-      fireEvent.click(
-        within(dialog).getByRole("button", { name: "Remove all" }),
-      );
-      expect(editDeviceDownloads).toHaveBeenCalledWith("phone", {
-        op: "switchOff",
-        keep: false,
-      });
+      expect(screen.getAllByRole("dialog")).toHaveLength(1);
+      await waitFor(() => expect(onClose).toHaveBeenCalled());
     });
   });
 

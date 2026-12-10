@@ -240,16 +240,9 @@ fn edits_from_the_page_become_plan_edits() {
         }
     );
     assert_eq!(
-        parse(r#"{"op":"switchOff","keep":true}"#),
+        parse(r#"{"op":"switchOff"}"#),
         PlanEdit::SwitchOff {
             downloaded: SwitchOffChoice::Keep,
-            at_ms: 0
-        }
-    );
-    assert_eq!(
-        parse(r#"{"op":"switchOff","keep":false}"#),
-        PlanEdit::SwitchOff {
-            downloaded: SwitchOffChoice::RemoveAll,
             at_ms: 0
         }
     );

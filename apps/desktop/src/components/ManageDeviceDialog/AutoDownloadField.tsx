@@ -45,38 +45,6 @@ export function AutoDownloadField({
   );
 }
 
-/** Saving the switch off: whether the tracks already there stay. */
-export function SwitchOffPrompt({
-  open,
-  device,
-  onClose,
-  onConfirm,
-}: {
-  open: boolean;
-  device: PairedDevice;
-  onClose: () => void;
-  onConfirm: (keep: boolean) => Promise<void>;
-}) {
-  const { t } = useTranslation("library");
-  return (
-    <AlertConfirmation
-      open={open}
-      onClose={onClose}
-      title={t("library:device.downloads.switchOff.title")}
-      confirmLabel={t("library:device.downloads.switchOff.keep")}
-      confirmVariant="primary"
-      onConfirm={() => onConfirm(true)}
-      secondaryLabel={t("library:device.downloads.switchOff.removeAll")}
-      secondaryVariant="danger"
-      onSecondary={() => onConfirm(false)}
-    >
-      <p>
-        {t("library:device.downloads.switchOff.body", { name: device.name })}
-      </p>
-    </AlertConfirmation>
-  );
-}
-
 /**
  * Saving the switch on: download the whole library now, with how much of the
  * device's storage that takes, or only what's added from now on.

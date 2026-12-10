@@ -274,9 +274,8 @@ pub enum DownloadsEdit {
     /// Auto-download on, with everything: the whole library, tracks removed
     /// earlier too.
     DownloadEverything,
-    /// Auto-download off; `keep` keeps the downloaded files (pins them),
-    /// otherwise they are removed.
-    SwitchOff { keep: bool },
+    /// Auto-download off, keeping what is downloaded (pins it).
+    SwitchOff,
 }
 
 impl DownloadsEdit {
@@ -290,12 +289,8 @@ impl DownloadsEdit {
                 clear_exclusions: true,
                 at_ms,
             },
-            DownloadsEdit::SwitchOff { keep } => PlanEdit::SwitchOff {
-                downloaded: if keep {
-                    SwitchOffChoice::Keep
-                } else {
-                    SwitchOffChoice::RemoveAll
-                },
+            DownloadsEdit::SwitchOff => PlanEdit::SwitchOff {
+                downloaded: SwitchOffChoice::Keep,
                 at_ms,
             },
         }

@@ -192,4 +192,4 @@ export type DownloadsEdit =
   | { op: "pin"; trackIds: string[] }
   | { op: "exclude"; trackIds: string[] }
   | { op: "downloadEverything" }
-  | { op: "switchOff"; keep: boolean };
+  | { op: "switchOff" };

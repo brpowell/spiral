@@ -188,7 +188,6 @@ enum DownloadText {
 struct DownloadsSection: View {
     @Bindable var downloads: DownloadsModel
     @State private var confirmingOn = false
-    @State private var confirmingOff = false
     @State private var preview: SwitchOnPreview?
 
     var body: some View {
@@ -196,7 +195,7 @@ struct DownloadsSection: View {
             Toggle("Download Automatically", isOn: Binding(
                 get: { downloads.auto },
                 set: { on in
-                    if on { Task { await switchOn() } } else { confirmingOff = true }
+                    Task { if on { await switchOn() } else { await downloads.switchOff() } }
                 }))
                 .accessibilityIdentifier("autoDownload")
             Toggle("Download over Cellular", isOn: $downloads.overCellular)
@@ -226,18 +225,6 @@ struct DownloadsSection: View {
         }
         .sheet(isPresented: $confirmingOn) {
             SwitchOnSheet(downloads: downloads, preview: preview)
-        }
-        .alert("Turn Off Automatic Downloads?", isPresented: $confirmingOff) {
-            Button("Keep Downloaded Files") {
-                Task { await downloads.switchOff(keepDownloaded: true) }
-            }
-            .keyboardShortcut(.defaultAction)
-            Button("Remove All", role: .destructive) {
-                Task { await downloads.switchOff(keepDownloaded: false) }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Songs already on this phone can stay. New songs won't download.")
         }
     }
 

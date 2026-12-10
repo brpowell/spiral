@@ -137,8 +137,8 @@ PATCHed and downloads start at once:
 - The Computer tab has a Downloads section: the auto-download switch, "Download over Cellular",
   space used, songs waiting, and "Paused: not enough space" when the next file would leave less
   than 1 GiB free. Switching on asks "Download Everything" (songs removed earlier too) or "Not
-  Now" (only songs added from now on), with the size and free space. Switching off asks "Keep
-  Downloaded Files" (the default) or "Remove All".
+  Now" (only songs added from now on), with the size and free space. Switching off keeps
+  what is downloaded.
 - Automatic downloads try a song once, when it's added to the library. One removed here stays off
   until it is downloaded again, or everything is.
 

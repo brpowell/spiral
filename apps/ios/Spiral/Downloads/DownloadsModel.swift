@@ -113,9 +113,9 @@ final class DownloadsModel {
         await edit(.switchOn(everything: everything))
     }
 
-    /// Auto-download off, keeping what's downloaded (pins it) or removing it.
-    func switchOff(keepDownloaded: Bool) async {
-        await edit(.switchOff(keepDownloaded: keepDownloaded))
+    /// Auto-download off, keeping what's downloaded (pins it).
+    func switchOff() async {
+        await edit(.switchOff(keepDownloaded: true))
     }
 
     /// What downloading everything would still download, for its confirmation.

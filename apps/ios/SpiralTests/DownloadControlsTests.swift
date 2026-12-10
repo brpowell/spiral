@@ -103,20 +103,16 @@ final class DownloadControlsTests: XCTestCase {
         XCTAssertEqual(model.status("t3"), .notDownloaded, "a song removed after that stays off")
     }
 
-    func testSwitchingOffKeepsOrRemovesDownloads() async throws {
+    func testSwitchingOffKeepsDownloads() async throws {
         try hold("t1")
         let model = model()
         await model.switchOn(everything: true)
-        await model.switchOff(keepDownloaded: true)
-        var plan = try replica.downloadPlan()
+        await model.switchOff()
+        let plan = try replica.downloadPlan()
         XCTAssertFalse(plan.auto)
-        XCTAssertEqual(plan.pinned, ["t1"], "Keep pins what's held")
-
-        await model.switchOn(everything: true)
-        await model.switchOff(keepDownloaded: false)
-        plan = try replica.downloadPlan()
-        XCTAssertTrue(plan.pinned.isEmpty)
-        XCTAssertEqual(model.status("t1"), .removing)
+        XCTAssertEqual(plan.pinned, ["t1"], "what's held is pinned")
+        XCTAssertEqual(model.status("t1"), .downloaded)
+        XCTAssertEqual(model.status("t2"), .notDownloaded)
     }
 
     func testTheSwitchOnPreviewCountsEverythingMissing() async throws {

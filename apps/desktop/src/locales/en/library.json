@@ -455,12 +455,6 @@
         "tooBig": "That's more than the space {{name}} has free.",
         "everything": "Download everything",
         "notNow": "Not now"
-      },
-      "switchOff": {
-        "title": "Stop downloading the whole library?",
-        "body": "What should happen to the tracks already on {{name}}?",
-        "keep": "Keep downloaded files",
-        "removeAll": "Remove all"
       }
     }
   }

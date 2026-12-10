@@ -21,17 +21,13 @@ import {
 } from "@/lib/tauri";
 import { refreshPairedDevices } from "@/store/usePairedDevicesStore";
 import type { PairedDevice } from "@/types/libraryHost";
-import {
-  AutoDownloadField,
-  SwitchOffPrompt,
-  SwitchOnPrompt,
-} from "./AutoDownloadField";
+import { AutoDownloadField, SwitchOnPrompt } from "./AutoDownloadField";
 import "./ManageDeviceDialog.css";
 
 /**
  * Manage a paired device, from its page: whether it downloads tracks by
  * itself (if it can store any), and unpairing it. Flipping the switch changes
- * nothing until Save, which asks first. The page closes itself once the
+ * nothing until Save, which asks first when switching on. The page closes itself once the
  * device is unpaired, and this dialog with it.
  */
 export function ManageDeviceDialog({
@@ -50,7 +46,7 @@ export function ManageDeviceDialog({
   const dialogRef = useRef<HTMLDivElement>(null);
   /** The switch as the user left it; null until they touch it. */
   const [draft, setDraft] = useState<boolean | null>(null);
-  const [prompt, setPrompt] = useState<"on" | "off" | null>(null);
+  const [asking, setAsking] = useState(false);
   const [saving, setSaving] = useState(false);
   const [unpairing, setUnpairing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -60,7 +56,7 @@ export function ManageDeviceDialog({
   useEffect(() => {
     if (!open) return;
     setDraft(null);
-    setPrompt(null);
+    setAsking(false);
     setUnpairing(false);
     setError(null);
   }, [open]);
@@ -94,6 +90,10 @@ export function ManageDeviceDialog({
   // Everything, tracks removed earlier too.
   const downloadEverything = () =>
     save(() => editDeviceDownloads(device.id, { op: "downloadEverything" }));
+
+  // What's already on the device stays.
+  const switchOff = () =>
+    save(() => editDeviceDownloads(device.id, { op: "switchOff" }));
 
   const unpair = async () => {
     try {
@@ -159,11 +159,11 @@ export function ManageDeviceDialog({
               isLoading={saving}
               onClick={() => {
                 setError(null);
-                if (!auto) setPrompt("off");
+                if (!auto) void switchOff();
                 // With nothing left to download, there's nothing to ask.
                 else if (summary?.switchOn.tracks === 0)
                   void downloadEverything();
-                else setPrompt("on");
+                else setAsking(true);
               }}
             >
               {t("common:save")}
@@ -174,23 +174,15 @@ export function ManageDeviceDialog({
 
       {summary ? (
         <SwitchOnPrompt
-          open={open && prompt === "on"}
+          open={open && asking}
           device={device}
           storage={storage}
           bytes={summary.switchOn.bytes}
-          onClose={() => setPrompt(null)}
+          onClose={() => setAsking(false)}
           onEverything={downloadEverything}
           onNotNow={() => save(() => autoDownloadNewTracks(device.id))}
         />
       ) : null}
-      <SwitchOffPrompt
-        open={open && prompt === "off"}
-        device={device}
-        onClose={() => setPrompt(null)}
-        onConfirm={(keep) =>
-          save(() => editDeviceDownloads(device.id, { op: "switchOff", keep }))
-        }
-      />
 
       <AlertConfirmation
         open={open && unpairing}
