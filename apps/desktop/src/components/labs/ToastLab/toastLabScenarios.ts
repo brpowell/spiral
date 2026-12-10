@@ -1,3 +1,4 @@
+import { deviceSyncToastOptions } from "@/lib/devices/deviceSyncToast";
 import { BackgroundTaskCancelledError } from "@/lib/activity/backgroundTaskCancel";
 import { logActivityEntry } from "@/lib/activity/activityLog";
 import { convertTracksSettleOptions } from "@/lib/files/convertTracks";
@@ -2049,6 +2050,24 @@ export const TOAST_LAB_SCENARIOS: ToastLabScenario[] = [
     source: "deviceToasts.ts",
     fire: ({ showToast, dismissMs }) => {
       showToast(deviceReconnectedPayload("Bryan's iPhone", { dismissMs }));
+    },
+  },
+  {
+    id: "device-syncing",
+    group: "Devices",
+    buttonLabel: "Device syncing",
+    source: "deviceSyncToast.ts",
+    fire: ({ runInBackground, sleep }) => {
+      runInBackground(
+        deviceSyncToastOptions("toast-lab", async (ctx) => {
+          ctx.dismissSilently();
+          ctx.setDetail("Bryan's iPhone");
+          for (let percent = 0; percent < 100; percent += 2) {
+            ctx.setProgress(percent, 100);
+            await sleep(120);
+          }
+        }),
+      );
     },
   },
   {
