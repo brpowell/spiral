@@ -204,6 +204,20 @@ final class HostClient: Sendable {
         return task
     }
 
+    /// Opens a WebSocket on this client's session, so under the same pin. The
+    /// caller cancels the returned task to stop it.
+    func webSocket(_ path: String, to base: URL, token: String) -> URLSessionWebSocketTask {
+        var url = URLComponents(url: base.appending(path: path), resolvingAgainstBaseURL: false)!
+        url.scheme = "wss"
+        var request = URLRequest(url: url.url!)
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        let task = session.webSocketTask(with: request)
+        // The host sends only small notices.
+        task.maximumMessageSize = 64 * 1024
+        task.resume()
+        return task
+    }
+
     /// A short request that proves the pinned handshake works at `base`.
     /// Without a token the host answers 401; any answer is reachable.
     func probe(_ base: URL, token: String? = nil) async throws -> Int {

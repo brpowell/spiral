@@ -425,8 +425,6 @@
     }
   },
   "device": {
-    "connected": "Connected",
-    "lastSeen": "Last seen {{date}}",
     "lastSynced": "Last synced {{date}}",
     "neverSynced": "Not synced yet",
     "downloads": {

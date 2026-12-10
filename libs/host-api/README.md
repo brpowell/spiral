@@ -360,6 +360,7 @@ Sync routes (`/v1/sync/*`) let a client mirror the catalog. Content routes serve
 | `GET /v1/artwork/{hash}?max=N` | An image by content hash, original or resized |
 | `PUT /v1/devices/self` | 204: the calling device says its name now (see below) |
 | `DELETE /v1/devices/self` | 204: the calling device unpairs itself (see below) |
+| `GET /v1/devices/self/live` | A WebSocket: the calling device's live channel (see below) |
 | `PUT /v1/devices/self/sync` | 204: the calling device holds the library up to a rev (see below) |
 | `GET /v1/devices/self/downloads/plan` | The calling device's download plan, with an `ETag` (see below) |
 | `PATCH /v1/devices/self/downloads/plan` | The whole plan, after the device's edits |
@@ -392,6 +393,23 @@ or fail to apply. The host keeps the time and rev in `devices.db` (`last_synced_
 cursor for another library, or past the latest rev, is 409 and isn't kept. A new rev is stored at
 once; the same rev again refreshes the time at most once a minute. Each stored sync tells the
 host's UI to reload its device list (`DeviceStore::subscribe`). Pairing again clears it.
+
+### The live channel
+
+A device holds `wss://…/v1/devices/self/live` open for as long as it can, and is connected
+(`DeviceStore::presence`) meanwhile. It is an HTTP/1.1 upgrade with the usual bearer token.
+
+- The host pings every 8 s. Two pings unanswered, and it drops the device: 16 to 24 s after it
+  vanished.
+- A close by the device, or a broken connection, drops it at once, unless a request of its is
+  still in flight (an audio stream); then, when that ends.
+- The host closes with 1008 when the device is revoked or pairs again (the next call answers
+  401), and 1001 when it stops.
+- Without a channel, a device is connected during a request and for 20 s after (`IDLE_WINDOW`).
+
+Messages are JSON text, `{ "v": 1, "type": ... }` (`libs/sync/src/live.rs`). Either end ignores a
+`v` or `type` it doesn't know. They are only notices; data stays on the HTTP routes. A device says
+which types it wants with `{ "v": 1, "type": "subscribe", "types": [] }`. The host sends none yet.
 
 ### Offline downloads
 

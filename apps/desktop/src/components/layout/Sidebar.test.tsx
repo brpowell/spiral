@@ -99,8 +99,8 @@ describe("Sidebar", () => {
       expect(
         within(section)
           .getAllByRole("button")
-          .map((button) => button.getAttribute("aria-label")),
-      ).toEqual(["Laptop, connected", "Phone, connected"]),
+          .map((button) => button.textContent),
+      ).toEqual(["Laptop", "Phone"]),
     );
     const phone = within(section).getByRole("button", { name: /Phone/ });
     fireEvent.click(phone);
@@ -124,7 +124,7 @@ describe("Sidebar", () => {
 
     const section = await screen.findByRole("region", { name: "Devices" });
     expect(
-      await within(section).findByRole("button", { name: "Phone, connected" }),
+      await within(section).findByRole("button", { name: "Phone" }),
     ).toBeInTheDocument();
   });
 

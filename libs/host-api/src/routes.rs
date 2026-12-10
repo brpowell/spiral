@@ -7,10 +7,13 @@ use crate::devices::{now_ms, DeviceStore, Renamed};
 use crate::downloads::plan_etag;
 use crate::library::{is_artwork_hash, ArtworkOriginal, HostLibrary, HostLibraryError};
 use crate::limits::{self, BodyLimits, HostLimits};
+use crate::live;
 use crate::pairing::{Approved, ClaimError, Pairing, PairingWindow, StoreError, WaitError};
 use crate::presence;
+use crate::serve::HostStopping;
 use axum::body::Body;
 use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
+use axum::extract::ws::{rejection::WebSocketUpgradeRejection, WebSocketUpgrade};
 use axum::extract::{DefaultBodyLimit, Extension, Path as UrlPath, Query, Request, State};
 use axum::http::header::{
     CACHE_CONTROL, CONNECTION, CONTENT_RANGE, CONTENT_TYPE, ETAG, IF_NONE_MATCH, RETRY_AFTER,
@@ -179,6 +182,7 @@ pub fn router(api: HostApi) -> Router {
         .route("/devices/self", put(device_hello).delete(unpair_self))
         .route("/devices/self/reconnect", post(reconnect_self))
         .route("/devices/self/sync", put(device_synced))
+        .route("/devices/self/live", get(device_live))
         // Offline downloads: what the device should hold, and what it does.
         .route(
             "/devices/self/downloads/plan",
@@ -606,6 +610,48 @@ async fn device_synced(
     })
     .await?;
     Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+/// `GET /v1/devices/self/live`: the calling device's live channel, a
+/// WebSocket it holds open for as long as it can. The device is connected
+/// until it closes (see [`DeviceStore::presence`]).
+///
+/// The host pings, and drops a device that stops answering. It closes the
+/// channel with 1008 once the device is revoked, and 1001 when it stops.
+///
+/// - 101 once upgraded.
+/// - 400 or 426 for a request that isn't an HTTP/1.1 WebSocket upgrade.
+/// - 404 for a host without pairing, or a token that names no paired device.
+async fn device_live(
+    State(state): State<AppState>,
+    Extension(device): Extension<AuthedDevice>,
+    stopping: Option<Extension<HostStopping>>,
+    upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
+) -> Result<Response, ApiError> {
+    let devices = state.devices.ok_or(ApiError::NotFound)?;
+    let upgrade = match upgrade {
+        Ok(upgrade) => upgrade,
+        Err(e) => return Ok(error_response(e.status(), &e.body_text())),
+    };
+    // Subscribed before the hold, so a revoke in between isn't missed.
+    let presence = devices.presence().subscribe();
+    let hold = devices.presence().hold(&device.device_id);
+    if !hold.is_holding() {
+        return Err(ApiError::NotFound);
+    }
+    Ok(upgrade
+        .max_message_size(live::MAX_MESSAGE_BYTES)
+        .max_frame_size(live::MAX_MESSAGE_BYTES)
+        .on_upgrade(move |socket| async move {
+            let stopping = async {
+                match stopping {
+                    Some(Extension(stopping)) => stopping.wait().await,
+                    // A lone connection has no server to stop.
+                    None => std::future::pending().await,
+                }
+            };
+            live::run(socket, hold, presence, stopping).await;
+        }))
 }
 
 /// A download route's JSON body. A body over the route's limit is 413, as

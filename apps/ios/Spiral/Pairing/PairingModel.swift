@@ -19,6 +19,8 @@ final class PairingModel: ObservableObject {
     }
     /// Hears each change of the saved host: paired, new addresses, forgotten.
     var onSavedChange: ((SavedHost?) -> Void)?
+    /// Hears Bonjour find what may be the saved host. A hint only.
+    var onHostSeen: (() -> Void)?
     @Published private(set) var log: [String] = []
     @Published var deviceName = UIDevice.current.name
 
@@ -359,13 +361,21 @@ final class PairingModel: ObservableObject {
         browser.browseResultsChangedHandler = { [weak self] _, changes in
             Task { @MainActor in
                 for change in changes {
-                    if case .added(let result) = change { self?.noteBonjour(result) }
+                    switch change {
+                    case .added(let result), .changed(old: _, new: let result, flags: _):
+                        self?.noteBonjour(result)
+                    default: break
+                    }
                 }
             }
         }
         browser.stateUpdateHandler = { [weak self] state in
             if case .failed(let error) = state {
-                Task { @MainActor in self?.note("Bonjour browse failed: \(error)") }
+                Task { @MainActor in
+                    self?.note("Bonjour browse failed: \(error)")
+                    // The next start tries again.
+                    self?.browser = nil
+                }
             }
         }
         browser.start(queue: .main)
@@ -375,10 +385,13 @@ final class PairingModel: ObservableObject {
     private func noteBonjour(_ result: NWBrowser.Result) {
         guard case .service(let name, _, _, _) = result.endpoint else { return }
         var hint = ""
+        var maybeMine = true
         if case .bonjour(let txt) = result.metadata, let ph = txt["ph"] {
             let mine = saved.map { base64url($0.addresses.pin.prefix(8)) == ph } ?? false
+            maybeMine = mine
             hint = mine ? " (pin hint matches the saved host)" : " (ph=\(ph))"
         }
         note("Bonjour: \u{201C}\(name)\u{201D}\(hint)")
+        if maybeMine { onHostSeen?() }
     }
 }

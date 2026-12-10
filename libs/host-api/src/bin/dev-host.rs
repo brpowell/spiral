@@ -331,6 +331,13 @@ fn pairing_api(
         devices: DeviceAuth::new(Arc::clone(&devices)),
         dev: token.map(DevTokenAuth::new),
     };
+    let mut connected = devices.presence().subscribe();
+    tokio::spawn(async move {
+        while connected.changed().await.is_ok() {
+            let ids = connected.borrow_and_update().clone();
+            tracing::info!(connected = ?ids, "connected devices changed");
+        }
+    });
     let pairing = Pairing::new(window, devices, StdinConfirm::spawn(), HOST_NAME);
     Ok(HostApi::new(library, auth, args.cache_dir.clone()).with_pairing(pairing))
 }

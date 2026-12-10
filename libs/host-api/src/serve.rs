@@ -7,6 +7,7 @@ use axum::response::Response;
 use axum::serve::Listener;
 use axum::Router;
 use http_body::{Frame, SizeHint};
+use hyper::server::conn::http1;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use hyper_util::server::conn::auto;
 use hyper_util::service::TowerToHyperService;
@@ -23,7 +24,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 use tokio_rustls::TlsAcceptor;
@@ -301,9 +302,12 @@ async fn serve_tls_connection<IO>(
     IO: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let writes = Arc::new(WriteProgress::default());
+    // Dropped with the io, wherever it ends up.
+    let (open, mut closed) = oneshot::channel();
     let io = WatchedIo {
         inner: io,
         progress: writes.clone(),
+        _open: open,
     };
     let handshake = tokio::time::timeout(config.handshake_timeout, acceptor.accept(io));
     let tls = tokio::select! {
@@ -325,59 +329,70 @@ async fn serve_tls_connection<IO>(
     let untrusted_until = Instant::now() + config.untrusted_timeout;
 
     let h2 = tls.get_ref().1.alpn_protocol() == Some(b"h2");
-    let mut builder = auto::Builder::new(TokioExecutor::new());
-    builder
-        .http1()
-        .timer(TokioTimer::new())
-        .header_read_timeout(config.header_read_timeout)
-        .keep_alive(true);
-    builder
-        .http2()
-        .timer(TokioTimer::new())
-        .max_concurrent_streams(config.http2_max_concurrent_streams)
-        .keep_alive_interval(config.http2_keep_alive_interval)
-        .keep_alive_timeout(config.http2_keep_alive_interval);
-    // ALPN already said which protocol this is. Pinning it also skips the
-    // auto builder's preface sniff, which has no timeout of its own.
-    let builder = if h2 {
-        builder.http2_only()
-    } else {
-        builder.http1_only()
-    };
     let activity = Arc::new(Activity::new());
     let mut requests = activity.in_flight.subscribe();
-    let service = tracked(router, activity.clone(), ticket.trust().clone());
-    let connection = builder.serve_connection(TokioIo::new(tls), TowerToHyperService::new(service));
-    tokio::pin!(connection);
+    let service = tracked(
+        router,
+        activity.clone(),
+        ticket.trust().clone(),
+        HostStopping(stopped.clone()),
+    );
+    let service = TowerToHyperService::new(service);
+    let io = TokioIo::new(tls);
+    let (finish, finishing) = oneshot::channel();
+    // ALPN already said which protocol this is. Pinning it also skips the
+    // auto builder's preface sniff, which has no timeout of its own and
+    // can't be pinned for connections that may upgrade.
+    let mut connection: Pin<Box<dyn Future<Output = HttpResult> + Send>> = if h2 {
+        let mut builder = auto::Builder::new(TokioExecutor::new()).http2_only();
+        builder
+            .http2()
+            .timer(TokioTimer::new())
+            .max_concurrent_streams(config.http2_max_concurrent_streams)
+            .keep_alive_interval(config.http2_keep_alive_interval)
+            .keep_alive_timeout(config.http2_keep_alive_interval);
+        Box::pin(async move {
+            let connection = builder.serve_connection(io, service);
+            run_http(connection, finishing, |c| c.graceful_shutdown()).await
+        })
+    } else {
+        let connection = http1::Builder::new()
+            .timer(TokioTimer::new())
+            .header_read_timeout(config.header_read_timeout)
+            .keep_alive(true)
+            .serve_connection(io, service)
+            .with_upgrades();
+        Box::pin(run_http(connection, finishing, |c| c.graceful_shutdown()))
+    };
 
     let close = tokio::select! {
         result = connection.as_mut() => {
             if let Err(e) = result {
                 tracing::debug!(%peer, error = %e, "connection ended with an error");
             }
-            return;
+            None
         }
-        () = stopping(&mut stopped) => Close::Gracefully,
+        () = stopping(&mut stopped) => Some(Close::Gracefully),
         () = idle(&mut requests, config.idle_timeout) => {
             tracing::debug!(%peer, "closing an idle connection");
-            Close::Gracefully
+            Some(Close::Gracefully)
         }
         () = still_untrusted(ticket.trust(), untrusted_until) => {
             tracing::debug!(%peer, "closing a connection that never authenticated");
-            Close::Now
+            Some(Close::Now)
         }
-        () = ticket.evicted() => Close::Now,
+        () = ticket.evicted() => Some(Close::Now),
         () = ticket.close_requested() => {
             tracing::debug!(%peer, "closing a connection whose trust was taken back");
-            Close::Gracefully
+            Some(Close::Gracefully)
         }
         () = write_stalled(&writes, &activity, config.write_stall_timeout) => {
             tracing::debug!(%peer, "closing a connection whose peer stopped reading");
-            Close::Now
+            Some(Close::Now)
         }
     };
-    if let Close::Gracefully = close {
-        connection.as_mut().graceful_shutdown();
+    if let Some(Close::Gracefully) = close {
+        let _ = finish.send(());
         tokio::select! {
             result = connection.as_mut() => {
                 if let Err(e) = result {
@@ -390,6 +405,50 @@ async fn serve_tls_connection<IO>(
             () = ticket.evicted() => {}
             () = write_stalled(&writes, &activity, config.write_stall_timeout) => {}
         }
+    }
+    drop(connection);
+    // A connection upgraded to a WebSocket lives on in its handler's task.
+    // It keeps its slot until it closes; its handler watches for a dead peer
+    // and hears of a stop from `HostStopping`. Any other is closed by now.
+    tokio::select! {
+        _ = &mut closed => return,
+        () = stopping(&mut stopped) => {}
+    }
+    let _ = tokio::time::timeout(config.drain_timeout, closed).await;
+}
+
+type HttpResult = Result<(), Box<dyn Error + Send + Sync>>;
+
+/// Runs an HTTP connection, asking it to close with `graceful` once
+/// `finishing` is sent.
+async fn run_http<C, E>(
+    connection: C,
+    finishing: oneshot::Receiver<()>,
+    graceful: impl FnOnce(Pin<&mut C>),
+) -> HttpResult
+where
+    C: Future<Output = Result<(), E>>,
+    E: Into<Box<dyn Error + Send + Sync>>,
+{
+    let mut connection = std::pin::pin!(connection);
+    tokio::select! {
+        result = connection.as_mut() => return result.map_err(Into::into),
+        Ok(()) = finishing => {}
+    }
+    graceful(connection.as_mut());
+    connection.await.map_err(Into::into)
+}
+
+/// Tells a handler whose work outlives its request, such as a WebSocket,
+/// that the host is stopping. In every request's extensions under
+/// [`serve_tls`].
+#[derive(Clone)]
+pub(crate) struct HostStopping(watch::Receiver<bool>);
+
+impl HostStopping {
+    /// Completes once the host starts to stop.
+    pub async fn wait(mut self) {
+        stopping(&mut self.0).await;
     }
 }
 
@@ -494,11 +553,12 @@ impl Activity {
 }
 
 /// `router` with each request counted in `activity`, and the connection's
-/// `trust` in its extensions.
+/// `trust` and `stopping` in its extensions.
 fn tracked(
     router: Router,
     activity: Arc<Activity>,
     trust: ConnectionTrust,
+    stopping: HostStopping,
 ) -> impl tower::Service<
     Request<hyper::body::Incoming>,
     Response = Response,
@@ -508,6 +568,7 @@ fn tracked(
     tower::service_fn(move |mut request: Request<hyper::body::Incoming>| {
         let in_flight = InFlight::start(activity.clone());
         request.extensions_mut().insert(trust.clone());
+        request.extensions_mut().insert(stopping.clone());
         let response = router.clone().oneshot(request);
         async move {
             let response = response.await?;
@@ -610,6 +671,8 @@ impl WriteProgress {
 struct WatchedIo<IO> {
     inner: IO,
     progress: Arc<WriteProgress>,
+    /// Never sent on: its receiver hears when the connection is dropped.
+    _open: oneshot::Sender<Infallible>,
 }
 
 impl<IO: AsyncRead + Unpin> AsyncRead for WatchedIo<IO> {
@@ -673,7 +736,7 @@ where
     IO: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     auto::Builder::new(TokioExecutor::new())
-        .serve_connection(TokioIo::new(io), TowerToHyperService::new(router))
+        .serve_connection_with_upgrades(TokioIo::new(io), TowerToHyperService::new(router))
         .await
 }
 

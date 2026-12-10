@@ -202,8 +202,8 @@ impl From<PairedDevice> for PairedDeviceInfo {
     }
 }
 
-/// The paired devices connected right now: those with a request in flight
-/// or one within host-api's idle window (see
+/// The paired devices connected right now: those holding a live channel
+/// open, or that called a moment ago (see
 /// [`DevicePresence`](spiral_host_api::DevicePresence)).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]

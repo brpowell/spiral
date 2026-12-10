@@ -147,6 +147,17 @@ xcrun simctl spawn booted log stream --level info \
   --predicate 'subsystem == "com.spiralpowered.music" AND category == "downloads"'
 ```
 
+## Staying connected
+
+`LiveConnection` (`Host/LiveConnection.swift`) holds the live channel open
+(`libs/host-api/README.md` › The live channel), which is what shows this phone as connected on the
+computer. It is open while the app is on screen, or playing in the background, and closes cleanly
+otherwise: iOS suspends the app then, and a suspended app has no connection.
+
+It pings the host every 10 s and takes one missed pong (5 s) as a dead host. It tries again after
+1 s, doubling to 30 s, or at once when the network changes, Bonjour sees the host, or the app comes
+to the front. A refused token stops it, and the sync that follows shows the phone as removed.
+
 ## How sync works
 
 Swift does the networking over the pinned TLS session; the replica in Rust decides what to fetch

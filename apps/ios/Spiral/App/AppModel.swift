@@ -13,6 +13,8 @@ final class AppModel {
     private(set) var openError: String?
 
     private let files: ReplicaFiles
+    /// The app is on screen, so its session keeps the live channel open.
+    private var isForeground = false
     /// Deleting the last pairing's downloads, once its engine has stopped.
     /// A new pairing's downloads wait for it.
     private var downloadsCleanup: Task<Void, Never>?
@@ -21,13 +23,25 @@ final class AppModel {
         self.pairing = pairing
         self.files = files
         pairing.onSavedChange = { [weak self] host in self?.savedHostChanged(host) }
+        pairing.onHostSeen = { [weak self] in self?.session?.live.nudge() }
         savedHostChanged(pairing.saved)
     }
 
     /// The app came to the foreground (and at launch).
     func becameActive() {
+        isForeground = true
         guard let session, !removed else { return }
+        // Seeing the host appear on the network is a cue to reconnect.
+        pairing.startBrowsing()
+        session.live.isForeground = true
+        session.live.nudge()
         Task { await session.sync() }
+    }
+
+    /// The app left the screen. Music may still be playing.
+    func enteredBackground() {
+        isForeground = false
+        session?.live.isForeground = false
     }
 
     /// Background app refresh: sync, which runs the downloads after it.
@@ -56,6 +70,7 @@ final class AppModel {
             let session = LibrarySession(host: host, replica: replica, after: downloadsCleanup)
             session.onRemoved = { [weak self] in self?.hostRemoved() }
             self.session = session
+            session.live.isForeground = isForeground
             removed = false
             openError = nil
             Task { await session.sync() }

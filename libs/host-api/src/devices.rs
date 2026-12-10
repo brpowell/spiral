@@ -460,6 +460,8 @@ impl DeviceStore {
                 // The CHECK constraint rules this out; drop by id regardless.
                 Err(_) => index.retain(|_, entry| entry.device_id != device.id),
             }
+            // Whatever the old token opened, such as a live channel, ends.
+            self.presence.gone(&device.id);
         }
         index.insert(
             hash,

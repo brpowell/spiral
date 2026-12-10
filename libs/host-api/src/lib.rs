@@ -10,7 +10,8 @@
 //!
 //! Paired devices live in a [`DeviceStore`]; [`DeviceAuth`] accepts their
 //! tokens. The store's [`DevicePresence`] says which are connected right
-//! now: those with a request in flight or one within [`IDLE_WINDOW`].
+//! now: those holding a live channel open, and those with a request in flight
+//! or one within [`IDLE_WINDOW`].
 //!
 //! The crate never binds an address. A host hands [`serve_tls`] any
 //! [`axum::serve::Listener`] it opened, with the TLS config of its
@@ -47,6 +48,9 @@
 //!   [`Pairing`] set up. Its own token is the only one it can remove.
 //! - `PUT /v1/devices/self/sync`: a [`SyncCursor`](spiral_sync::SyncCursor)
 //!   the calling device holds the library up to.
+//! - `GET /v1/devices/self/live`: the calling device's live channel, a
+//!   WebSocket (HTTP/1.1 upgrade) it holds open for as long as it can. It is
+//!   connected meanwhile. Messages: [`DeviceMessage`](spiral_sync::DeviceMessage).
 //! - `GET /v1/devices/self/downloads/plan`: the calling device's
 //!   [`DownloadPlan`](spiral_sync::DownloadPlan), with an `ETag`;
 //!   `If-None-Match` with it answers 304.
@@ -76,6 +80,7 @@ mod downloads;
 mod identity;
 mod library;
 mod limits;
+mod live;
 mod pairing;
 mod presence;
 mod private_files;
