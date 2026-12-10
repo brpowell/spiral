@@ -146,16 +146,11 @@ export interface DownloadTrack {
 /** How many tracks have each status. */
 export type DownloadStatusCounts = Record<TrackDownloadStatus, number>;
 
-/** What switching auto-download on would send. */
+/** What "Download everything" would still send. */
 export interface SwitchOnPreview {
-  /** Tracks the user removed earlier, which stay off unless included. */
-  excluded: number;
-  /** Tracks still to download, exclusions kept, and their size in bytes. */
+  /** Tracks not on the device yet, removed ones included, and their size. */
   tracks: number;
   bytes: number;
-  /** The same with the exclusions cleared. */
-  tracksWithExcluded: number;
-  bytesWithExcluded: number;
 }
 
 /** Pages of a device's tracks, with the totals its page shows. */
@@ -196,5 +191,5 @@ export interface DownloadsQuery {
 export type DownloadsEdit =
   | { op: "pin"; trackIds: string[] }
   | { op: "exclude"; trackIds: string[] }
-  | { op: "switchOn"; clearExclusions: boolean }
+  | { op: "downloadEverything" }
   | { op: "switchOff"; keep: boolean };

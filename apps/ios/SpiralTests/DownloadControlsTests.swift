@@ -63,8 +63,10 @@ final class DownloadControlsTests: XCTestCase {
         XCTAssertTrue(plan.pinned.isEmpty)
         XCTAssertEqual(model.status("t1"), .removing)
 
-        await model.switchOn(includeExcluded: false)
-        await model.removeDownload(["t2"])
+        await model.switchOn(everything: true)
+        // Edits are stamped in ms, and a removal in the same one is cleared too.
+        try await Task.sleep(for: .milliseconds(2))
+        await model.removeDownload(["t1", "t2"])
         plan = try replica.downloadPlan()
         XCTAssertTrue(plan.auto)
         XCTAssertEqual(Set(plan.excluded), ["t1", "t2"])
@@ -80,42 +82,51 @@ final class DownloadControlsTests: XCTestCase {
         XCTAssertTrue(kicks.all.isEmpty)
     }
 
-    func testSwitchingOnKeepsOrClearsExclusions() async throws {
+    func testSwitchingOnDownloadsEverythingOrOnlyNewSongs() async throws {
         let model = model()
+        await model.download(["t2"])
         await model.removeDownload(["t1"])
-        await model.switchOn(includeExcluded: false)
-        XCTAssertEqual(try replica.downloadPlan().excluded, ["t1"])
+        await model.switchOn(everything: false)
         XCTAssertTrue(model.auto)
+        XCTAssertEqual(model.status("t1"), .notDownloaded)
+        XCTAssertEqual(model.status("t2"), .queued, "what was sent still downloads")
+        XCTAssertEqual(model.status("t3"), .notDownloaded, "the rest of the library waits")
 
-        await model.switchOn(includeExcluded: true)
+        await model.switchOn(everything: true)
         XCTAssertTrue(try replica.downloadPlan().excluded.isEmpty)
         XCTAssertEqual(model.status("t1"), .queued)
+        XCTAssertEqual(model.status("t3"), .queued)
+
+        // Edits are stamped in ms, and a removal in the same one is cleared too.
+        try await Task.sleep(for: .milliseconds(2))
+        await model.removeDownload(["t3"])
+        XCTAssertEqual(model.status("t3"), .notDownloaded, "a song removed after that stays off")
     }
 
     func testSwitchingOffKeepsOrRemovesDownloads() async throws {
         try hold("t1")
         let model = model()
-        await model.switchOn(includeExcluded: false)
+        await model.switchOn(everything: true)
         await model.switchOff(keepDownloaded: true)
         var plan = try replica.downloadPlan()
         XCTAssertFalse(plan.auto)
         XCTAssertEqual(plan.pinned, ["t1"], "Keep pins what's held")
 
-        await model.switchOn(includeExcluded: false)
+        await model.switchOn(everything: true)
         await model.switchOff(keepDownloaded: false)
         plan = try replica.downloadPlan()
         XCTAssertTrue(plan.pinned.isEmpty)
         XCTAssertEqual(model.status("t1"), .removing)
     }
 
-    func testTheSwitchOnPreviewCountsSongsAndExclusions() async throws {
+    func testTheSwitchOnPreviewCountsEverythingMissing() async throws {
+        try hold("t1")
         let model = model()
         await model.removeDownload(["t5"])
         let preview = await model.switchOnPreview()
         let found = try XCTUnwrap(preview)
         XCTAssertEqual(found.tracks, 4)
         XCTAssertEqual(found.bytes, 4000)
-        XCTAssertEqual(found.excluded, ["t5"])
         XCTAssertEqual(model.freeBytes(), 64 << 30)
     }
 

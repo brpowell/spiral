@@ -91,14 +91,9 @@ export function ManageDeviceDialog({
     }
   };
 
-  // Everything, whatever was left off before.
+  // Everything, tracks removed earlier too.
   const downloadEverything = () =>
-    save(() =>
-      editDeviceDownloads(device.id, {
-        op: "switchOn",
-        clearExclusions: true,
-      }),
-    );
+    save(() => editDeviceDownloads(device.id, { op: "downloadEverything" }));
 
   const unpair = async () => {
     try {
@@ -166,7 +161,7 @@ export function ManageDeviceDialog({
                 setError(null);
                 if (!auto) setPrompt("off");
                 // With nothing left to download, there's nothing to ask.
-                else if (summary?.switchOn.tracksWithExcluded === 0)
+                else if (summary?.switchOn.tracks === 0)
                   void downloadEverything();
                 else setPrompt("on");
               }}
@@ -182,7 +177,7 @@ export function ManageDeviceDialog({
           open={open && prompt === "on"}
           device={device}
           storage={storage}
-          bytes={summary.switchOn.bytesWithExcluded}
+          bytes={summary.switchOn.bytes}
           onClose={() => setPrompt(null)}
           onEverything={downloadEverything}
           onNotNow={() => save(() => autoDownloadNewTracks(device.id))}

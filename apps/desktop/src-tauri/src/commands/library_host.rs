@@ -7,8 +7,7 @@
 
 use crate::commands::library::DbState;
 use crate::library_host::downloads::{
-    device_downloads, read_catalog, switch_on_for_new_tracks, CatalogTrack, DeviceDownloads,
-    DownloadsEdit, DownloadsQuery,
+    device_downloads, read_catalog, CatalogTrack, DeviceDownloads, DownloadsEdit, DownloadsQuery,
 };
 use crate::library_host::{
     self, ConfirmBridge, ConnectedDevices, HostError, HostStatus, PairedDeviceInfo,
@@ -137,13 +136,18 @@ pub async fn auto_download_new_tracks(
         return Ok(false);
     };
     let reader = app.clone();
-    let edits = tauri::async_runtime::spawn_blocking(move || {
-        Ok::<_, HostError>(switch_on_for_new_tracks(&catalog(&reader)?, &plan))
-    })
-    .await
-    .map_err(|e| HostError::Other {
-        message: e.to_string(),
-    })??;
+    // Stamped when the store applies them.
+    let edits =
+        tauri::async_runtime::spawn_blocking(move || {
+            Ok::<_, HostError>(plan.switch_on_for_new_tracks(
+                catalog(&reader)?.iter().map(|track| track.id.as_str()),
+                0,
+            ))
+        })
+        .await
+        .map_err(|e| HostError::Other {
+            message: e.to_string(),
+        })??;
     host.edit_downloads(device_id, edits).await
 }
 

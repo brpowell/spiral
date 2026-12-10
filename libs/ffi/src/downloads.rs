@@ -121,20 +121,28 @@ pub enum DownloadPlanEdit {
     /// "Remove download": excludes each, replacing any pin. Never a library
     /// delete.
     Exclude { track_ids: Vec<String> },
-    /// Auto-download on. `clear_exclusions` is "Include them too".
-    SwitchOn { clear_exclusions: bool },
+    /// Auto-download on. `everything` downloads the whole library, tracks
+    /// removed earlier too; otherwise only tracks added from now on.
+    SwitchOn { everything: bool },
     /// Auto-download off. `keep_downloaded` pins every held track (the
     /// default); otherwise pins are cleared ("Remove all").
     SwitchOff { keep_downloaded: bool },
 }
 
 impl DownloadPlanEdit {
-    fn at(self, at_ms: i64) -> PlanEdit {
-        match self {
+    fn record(
+        self,
+        replica: &mut spiral_sync::replica::Replica,
+        at_ms: i64,
+    ) -> Result<(), spiral_sync::replica::ReplicaError> {
+        let edit = match self {
             DownloadPlanEdit::Pin { track_ids } => PlanEdit::Pin { track_ids, at_ms },
             DownloadPlanEdit::Exclude { track_ids } => PlanEdit::Exclude { track_ids, at_ms },
-            DownloadPlanEdit::SwitchOn { clear_exclusions } => PlanEdit::SwitchOn {
-                clear_exclusions,
+            DownloadPlanEdit::SwitchOn { everything: false } => {
+                return replica.switch_on_for_new_tracks(at_ms);
+            }
+            DownloadPlanEdit::SwitchOn { everything: true } => PlanEdit::SwitchOn {
+                clear_exclusions: true,
                 at_ms,
             },
             DownloadPlanEdit::SwitchOff { keep_downloaded } => PlanEdit::SwitchOff {
@@ -145,7 +153,8 @@ impl DownloadPlanEdit {
                 },
                 at_ms,
             },
-        }
+        };
+        replica.edit_download_plan(&edit)
     }
 }
 
@@ -272,20 +281,13 @@ pub fn group_download_status(statuses: Vec<DownloadStatus>) -> GroupDownload {
     }
 }
 
-/// What switching auto-download on would download, for its confirmation.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+/// What "Download everything" would still download, for its confirmation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
 pub struct SwitchOnPreview {
-    /// Tracks it would want: all but the excluded ones.
+    /// Tracks not on the device yet, removed ones included.
     pub tracks: u64,
     /// Their file sizes added up (unknown sizes count 0).
     pub bytes: u64,
-    /// Of those, the bytes not on the device yet.
-    pub bytes_to_download: u64,
-    /// Excluded tracks ("removed earlier"), by id. They stay off unless
-    /// the switch clears exclusions ("Include them too").
-    pub excluded: Vec<String>,
-    pub excluded_bytes: u64,
-    pub excluded_bytes_to_download: u64,
 }
 
 impl From<sync_downloads::SwitchOnPreview> for SwitchOnPreview {
@@ -293,10 +295,6 @@ impl From<sync_downloads::SwitchOnPreview> for SwitchOnPreview {
         SwitchOnPreview {
             tracks: p.tracks,
             bytes: p.bytes,
-            bytes_to_download: p.bytes_to_download,
-            excluded: p.excluded,
-            excluded_bytes: p.excluded_bytes,
-            excluded_bytes_to_download: p.excluded_bytes_to_download,
         }
     }
 }
@@ -349,7 +347,7 @@ impl Replica {
             .collect())
     }
 
-    /// What switching auto-download on would download, for its
+    /// What "Download everything" would still download, for its
     /// confirmation.
     pub fn switch_on_preview(&self) -> Result<SwitchOnPreview, SpiralError> {
         Ok(self.with(|r| r.switch_on_preview())?.into())
@@ -370,8 +368,7 @@ impl Replica {
     /// Records an edit made on the device, stamped now. It counts at once
     /// and goes to the host with the next `pending_plan_patch()`.
     pub fn edit_download_plan(&self, edit: DownloadPlanEdit) -> Result<(), SpiralError> {
-        let edit = edit.at(now_ms());
-        self.with_mut(|r| r.edit_download_plan(&edit))
+        self.with_mut(|r| edit.record(r, now_ms()))
     }
 
     /// Every edit not yet acknowledged, as one `PATCH` body; `nil` when

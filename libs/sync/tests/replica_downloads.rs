@@ -499,7 +499,7 @@ fn statuses_cover_the_catalog_with_pending_edits() {
 }
 
 #[test]
-fn switch_on_preview_splits_off_exclusions() {
+fn switch_on_preview_counts_what_is_missing_removed_tracks_too() {
     let (_dir, mut r) = synced();
     r.store_download_plan(&DownloadPlan::default()).unwrap();
     r.record_download(&file("a", "1")).unwrap();
@@ -509,11 +509,42 @@ fn switch_on_preview_splits_off_exclusions() {
     })
     .unwrap();
     let preview = r.switch_on_preview().unwrap();
-    assert_eq!(preview.tracks, 2);
-    assert_eq!(preview.bytes, 200);
-    assert_eq!(preview.bytes_to_download, 100);
-    assert_eq!(preview.excluded, ["c"]);
-    assert_eq!(preview.excluded_bytes, 100);
-    assert_eq!(preview.excluded_bytes_to_download, 100);
+    assert_eq!((preview.tracks, preview.bytes), (2, 200));
     assert_eq!(r.held_summary().unwrap(), (1, 100));
+}
+
+#[test]
+fn switching_on_for_new_tracks_waits_for_the_library_to_grow() {
+    let (_dir, mut r) = synced();
+    r.store_download_plan(&DownloadPlan::default()).unwrap();
+    r.edit_download_plan(&PlanEdit::Pin {
+        track_ids: vec!["a".into()],
+        at_ms: 1,
+    })
+    .unwrap();
+    r.switch_on_for_new_tracks(2).unwrap();
+    let queued = |r: &Replica| -> Vec<String> {
+        r.download_queue()
+            .unwrap()
+            .into_iter()
+            .map(|d| d.track_id)
+            .collect()
+    };
+    assert!(r.download_plan().unwrap().auto);
+    assert_eq!(queued(&r), ["a"]);
+
+    r.apply_snapshot(&snapshot(
+        2,
+        vec![
+            track("a", "1", Some(100)),
+            track("b", "1", Some(100)),
+            track("c", "1", Some(100)),
+            track("new", "1", Some(100)),
+        ],
+    ))
+    .unwrap();
+    assert_eq!(queued(&r), ["a", "new"]);
+    // Both edits go to the host.
+    let patch = r.pending_plan_patch().unwrap().unwrap().patch;
+    assert_eq!(patch.edits.len(), 3);
 }

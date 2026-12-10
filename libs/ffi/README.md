@@ -47,7 +47,7 @@ Android can use it through Kotlin bindings later.
     or out of date to its status in one read (pending edits included); a track not in the map is
     not downloaded. `groupDownloadStatus(statuses:)` counts an album's or playlist's statuses
     (downloaded, wanted, held, and all/some/none). `switchOnPreview()` gives the track count and
-    sizes for the auto-download confirmation, with the excluded tracks apart. `heldSummary()`
+    size "Download Everything" would still download. `heldSummary()`
     counts the held files and their bytes without reading each one.
 - Errors are `SpiralError`. Bad input throws and never panics.
 

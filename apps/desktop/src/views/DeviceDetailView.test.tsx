@@ -135,11 +135,8 @@ describe("DeviceDetailView", () => {
         },
       ],
       switchOn: {
-        excluded: 0,
         tracks: 0,
         bytes: 0,
-        tracksWithExcluded: 0,
-        bytesWithExcluded: 0,
       },
     });
     showDevices([

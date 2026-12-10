@@ -53,7 +53,7 @@ pub struct DownloadPlan {
     /// never). A pin made at or before it has no effect.
     #[serde(default)]
     pub pins_cleared_at_ms: EditTimeMs,
-    /// When exclusions were last cleared ("Include them too" on switching on;
+    /// When exclusions were last cleared ("Download everything" on switching on;
     /// 0 if never). An exclusion made at or before it has no effect.
     #[serde(default)]
     pub exclusions_cleared_at_ms: EditTimeMs,
@@ -95,7 +95,7 @@ pub enum PlanEdit {
         track_ids: Vec<String>,
         at_ms: EditTimeMs,
     },
-    /// Switching auto-download on. `clear_exclusions` is "Include them too":
+    /// Switching auto-download on. `clear_exclusions` is "Download everything":
     /// it clears every exclusion made at or before this edit.
     SwitchOn {
         clear_exclusions: bool,
@@ -218,6 +218,32 @@ impl DownloadPlan {
             Some(OverrideState::Excluded) => false,
             None => self.auto,
         }
+    }
+
+    /// The edits that switch auto-download on for tracks added from now on:
+    /// every track of `catalog` the plan doesn't want already is excluded, so
+    /// nothing more downloads until the library grows.
+    ///
+    /// This is the rule for a removed track too: auto-download tries a track
+    /// once, when it is added. One that is off the device stays off until it
+    /// is pinned, or everything is downloaded.
+    pub fn switch_on_for_new_tracks<'a>(
+        &self,
+        catalog: impl IntoIterator<Item = &'a str>,
+        at_ms: EditTimeMs,
+    ) -> Vec<PlanEdit> {
+        let track_ids = catalog
+            .into_iter()
+            .filter(|id| !self.wants(id))
+            .map(str::to_owned)
+            .collect();
+        vec![
+            PlanEdit::Exclude { track_ids, at_ms },
+            PlanEdit::SwitchOn {
+                clear_exclusions: false,
+                at_ms,
+            },
+        ]
     }
 
     fn set_override(&mut self, track_id: &str, state: OverrideState, at_ms: EditTimeMs) {
@@ -431,6 +457,54 @@ mod tests {
         assert_ne!(a.hash(), held(&[("x", "1"), ("y", "3")]).hash());
         // Length prefixes keep entries from running together.
         assert_ne!(held(&[("ab", "c")]).hash(), held(&[("a", "bc")]).hash());
+    }
+
+    #[test]
+    fn switching_on_for_new_tracks_leaves_the_library_as_it_is() {
+        let held = HeldSet::new();
+        let ids = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect();
+        let mut plan = DownloadPlan::default();
+        plan.apply_all(
+            &[
+                PlanEdit::Pin {
+                    track_ids: ids(&["sent"]),
+                    at_ms: 1,
+                },
+                PlanEdit::Exclude {
+                    track_ids: ids(&["removed"]),
+                    at_ms: 2,
+                },
+            ],
+            &held,
+        );
+        let catalog = ["sent", "removed", "never sent"];
+        let edits = plan.switch_on_for_new_tracks(catalog, 3);
+        plan.apply_all(&edits, &held);
+
+        assert!(plan.auto);
+        assert!(plan.wants("sent"));
+        assert!(!plan.wants("removed"));
+        assert!(!plan.wants("never sent"));
+        assert!(plan.wants("added later"));
+
+        // "Download everything" brings the rest, removed tracks too.
+        plan.apply(
+            &PlanEdit::SwitchOn {
+                clear_exclusions: true,
+                at_ms: 4,
+            },
+            &held,
+        );
+        assert!(catalog.iter().all(|id| plan.wants(id)));
+        // And a track removed after that stays off.
+        plan.apply(
+            &PlanEdit::Exclude {
+                track_ids: ids(&["sent"]),
+                at_ms: 5,
+            },
+            &held,
+        );
+        assert!(!plan.wants("sent"));
     }
 
     #[test]

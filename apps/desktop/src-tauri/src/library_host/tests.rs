@@ -605,7 +605,7 @@ async fn the_device_page_reads_and_edits_downloads_through_the_store() {
     let (_, held) = fx.host.download_state(id.clone()).await.unwrap().unwrap();
     assert_eq!(held.audio_version("a"), Some("1"));
 
-    // Switching on, with "Include them too".
+    // Switching on, with everything.
     assert!(fx
         .host
         .edit_downloads(
@@ -619,7 +619,11 @@ async fn the_device_page_reads_and_edits_downloads_through_the_store() {
         .unwrap());
     let (plan, _) = fx.host.download_state(id.clone()).await.unwrap().unwrap();
     assert!(plan.auto);
-    assert_eq!(plan.override_for("b"), None, "Include them too clears it");
+    assert_eq!(
+        plan.override_for("b"),
+        None,
+        "downloading everything clears it"
+    );
 }
 
 #[tokio::test]

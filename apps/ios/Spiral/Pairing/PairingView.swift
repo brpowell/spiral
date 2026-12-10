@@ -26,7 +26,7 @@ struct PairingView: View {
 
                 if let session {
                     LibraryStatusSection(session: session)
-                    DownloadsSection(downloads: session.downloadsModel, library: session.library)
+                    DownloadsSection(downloads: session.downloadsModel)
                 }
 
                 Section("Code") {

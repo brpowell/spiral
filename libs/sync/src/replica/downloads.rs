@@ -100,23 +100,13 @@ pub struct PendingPlanPatch {
     pub through_seq: i64,
 }
 
-/// What switching auto-download on would put on the device, for its
-/// confirmation.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// What "Download everything" would still download, for its confirmation.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SwitchOnPreview {
-    /// Catalog tracks auto-download would want: all but the excluded ones.
+    /// Catalog tracks not on the device at the catalog's version.
     pub tracks: u64,
     /// Their catalog file sizes added up; a track of unknown size counts 0.
     pub bytes: u64,
-    /// Of those, the bytes not on the device yet at the catalog's version.
-    pub bytes_to_download: u64,
-    /// Catalog tracks excluded ("removed earlier"), in track id order. They
-    /// stay off unless the switch clears exclusions ("Include them too").
-    pub excluded: Vec<String>,
-    /// Their file sizes added up.
-    pub excluded_bytes: u64,
-    /// Of those, the bytes not on the device yet.
-    pub excluded_bytes_to_download: u64,
 }
 
 /// What the host's answer to a held report means.
@@ -161,10 +151,23 @@ impl Replica {
     /// [`Replica::download_plan`] at once, and goes to the host with the next
     /// [`Replica::pending_plan_patch`].
     pub fn edit_download_plan(&mut self, edit: &PlanEdit) -> Result<()> {
-        self.conn.execute(
-            "INSERT INTO plan_outbox (edit_json) VALUES (?1)",
-            [serde_json::to_string(edit)?],
-        )?;
+        add_to_outbox(&self.conn, edit)
+    }
+
+    /// "Not now": switches auto-download on for tracks added from now on
+    /// ([`DownloadPlan::switch_on_for_new_tracks`]), as an edit made on the
+    /// device.
+    pub fn switch_on_for_new_tracks(&mut self, at_ms: EditTimeMs) -> Result<()> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let catalog = read_catalog(&tx)?;
+        let edits = effective_plan(&tx)?
+            .switch_on_for_new_tracks(catalog.iter().map(|track| track.id.as_str()), at_ms);
+        for edit in &edits {
+            add_to_outbox(&tx, edit)?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -259,31 +262,18 @@ impl Replica {
             .collect())
     }
 
-    /// What switching auto-download on would download: every catalog track
-    /// that isn't excluded, and apart, the excluded ones. Pins are counted
-    /// with the rest (they are wanted either way).
+    /// What "Download everything" would still download: every catalog track
+    /// not held at the catalog's version, removed tracks included.
     pub fn switch_on_preview(&self) -> Result<SwitchOnPreview> {
         let tx = self.conn.unchecked_transaction()?;
-        let plan = effective_plan(&tx)?;
         let held = read_held_set(&tx, "held_files")?;
         let catalog = read_catalog(&tx)?;
         tx.commit()?;
         let mut preview = SwitchOnPreview::default();
         for track in catalog {
-            let size = track.file_size.unwrap_or(0);
-            let missing = if held.audio_version(&track.id) == Some(track.audio_version.as_str()) {
-                0
-            } else {
-                size
-            };
-            if plan.override_for(&track.id) == Some(OverrideState::Excluded) {
-                preview.excluded_bytes += size;
-                preview.excluded_bytes_to_download += missing;
-                preview.excluded.push(track.id);
-            } else {
+            if held.audio_version(&track.id) != Some(track.audio_version.as_str()) {
                 preview.tracks += 1;
-                preview.bytes += size;
-                preview.bytes_to_download += missing;
+                preview.bytes += track.file_size.unwrap_or(0);
             }
         }
         Ok(preview)
@@ -616,6 +606,14 @@ fn read_outbox(conn: &Connection) -> Result<Vec<(i64, PlanEdit)>> {
         out.push((seq, serde_json::from_str(&json)?));
     }
     Ok(out)
+}
+
+fn add_to_outbox(conn: &Connection, edit: &PlanEdit) -> Result<()> {
+    conn.execute(
+        "INSERT INTO plan_outbox (edit_json) VALUES (?1)",
+        [serde_json::to_string(edit)?],
+    )?;
+    Ok(())
 }
 
 /// The host's plan (or the default) with the outbox applied. A switch-off

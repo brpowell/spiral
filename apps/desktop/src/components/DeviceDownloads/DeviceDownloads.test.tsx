@@ -169,11 +169,8 @@ describe("DeviceDownloads", () => {
     });
     auto = false;
     switchOn = {
-      excluded: 37,
       tracks: 120,
       bytes: 6_200_000_000,
-      tracksWithExcluded: 157,
-      bytesWithExcluded: 8_100_000_000,
     };
     vi.mocked(getDeviceDownloads).mockReset();
     vi.mocked(getDeviceDownloads).mockImplementation(async (_id, query) =>

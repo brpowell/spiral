@@ -91,11 +91,8 @@ describe("ManageDeviceDialog", () => {
     vi.clearAllMocks();
     auto = false;
     switchOn = {
-      excluded: 37,
-      tracks: 120,
-      bytes: 6_200_000_000,
-      tracksWithExcluded: 157,
-      bytesWithExcluded: 8_100_000_000,
+      tracks: 157,
+      bytes: 8_100_000_000,
     };
     vi.mocked(getDeviceDownloads).mockImplementation(async () => ({
       auto,
@@ -197,20 +194,18 @@ describe("ManageDeviceDialog", () => {
   });
 
   describe("switching on", () => {
-    it("downloads everything, removed tracks too", async () => {
+    it("downloads everything", async () => {
       renderDialog();
       await switchAndSave();
       const dialog = await prompt();
       expect(dialog).toHaveTextContent(
         "Would you like to fully download your library now?",
       );
-      expect(dialog).not.toHaveTextContent("removed earlier");
       fireEvent.click(
         within(dialog).getByRole("button", { name: "Download everything" }),
       );
       expect(editDeviceDownloads).toHaveBeenCalledWith("phone", {
-        op: "switchOn",
-        clearExclusions: true,
+        op: "downloadEverything",
       });
       expect(autoDownloadNewTracks).not.toHaveBeenCalled();
     });
@@ -263,12 +258,11 @@ describe("ManageDeviceDialog", () => {
     });
 
     it("asks nothing when everything is already there", async () => {
-      switchOn = { ...switchOn, tracksWithExcluded: 0, bytesWithExcluded: 0 };
+      switchOn = { ...switchOn, tracks: 0, bytes: 0 };
       renderDialog();
       await switchAndSave();
       expect(editDeviceDownloads).toHaveBeenCalledWith("phone", {
-        op: "switchOn",
-        clearExclusions: true,
+        op: "downloadEverything",
       });
       expect(screen.getAllByRole("dialog")).toHaveLength(1);
     });

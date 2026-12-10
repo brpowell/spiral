@@ -107,9 +107,10 @@ final class DownloadsModel {
         await edit(.exclude(trackIds: trackIds))
     }
 
-    /// Auto-download on. `includeExcluded` is "Include them too".
-    func switchOn(includeExcluded: Bool) async {
-        await edit(.switchOn(clearExclusions: includeExcluded))
+    /// Auto-download on, with the whole library now (songs removed earlier
+    /// too), or only with songs added from now on.
+    func switchOn(everything: Bool) async {
+        await edit(.switchOn(everything: everything))
     }
 
     /// Auto-download off, keeping what's downloaded (pins it) or removing it.
@@ -117,7 +118,7 @@ final class DownloadsModel {
         await edit(.switchOff(keepDownloaded: keepDownloaded))
     }
 
-    /// What switching on would download, for its confirmation.
+    /// What downloading everything would still download, for its confirmation.
     func switchOnPreview() async -> SwitchOnPreview? {
         let replica = replica
         return try? await worker.run { try replica.switchOnPreview() }
