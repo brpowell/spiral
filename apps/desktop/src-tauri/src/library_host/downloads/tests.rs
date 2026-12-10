@@ -214,6 +214,47 @@ fn the_switch_on_preview_leaves_out_held_and_excluded_tracks() {
     );
 }
 
+/// "Not now": what the device has or was sent stays, the rest of the library
+/// waits, and only tracks added later download.
+#[test]
+fn switching_on_for_new_tracks_leaves_the_library_as_it_is() {
+    let catalog = [
+        track("a", "1", 1),
+        track("b", "1", 1),
+        track("x", "1", 1),
+        track("y", "1", 1),
+    ];
+    let mut held = HeldSet::default();
+    held.insert("a", "1");
+    let mut edits = vec![
+        PlanEdit::Pin {
+            track_ids: ids(&["a", "b"]),
+            at_ms: 0,
+        },
+        PlanEdit::Exclude {
+            track_ids: ids(&["x"]),
+            at_ms: 0,
+        },
+    ];
+    let before = plan(&edits, &held);
+    edits.extend(switch_on_for_new_tracks(&catalog, &before));
+    let after = plan(&edits, &held);
+
+    assert!(after.auto);
+    for id in ["a", "b", "x", "y"] {
+        assert_eq!(after.wants(id), before.wants(id), "{id}");
+    }
+    assert!(after.wants("added later"));
+
+    // "Download everything", later on, brings the rest.
+    edits.push(PlanEdit::SwitchOn {
+        clear_exclusions: true,
+        at_ms: 0,
+    });
+    let everything = plan(&edits, &held);
+    assert!(catalog.iter().all(|track| everything.wants(&track.id)));
+}
+
 #[test]
 fn edits_from_the_page_become_plan_edits() {
     let parse = |json: &str| -> PlanEdit {

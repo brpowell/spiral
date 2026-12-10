@@ -7,7 +7,8 @@
 
 use crate::commands::library::DbState;
 use crate::library_host::downloads::{
-    device_downloads, read_catalog, DeviceDownloads, DownloadsEdit, DownloadsQuery,
+    device_downloads, read_catalog, switch_on_for_new_tracks, CatalogTrack, DeviceDownloads,
+    DownloadsEdit, DownloadsQuery,
 };
 use crate::library_host::{
     self, ConfirmBridge, ConnectedDevices, HostError, HostStatus, PairedDeviceInfo,
@@ -101,15 +102,7 @@ pub async fn get_device_downloads(
         return Ok(None);
     };
     tauri::async_runtime::spawn_blocking(move || {
-        let catalog = {
-            let db = app.state::<DbState>();
-            let conn = db.0.lock().map_err(|_| HostError::Other {
-                message: "the library database is unavailable".into(),
-            })?;
-            read_catalog(&conn).map_err(|e| HostError::Other {
-                message: e.to_string(),
-            })?
-        };
+        let catalog = catalog(&app)?;
         Ok(Some(device_downloads(&catalog, &plan, &held, &query)))
     })
     .await
@@ -129,4 +122,38 @@ pub async fn edit_device_downloads(
     library_host::host(&app)?
         .edit_downloads(device_id, vec![edit.into_plan_edit()])
         .await
+}
+
+/// Switches a device's auto-download on for tracks added from now on,
+/// leaving the rest of the library off it. `false` for a device that isn't
+/// paired.
+#[tauri::command]
+pub async fn auto_download_new_tracks(
+    app: AppHandle,
+    device_id: String,
+) -> Result<bool, HostError> {
+    let host = library_host::host(&app)?;
+    let Some((plan, _)) = host.download_state(device_id.clone()).await? else {
+        return Ok(false);
+    };
+    let reader = app.clone();
+    let edits = tauri::async_runtime::spawn_blocking(move || {
+        Ok::<_, HostError>(switch_on_for_new_tracks(&catalog(&reader)?, &plan))
+    })
+    .await
+    .map_err(|e| HostError::Other {
+        message: e.to_string(),
+    })??;
+    host.edit_downloads(device_id, edits).await
+}
+
+/// Every track in the library.
+fn catalog(app: &AppHandle) -> Result<Vec<CatalogTrack>, HostError> {
+    let db = app.state::<DbState>();
+    let conn = db.0.lock().map_err(|_| HostError::Other {
+        message: "the library database is unavailable".into(),
+    })?;
+    read_catalog(&conn).map_err(|e| HostError::Other {
+        message: e.to_string(),
+    })
 }

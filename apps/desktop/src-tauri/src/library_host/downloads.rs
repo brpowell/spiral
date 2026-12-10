@@ -317,5 +317,23 @@ impl DownloadsEdit {
     }
 }
 
+/// Switches auto-download on for tracks added from now on: every track of
+/// `catalog` that `plan` doesn't want already is excluded, so nothing more
+/// downloads until the library grows.
+pub fn switch_on_for_new_tracks(catalog: &[CatalogTrack], plan: &DownloadPlan) -> Vec<PlanEdit> {
+    let track_ids = catalog
+        .iter()
+        .filter(|track| !plan.wants(&track.id))
+        .map(|track| track.id.clone())
+        .collect();
+    vec![
+        DownloadsEdit::Exclude { track_ids }.into_plan_edit(),
+        DownloadsEdit::SwitchOn {
+            clear_exclusions: false,
+        }
+        .into_plan_edit(),
+    ]
+}
+
 #[cfg(test)]
 mod tests;

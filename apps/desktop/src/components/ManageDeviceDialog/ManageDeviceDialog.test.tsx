@@ -8,6 +8,7 @@ import {
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useDeviceDownloads } from "@/hooks/useDeviceDownloads";
 import {
+  autoDownloadNewTracks,
   editDeviceDownloads,
   getDeviceDownloads,
   listPairedDevices,
@@ -23,6 +24,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 vi.mock("@/lib/tauri", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/tauri")>()),
   getDeviceDownloads: vi.fn(),
+  autoDownloadNewTracks: vi.fn(),
   editDeviceDownloads: vi.fn(),
   listPairedDevices: vi.fn(),
   revokePairedDevice: vi.fn(),
@@ -70,6 +72,12 @@ async function enabledSwitch() {
   return toggle;
 }
 
+/** Flips the switch and clicks Save. */
+async function switchAndSave() {
+  fireEvent.click(await enabledSwitch());
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+}
+
 /** The question over the Manage dialog. */
 async function prompt(): Promise<HTMLElement> {
   await waitFor(() => expect(screen.getAllByRole("dialog")).toHaveLength(2));
@@ -104,21 +112,51 @@ describe("ManageDeviceDialog", () => {
     }));
     vi.mocked(editDeviceDownloads).mockReset();
     vi.mocked(editDeviceDownloads).mockResolvedValue(true);
+    vi.mocked(autoDownloadNewTracks).mockResolvedValue(true);
     vi.mocked(listPairedDevices).mockResolvedValue([]);
     vi.mocked(revokePairedDevice).mockReset();
     vi.mocked(revokePairedDevice).mockResolvedValue(true);
   });
 
-  it("closes", () => {
+  it("cancels without saving the switch", async () => {
     const onClose = renderDialog();
-    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    fireEvent.click(await enabledSwitch());
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(onClose).toHaveBeenCalled();
+    expect(editDeviceDownloads).not.toHaveBeenCalled();
+  });
+
+  it("asks nothing until Save, which needs a change", async () => {
+    renderDialog();
+    const toggle = await enabledSwitch();
+    const save = screen.getByRole("button", { name: "Save" });
+    expect(save).toBeDisabled();
+    fireEvent.click(toggle);
+    expect(toggle).toBeChecked();
+    expect(save).toBeEnabled();
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
+    // Back as it was: nothing to save.
+    fireEvent.click(toggle);
+    expect(save).toBeDisabled();
+  });
+
+  it("closes once saved", async () => {
+    const onClose = renderDialog();
+    await switchAndSave();
+    fireEvent.click(
+      within(await prompt()).getByRole("button", {
+        name: "Download everything",
+      }),
+    );
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
   });
 
   it("leaves out downloads for a device that can't store any", () => {
     renderDialog({ ...phone, supportsDownloads: false });
     expect(screen.queryByRole("switch")).toBeNull();
     expect(screen.getByRole("button", { name: "Unpair…" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Close" })).toBeEnabled();
   });
 
   describe("unpairing", () => {
@@ -159,60 +197,91 @@ describe("ManageDeviceDialog", () => {
   });
 
   describe("switching on", () => {
-    it("names the size, free space and the tracks removed earlier", async () => {
+    it("downloads everything, removed tracks too", async () => {
       renderDialog();
-      fireEvent.click(await enabledSwitch());
+      await switchAndSave();
       const dialog = await prompt();
       expect(dialog).toHaveTextContent(
-        "120 tracks (6.2 GB) will download to Kitchen iPhone. It has 20 GB free.",
+        "Would you like to fully download your library now?",
       );
-      expect(dialog).toHaveTextContent(
-        "37 tracks you removed earlier will stay off this device.",
-      );
-      const include = within(dialog).getByRole("checkbox", {
-        name: "Include them too",
-      });
-      expect(include).not.toBeChecked();
-      fireEvent.click(within(dialog).getByRole("button", { name: "Turn on" }));
-      expect(editDeviceDownloads).toHaveBeenCalledWith("phone", {
-        op: "switchOn",
-        clearExclusions: false,
-      });
-    });
-
-    it("includes the removed tracks when asked", async () => {
-      renderDialog();
-      fireEvent.click(await enabledSwitch());
-      const dialog = await prompt();
+      expect(dialog).not.toHaveTextContent("removed earlier");
       fireEvent.click(
-        within(dialog).getByRole("checkbox", { name: "Include them too" }),
+        within(dialog).getByRole("button", { name: "Download everything" }),
       );
-      expect(dialog).toHaveTextContent("157 tracks (8.1 GB)");
-      fireEvent.click(within(dialog).getByRole("button", { name: "Turn on" }));
       expect(editDeviceDownloads).toHaveBeenCalledWith("phone", {
         op: "switchOn",
         clearExclusions: true,
       });
+      expect(autoDownloadNewTracks).not.toHaveBeenCalled();
     });
 
-    it("warns when it won't fit and leaves out the excluded line when none", async () => {
-      switchOn = { ...switchOn, excluded: 0 };
-      renderDialog({ ...phone, freeBytes: 1_000_000_000 });
-      fireEvent.click(await enabledSwitch());
+    it("leaves the library off the device when not now", async () => {
+      const onClose = renderDialog();
+      await switchAndSave();
       const dialog = await prompt();
-      expect(dialog).toHaveTextContent(
+      expect(
+        within(dialog)
+          .getAllByRole("button")
+          .map((button) => button.textContent),
+      ).toEqual(["Not now", "Download everything"]);
+      fireEvent.click(within(dialog).getByRole("button", { name: "Not now" }));
+      expect(autoDownloadNewTracks).toHaveBeenCalledWith("phone");
+      expect(editDeviceDownloads).not.toHaveBeenCalled();
+      await waitFor(() => expect(onClose).toHaveBeenCalled());
+    });
+
+    it("shows the storage it would take", async () => {
+      renderDialog({ ...phone, totalBytes: 128_000_000_000 });
+      await switchAndSave();
+      const bar = within(await prompt()).getByRole("list", {
+        name: "Device storage",
+      });
+      expect(
+        within(bar)
+          .getAllByRole("listitem")
+          .map((item) => item.textContent),
+      ).toEqual([
+        expect.stringMatching(/^Spiral 0/),
+        "To download 8.1 GB",
+        "Other 108 GB",
+        "Free after 11.9 GB",
+      ]);
+    });
+
+    it("leaves the bar out for a device that hasn't said its size", async () => {
+      renderDialog();
+      await switchAndSave();
+      expect(within(await prompt()).queryByRole("list")).toBeNull();
+    });
+
+    it("warns when it won't fit", async () => {
+      renderDialog({ ...phone, freeBytes: 1_000_000_000 });
+      await switchAndSave();
+      expect(await prompt()).toHaveTextContent(
         "That's more than the space Kitchen iPhone has free.",
       );
-      expect(within(dialog).queryByRole("checkbox")).toBeNull();
     });
 
-    it("does nothing when cancelled", async () => {
+    it("asks nothing when everything is already there", async () => {
+      switchOn = { ...switchOn, tracksWithExcluded: 0, bytesWithExcluded: 0 };
       renderDialog();
-      fireEvent.click(await enabledSwitch());
-      const dialog = await prompt();
-      fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      await switchAndSave();
+      expect(editDeviceDownloads).toHaveBeenCalledWith("phone", {
+        op: "switchOn",
+        clearExclusions: true,
+      });
+      expect(screen.getAllByRole("dialog")).toHaveLength(1);
+    });
+
+    it("goes back to the dialog when cancelled", async () => {
+      const onClose = renderDialog();
+      await switchAndSave();
+      await prompt();
+      fireEvent.keyDown(window, { key: "Escape" });
       expect(editDeviceDownloads).not.toHaveBeenCalled();
-      expect(screen.getByRole("switch")).not.toBeChecked();
+      // Still open, with the change unsaved.
+      expect(onClose).not.toHaveBeenCalled();
+      expect(screen.getByRole("switch")).toBeChecked();
     });
   });
 
@@ -223,9 +292,9 @@ describe("ManageDeviceDialog", () => {
 
     it("keeps downloaded files by default", async () => {
       renderDialog();
-      const toggle = await screen.findByRole("switch");
-      await waitFor(() => expect(toggle).toBeChecked());
-      fireEvent.click(toggle);
+      const toggle = await enabledSwitch();
+      expect(toggle).toBeChecked();
+      await switchAndSave();
       const dialog = await prompt();
       expect(dialog).toHaveTextContent(
         "What should happen to the tracks already on Kitchen iPhone?",
@@ -244,9 +313,9 @@ describe("ManageDeviceDialog", () => {
 
     it("can remove all", async () => {
       renderDialog();
-      const toggle = await screen.findByRole("switch");
-      await waitFor(() => expect(toggle).toBeChecked());
-      fireEvent.click(toggle);
+      const toggle = await enabledSwitch();
+      expect(toggle).toBeChecked();
+      await switchAndSave();
       const dialog = await prompt();
       fireEvent.click(
         within(dialog).getByRole("button", { name: "Remove all" }),
@@ -264,9 +333,11 @@ describe("ManageDeviceDialog", () => {
       message: "disk full",
     });
     renderDialog();
-    fireEvent.click(await enabledSwitch());
+    await switchAndSave();
     const dialog = await prompt();
-    fireEvent.click(within(dialog).getByRole("button", { name: "Turn on" }));
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Download everything" }),
+    );
     expect(await screen.findByRole("alert")).toHaveTextContent("disk full");
   });
 });
