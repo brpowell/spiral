@@ -427,6 +427,20 @@
   "device": {
     "lastSynced": "Last synced {{date}}",
     "neverSynced": "Not synced yet",
+    "storage": {
+      "label": "Device storage",
+      "spiral": "Spiral",
+      "other": "Other",
+      "free": "Free"
+    },
+    "manage": {
+      "button": "Manage",
+      "title": "Manage device",
+      "unpair": "Unpair…",
+      "unpairTitle": "Unpair this device?",
+      "unpairBody": "<name></name> will no longer be able to connect. To use it again, pair it again.",
+      "unpairConfirm": "Unpair"
+    },
     "downloads": {
       "unsupported": "This device doesn't support downloads.",
       "waiting": "Waiting for {{name}} to connect. Downloads show here once it does.",

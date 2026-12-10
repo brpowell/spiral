@@ -1,0 +1,9 @@
+.auto-download__error {
+  margin: 0.5rem 0 0;
+  color: var(--color-danger, #e55);
+  font-size: 0.85rem;
+}
+
+.auto-download__warning {
+  color: var(--color-alert-warning, var(--color-text-secondary));
+}

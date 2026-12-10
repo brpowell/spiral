@@ -1,8 +1,13 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { Button } from "@/components/common/Button/Button";
 import { DeviceDownloads } from "@/components/DeviceDownloads/DeviceDownloads";
-import { IconSmartphone } from "@/components/icons";
+import { DeviceStorageBar } from "@/components/DeviceStorageBar/DeviceStorageBar";
+import { IconSettings, IconSmartphone } from "@/components/icons";
+import { ManageDeviceDialog } from "@/components/ManageDeviceDialog/ManageDeviceDialog";
+import { useDeviceDownloads } from "@/hooks/useDeviceDownloads";
 import { useRelativeDate } from "@/hooks/useRelativeDate";
+import { deviceStorage } from "@/lib/devices/storage";
 import {
   useConnectedDevicesStore,
   useIsDeviceConnected,
@@ -16,8 +21,8 @@ import "./DeviceDetailView.css";
 
 /**
  * A paired device's page, where its relationship with this library is
- * managed: the device and when it last synced, then its downloads, or a line
- * saying it can't store any. Closes itself when the device disconnects or is
+ * managed: the device, when it last synced, its storage and a Manage dialog, then its
+ * downloads, or a line saying it can't store any. Closes itself when the device disconnects or is
  * revoked.
  *
  * The device chose its name, so it is only ever rendered as text.
@@ -31,6 +36,17 @@ export function DeviceDetailView({ deviceId }: { deviceId: string }) {
   const connected = useIsDeviceConnected(deviceId);
   const presenceLoaded = useConnectedDevicesStore((s) => s.loaded);
   const lastSynced = useRelativeDate(device?.lastSyncedAtMs);
+  const downloads = useDeviceDownloads(
+    device?.supportsDownloads ? deviceId : null,
+  );
+  const storage = useMemo(
+    () =>
+      device && downloads.loaded
+        ? deviceStorage(device, downloads.loaded.rows)
+        : null,
+    [device, downloads.loaded],
+  );
+  const [managing, setManaging] = useState(false);
   const closeDevice = useNavigationStore((s) => s.closeDevice);
   const scrollRef = useRef<HTMLDivElement>(null);
 
@@ -65,11 +81,31 @@ export function DeviceDetailView({ deviceId }: { deviceId: string }) {
                     })
                   : t("library:device.neverSynced")}
               </p>
+              {storage ? (
+                <DeviceStorageBar
+                  className="device-detail__storage"
+                  storage={storage}
+                />
+              ) : null}
+              <div className="detail-view__actions">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setManaging(true)}
+                >
+                  <IconSettings />
+                  {t("library:device.manage.button")}
+                </Button>
+              </div>
             </div>
           </section>
         </div>
         {device.supportsDownloads ? (
-          <DeviceDownloads device={device} scrollRef={scrollRef} />
+          <DeviceDownloads
+            device={device}
+            downloads={downloads}
+            scrollRef={scrollRef}
+          />
         ) : (
           <p className="device-detail__unsupported">
             {/* Until it first syncs, it hasn't said whether it can. */}
@@ -79,6 +115,12 @@ export function DeviceDetailView({ deviceId }: { deviceId: string }) {
           </p>
         )}
       </div>
+      <ManageDeviceDialog
+        open={managing}
+        onClose={() => setManaging(false)}
+        device={device}
+        downloads={downloads}
+      />
     </div>
   );
 }

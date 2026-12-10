@@ -1,18 +1,6 @@
-/* Below the device header: the controls in the page's padding, then the
-   tracks the full width of the view, like a detail view's. */
-.device-downloads__controls {
-  display: flex;
-  flex-direction: column;
-  gap: 1rem;
-  padding: 0 var(--main-content-padding-x) 1rem;
-}
-
 .device-downloads__error {
   margin: 0;
+  padding: 0 var(--main-content-padding-x) 1rem;
   color: var(--color-danger, #e55);
   font-size: 0.85rem;
-}
-
-.device-downloads__warning {
-  color: var(--color-alert-warning, var(--color-text-secondary));
 }

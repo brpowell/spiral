@@ -90,6 +90,7 @@ const phone: PairedDevice = {
   lastSyncedRev: null,
   supportsDownloads: false,
   freeBytes: null,
+  totalBytes: null,
 };
 
 /** Closes that leave a result; the rest go back to step 1 or close. */

@@ -92,7 +92,7 @@ plays to its end), one pass:
 1. Records files that finished (`recordDownload`), then deletes the file each one replaced.
 2. Once per launch, deletes files in the downloads folder that `heldFiles()` doesn't list.
 3. Records pending removals (`recordRemoval`), then deletes their files.
-4. Says hello (`supports_downloads: true`, `free_bytes`), reports the held set
+4. Says hello (`supports_downloads: true`, `free_bytes`, `total_bytes`), reports the held set
    (`PUT /v1/devices/self/downloads`: a delta with the set's hash, or the whole set when the host
    answers `inventory_needed`), PATCHes plan edits made here, then GETs the plan with
    `If-None-Match`. The held set goes first, so a switch-off with Keep pins what the phone holds.

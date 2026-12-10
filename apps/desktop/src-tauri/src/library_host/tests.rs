@@ -517,6 +517,7 @@ async fn revoke_goes_through_the_one_shared_store() {
             last_synced_rev: None,
             supports_downloads: false,
             free_bytes: None,
+            total_bytes: None,
         }]
     );
     let auth = DeviceAuth::new(Arc::clone(&store));
@@ -547,10 +548,13 @@ async fn the_device_page_reads_and_edits_downloads_through_the_store() {
     let fx = Fixture::new("downloads");
     let store = fx.host.devices().await.unwrap();
     let id = store.issue("iPhone", None).unwrap().device.id;
-    store.store_hello(&id, true, Some(5_000)).unwrap();
+    store
+        .store_hello(&id, true, Some(5_000), Some(9_000))
+        .unwrap();
     let listed = fx.host.list_devices().await.unwrap();
     assert!(listed[0].supports_downloads);
     assert_eq!(listed[0].free_bytes, Some(5_000));
+    assert_eq!(listed[0].total_bytes, Some(9_000));
 
     let (plan, held) = fx.host.download_state(id.clone()).await.unwrap().unwrap();
     assert!(!plan.auto);

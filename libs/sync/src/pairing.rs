@@ -654,6 +654,9 @@ pub struct DeviceHello {
     /// Free space for downloads on the device, in bytes, when it knows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub free_bytes: Option<u64>,
+    /// The size of the device's storage, in bytes, when it knows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_bytes: Option<u64>,
 }
 
 /// The body of `POST /v1/devices/self/reconnect`, sent with the device's

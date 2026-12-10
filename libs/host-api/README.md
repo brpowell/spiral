@@ -379,9 +379,9 @@ every 10 s (`HostLimits::rename_interval`): a change sooner is 429 with `Retry-A
 dropped, and the name it sends on its next connection wins. The name it has already is always
 204.
 
-The hello may also say `"supports_downloads": true` and `"free_bytes": N`. The host stores them
-in `devices.db` whatever happens to the name, 429 included, for its device page. Leaving them out
-means no downloads and unknown free space.
+The hello may also say `"supports_downloads": true`, `"free_bytes": N` and
+`"total_bytes": N` (the size of its storage). The host stores them in `devices.db` whatever happens to the name, 429 included, for its device page. Leaving them out
+means no downloads and unknown storage.
 
 ### Reporting a sync
 

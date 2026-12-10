@@ -44,6 +44,8 @@ export interface PairedDevice {
   supportsDownloads: boolean;
   /** Free space for downloads in bytes, as its last hello said. */
   freeBytes: number | null;
+  /** The size of its storage in bytes, as its last hello said. */
+  totalBytes: number | null;
 }
 
 /**

@@ -143,7 +143,7 @@ fn inventory(tracks: &[(&str, &str)]) -> Value {
 async fn the_hello_stores_the_download_fields() {
     let host = host();
     let phone = host.devices.issue("Phone", None).unwrap();
-    let hello = json!({ "device_name": "Phone", "supports_downloads": true, "free_bytes": 1234 });
+    let hello = json!({ "device_name": "Phone", "supports_downloads": true, "free_bytes": 1234, "total_bytes": 5678 });
     let response = send(
         &host.app,
         "PUT",
@@ -156,6 +156,7 @@ async fn the_hello_stores_the_download_fields() {
     let device = &host.devices.list().unwrap()[0];
     assert!(device.supports_downloads);
     assert_eq!(device.free_bytes, Some(1234));
+    assert_eq!(device.total_bytes, Some(5678));
 
     // An older client leaves them out.
     let hello = json!({ "device_name": "Phone" });
@@ -170,6 +171,7 @@ async fn the_hello_stores_the_download_fields() {
     let device = &host.devices.list().unwrap()[0];
     assert!(!device.supports_downloads);
     assert_eq!(device.free_bytes, None);
+    assert_eq!(device.total_bytes, None);
 }
 
 #[tokio::test]

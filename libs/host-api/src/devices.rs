@@ -46,7 +46,7 @@ use tokio::sync::watch;
 pub const DEVICES_FILE: &str = "devices.db";
 
 /// The schema version this build writes, in `PRAGMA user_version`.
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 /// `install_id` is the id a device sends when it pairs, so it can pair
 /// again in place.
@@ -61,7 +61,8 @@ CREATE TABLE devices (
     last_synced_at_ms INTEGER,
     last_synced_rev INTEGER,
     supports_downloads INTEGER NOT NULL DEFAULT 0,
-    free_bytes INTEGER
+    free_bytes INTEGER,
+    total_bytes INTEGER
 );
 CREATE UNIQUE INDEX devices_install_id ON devices (install_id)
     WHERE install_id IS NOT NULL;
@@ -109,6 +110,11 @@ ALTER TABLE devices ADD COLUMN supports_downloads INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE devices ADD COLUMN free_bytes INTEGER;
 ";
 
+/// Version 3 to 4: the size of each device's storage, as its hello says.
+const MIGRATE_3_TO_4: &str = "
+ALTER TABLE devices ADD COLUMN total_bytes INTEGER;
+";
+
 /// How stale a device's stored last-seen time may get. Requests within
 /// this of the last write don't write again.
 const LAST_SEEN_EVERY: Duration = Duration::from_secs(60);
@@ -143,6 +149,8 @@ pub struct PairedDevice {
     pub supports_downloads: bool,
     /// Free space for downloads its last hello reported, in bytes.
     pub free_bytes: Option<u64>,
+    /// The size of its storage its last hello reported, in bytes.
+    pub total_bytes: Option<u64>,
 }
 
 /// A device just added, with its token. The token exists only here: hand it
@@ -424,6 +432,7 @@ impl DeviceStore {
             last_synced_rev: None,
             supports_downloads: false,
             free_bytes: None,
+            total_bytes: None,
         };
         let install_id = install_id.map(DeviceInstallId::as_str);
         if replacing.is_some() {
@@ -433,7 +442,7 @@ impl DeviceStore {
             conn.execute(
                 "UPDATE devices SET name = ?2, token_sha256 = ?3, created_at_ms = ?4, \
                  last_seen_at_ms = ?4, last_synced_at_ms = NULL, last_synced_rev = NULL, \
-                 supports_downloads = 0, free_bytes = NULL \
+                 supports_downloads = 0, free_bytes = NULL, total_bytes = NULL \
                  WHERE id = ?1",
                 params![device.id, device.name, &hash[..], device.created_at_ms],
             )?;
@@ -554,7 +563,7 @@ impl DeviceStore {
         let conn = self.conn();
         let mut statement = conn.prepare(
             "SELECT id, name, created_at_ms, last_seen_at_ms, last_synced_at_ms, \
-             last_synced_rev, supports_downloads, free_bytes \
+             last_synced_rev, supports_downloads, free_bytes, total_bytes \
              FROM devices ORDER BY created_at_ms, id",
         )?;
         let devices = statement
@@ -568,6 +577,7 @@ impl DeviceStore {
                     last_synced_rev: row.get(5)?,
                     supports_downloads: row.get(6)?,
                     free_bytes: row.get(7)?,
+                    total_bytes: row.get(8)?,
                 })
             })?
             .collect::<Result<_, _>>()?;
@@ -630,7 +640,7 @@ impl DeviceStore {
     }
 
     /// Stores what a device's hello ([`DeviceHello`](spiral_sync::DeviceHello))
-    /// says about downloads. `None` if there is no such device; otherwise
+    /// says about downloads and storage. `None` if there is no such device; otherwise
     /// whether anything changed, which counts as a change for
     /// [`subscribe`](Self::subscribe).
     pub fn store_hello(
@@ -638,25 +648,32 @@ impl DeviceStore {
         device_id: &str,
         supports_downloads: bool,
         free_bytes: Option<u64>,
+        total_bytes: Option<u64>,
     ) -> Result<Option<bool>, DeviceStoreError> {
         let conn = self.conn();
-        let free_bytes = free_bytes.map(|b| i64::try_from(b).unwrap_or(i64::MAX));
-        let current: Option<(bool, Option<i64>)> = conn
+        let stored = |b: u64| i64::try_from(b).unwrap_or(i64::MAX);
+        let hello = (
+            supports_downloads,
+            free_bytes.map(stored),
+            total_bytes.map(stored),
+        );
+        let current: Option<(bool, Option<i64>, Option<i64>)> = conn
             .query_row(
-                "SELECT supports_downloads, free_bytes FROM devices WHERE id = ?1",
+                "SELECT supports_downloads, free_bytes, total_bytes FROM devices WHERE id = ?1",
                 [device_id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?;
         let Some(current) = current else {
             return Ok(None);
         };
-        if current == (supports_downloads, free_bytes) {
+        if current == hello {
             return Ok(Some(false));
         }
         conn.execute(
-            "UPDATE devices SET supports_downloads = ?2, free_bytes = ?3 WHERE id = ?1",
-            params![device_id, supports_downloads, free_bytes],
+            "UPDATE devices SET supports_downloads = ?2, free_bytes = ?3, total_bytes = ?4 \
+             WHERE id = ?1",
+            params![device_id, hello.0, hello.1, hello.2],
         )?;
         drop(conn);
         self.changed();
@@ -804,10 +821,15 @@ fn migrate(conn: &Connection, path: &Path) -> Result<(), DeviceStoreError> {
             })?;
             Ok(())
         }
-        1 | 2 => {
+        1..=3 => {
             let from_1 = if version == 1 { MIGRATE_1_TO_2 } else { "" };
+            let (from_2, downloads) = if version <= 2 {
+                (MIGRATE_2_TO_3, DOWNLOADS_SCHEMA)
+            } else {
+                ("", "")
+            };
             conn.execute_batch(&format!(
-                "BEGIN IMMEDIATE; {from_1} {MIGRATE_2_TO_3} {DOWNLOADS_SCHEMA} \
+                "BEGIN IMMEDIATE; {from_1} {from_2} {downloads} {MIGRATE_3_TO_4} \
                  PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
             ))
             .inspect_err(|_| {
@@ -1110,6 +1132,7 @@ mod tests {
                 last_synced_rev: None,
                 supports_downloads: false,
                 free_bytes: None,
+                total_bytes: None,
             }]
         );
         assert_eq!(store.device_for_token_hash(&hash).as_deref(), Some("old"));
@@ -1169,6 +1192,7 @@ mod tests {
                 last_synced_rev: Some(8),
                 supports_downloads: false,
                 free_bytes: None,
+                total_bytes: None,
             }]
         );
         assert_eq!(
@@ -1180,7 +1204,7 @@ mod tests {
             Some(spiral_sync::HeldSet::new())
         );
         assert_eq!(
-            store.store_hello("old", true, Some(42)).unwrap(),
+            store.store_hello("old", true, Some(42), Some(64)).unwrap(),
             Some(true)
         );
         // Reopened, it is at the latest version and keeps what was stored.
@@ -1189,6 +1213,34 @@ mod tests {
         let device = &store.list().unwrap()[0];
         assert!(device.supports_downloads);
         assert_eq!(device.free_bytes, Some(42));
+        assert_eq!(device.total_bytes, Some(64));
+    }
+
+    #[test]
+    fn a_version_3_database_gains_the_storage_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = {
+            let store = DeviceStore::open(dir.path()).unwrap();
+            let id = store.issue("Phone", None).unwrap().device.id;
+            store.store_hello(&id, true, Some(42), Some(64)).unwrap();
+            store
+                .conn()
+                .execute_batch(
+                    "ALTER TABLE devices DROP COLUMN total_bytes; PRAGMA user_version = 3;",
+                )
+                .unwrap();
+            id
+        };
+
+        let store = DeviceStore::open(dir.path()).unwrap();
+        let device = &store.list().unwrap()[0];
+        assert_eq!(device.free_bytes, Some(42));
+        assert_eq!(device.total_bytes, None);
+        assert_eq!(
+            store.store_hello(&id, true, Some(42), Some(64)).unwrap(),
+            Some(true)
+        );
+        assert_eq!(store.list().unwrap()[0].total_bytes, Some(64));
     }
 
     #[test]
@@ -1198,16 +1250,21 @@ mod tests {
         let id = store.issue("Phone", None).unwrap().device.id;
         let mut changes = store.subscribe();
         changes.mark_unchanged();
-        assert_eq!(store.store_hello(&id, false, None).unwrap(), Some(false));
+        assert_eq!(
+            store.store_hello(&id, false, None, None).unwrap(),
+            Some(false)
+        );
         assert!(!changes.has_changed().unwrap());
         assert_eq!(
-            store.store_hello(&id, true, Some(u64::MAX)).unwrap(),
+            store
+                .store_hello(&id, true, Some(u64::MAX), Some(1))
+                .unwrap(),
             Some(true)
         );
         assert!(changes.has_changed().unwrap());
         // Past what SQLite holds, it is stored as the most it can.
         assert_eq!(store.list().unwrap()[0].free_bytes, Some(i64::MAX as u64));
-        assert_eq!(store.store_hello("nobody", true, None).unwrap(), None);
+        assert_eq!(store.store_hello("nobody", true, None, None).unwrap(), None);
     }
 
     #[tokio::test]

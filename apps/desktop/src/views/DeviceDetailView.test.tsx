@@ -1,4 +1,4 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   resetConnectedDevicesForTests,
@@ -33,6 +33,7 @@ const phone: PairedDevice = {
   lastSyncedRev: 5,
   supportsDownloads: false,
   freeBytes: null,
+  totalBytes: null,
 };
 
 function showDevices(devices: PairedDevice[], connected: string[] = ["phone"]) {
@@ -105,6 +106,64 @@ describe("DeviceDetailView", () => {
       "phone",
       expect.objectContaining({ status: null }),
     );
+  });
+
+  it("shows the device's storage once its downloads load", async () => {
+    vi.mocked(getDeviceDownloads).mockResolvedValueOnce({
+      auto: false,
+      counts: {
+        downloaded: 1,
+        queued: 0,
+        removing: 0,
+        outOfDate: 0,
+        notDownloaded: 0,
+      },
+      total: 1,
+      pages: [
+        {
+          offset: 0,
+          tracks: [
+            {
+              id: "a",
+              title: "Song",
+              artist: null,
+              album: null,
+              fileSize: 8_000_000_000,
+              status: "downloaded",
+            },
+          ],
+        },
+      ],
+      switchOn: {
+        excluded: 0,
+        tracks: 0,
+        bytes: 0,
+        tracksWithExcluded: 0,
+        bytesWithExcluded: 0,
+      },
+    });
+    showDevices([
+      {
+        ...phone,
+        supportsDownloads: true,
+        totalBytes: 128_000_000_000,
+        freeBytes: 20_000_000_000,
+      },
+    ]);
+    render(<DeviceDetailView deviceId="phone" />);
+    expect(
+      await screen.findByRole("list", { name: "Device storage" }),
+    ).toHaveTextContent("Spiral 8 GBOther 100 GBFree 20 GB");
+  });
+
+  it("opens the Manage dialog", async () => {
+    showDevices([phone]);
+    render(<DeviceDetailView deviceId="phone" />);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Manage" }));
+    expect(
+      await screen.findByRole("dialog", { name: "Manage device" }),
+    ).toBeInTheDocument();
   });
 
   it("closes when the device is revoked", () => {

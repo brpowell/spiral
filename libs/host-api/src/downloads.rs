@@ -560,7 +560,7 @@ mod tests {
         store
             .report_held(&id, &inventory(&[("a", "1"), ("b", "1")]))
             .unwrap();
-        store.store_hello(&id, true, Some(5)).unwrap();
+        store.store_hello(&id, true, Some(5), Some(9)).unwrap();
         let plan = store.download_plan(&id).unwrap().unwrap();
 
         let again = store.issue("Phone", Some(&install)).unwrap();
@@ -575,6 +575,7 @@ mod tests {
         let listed = &store.list().unwrap()[0];
         assert!(!listed.supports_downloads);
         assert_eq!(listed.free_bytes, None);
+        assert_eq!(listed.total_bytes, None);
     }
 
     #[test]

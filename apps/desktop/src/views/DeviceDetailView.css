@@ -12,6 +12,18 @@
     text-align: center;
   }
 
+  .device-detail__meta {
+    width: 100%;
+  }
+
+  .device-detail__storage {
+    margin-inline: auto;
+  }
+
+  .device-detail__storage .segmented-bar__key {
+    justify-content: center;
+  }
+
   .device-detail__tile {
     width: min(220px, 70vw);
   }
@@ -52,6 +64,11 @@
   margin: 0;
   font-size: 0.9rem;
   color: var(--color-text-secondary);
+}
+
+.device-detail__storage {
+  max-width: 28rem;
+  margin-top: 1rem;
 }
 
 .device-detail__unsupported {

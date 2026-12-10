@@ -185,6 +185,8 @@ pub struct PairedDeviceInfo {
     pub supports_downloads: bool,
     /// Free space for downloads, in bytes, as its last hello said.
     pub free_bytes: Option<u64>,
+    /// The size of its storage, in bytes, as its last hello said.
+    pub total_bytes: Option<u64>,
 }
 
 impl From<PairedDevice> for PairedDeviceInfo {
@@ -198,6 +200,7 @@ impl From<PairedDevice> for PairedDeviceInfo {
             last_synced_rev: device.last_synced_rev,
             supports_downloads: device.supports_downloads,
             free_bytes: device.free_bytes,
+            total_bytes: device.total_bytes,
         }
     }
 }

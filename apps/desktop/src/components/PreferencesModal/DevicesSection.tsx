@@ -51,7 +51,7 @@ export function DevicesSection() {
   const [devices, setDevices] = useState<PairedDevice[] | null>(null);
   const [toggling, setToggling] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [revoking, setRevoking] = useState<PairedDevice | null>(null);
+  const [unpairing, setUnpairing] = useState<PairedDevice | null>(null);
   const running = status?.running ?? false;
   const starting =
     status != null && status.enabled && !status.running && !status.error;
@@ -129,11 +129,11 @@ export function DevicesSection() {
     }
   };
 
-  const confirmRevoke = async () => {
-    if (!revoking) return;
+  const confirmUnpair = async () => {
+    if (!unpairing) return;
     setError(null);
     try {
-      await revokePairedDevice(revoking.id);
+      await revokePairedDevice(unpairing.id);
       await loadDevices();
     } catch (err) {
       setError(describeDevicesCommandError(err));
@@ -186,9 +186,9 @@ export function DevicesSection() {
               <DeviceRow
                 key={device.id}
                 device={device}
-                onRevoke={() => {
+                onUnpair={() => {
                   setError(null);
-                  setRevoking(device);
+                  setUnpairing(device);
                 }}
               />
             ))}
@@ -203,18 +203,18 @@ export function DevicesSection() {
       ) : null}
 
       <AlertConfirmation
-        open={revoking != null}
-        onClose={() => setRevoking(null)}
-        title={t("preferences:devices.revokeTitle")}
-        confirmLabel={t("preferences:devices.revokeConfirm")}
-        onConfirm={confirmRevoke}
+        open={unpairing != null}
+        onClose={() => setUnpairing(null)}
+        title={t("preferences:devices.unpairTitle")}
+        confirmLabel={t("preferences:devices.unpairConfirm")}
+        onConfirm={confirmUnpair}
       >
         <p>
           <Trans
             t={t}
-            i18nKey="preferences:devices.revokeBody"
+            i18nKey="preferences:devices.unpairBody"
             components={{
-              name: <DeviceName name={revoking?.name ?? ""} truncate />,
+              name: <DeviceName name={unpairing?.name ?? ""} truncate />,
             }}
           />
         </p>
@@ -223,13 +223,13 @@ export function DevicesSection() {
   );
 }
 
-/** One paired device: its name, whether it's connected or when last seen, and Revoke. */
+/** One paired device: its name, whether it's connected or when last seen, and Unpair. */
 function DeviceRow({
   device,
-  onRevoke,
+  onUnpair,
 }: {
   device: PairedDevice;
-  onRevoke: () => void;
+  onUnpair: () => void;
 }) {
   const { t } = useTranslation("preferences");
   const connected = useIsDeviceConnected(device.id);
@@ -264,10 +264,10 @@ function DeviceRow({
       <Button
         size="sm"
         variant="secondary"
-        aria-label={t("preferences:devices.revokeAria", { name: device.name })}
-        onClick={onRevoke}
+        aria-label={t("preferences:devices.unpairAria", { name: device.name })}
+        onClick={onUnpair}
       >
-        {t("preferences:devices.revoke")}
+        {t("preferences:devices.unpair")}
       </Button>
     </li>
   );

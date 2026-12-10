@@ -632,11 +632,12 @@ final class DownloadEngineTests: XCTestCase {
     }
 
     func testTheHelloSaysDownloadsAreSupported() throws {
-        let body = try JSONEncoder().encode(DeviceHello(deviceName: "Phone", freeBytes: 42))
+        let body = try JSONEncoder().encode(DeviceHello(deviceName: "Phone", freeBytes: 42, totalBytes: 64))
         let json = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
         XCTAssertEqual(json["device_name"] as? String, "Phone")
         XCTAssertEqual(json["supports_downloads"] as? Bool, true)
         XCTAssertEqual(json["free_bytes"] as? Int, 42)
+        XCTAssertEqual(json["total_bytes"] as? Int, 64)
     }
 }
 

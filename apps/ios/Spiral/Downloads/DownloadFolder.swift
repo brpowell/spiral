@@ -63,6 +63,13 @@ struct DownloadFolder: Sendable {
         return values?.volumeAvailableCapacityForImportantUsage.flatMap { $0 >= 0 ? UInt64($0) : nil }
     }
 
+    /// The size of the volume downloads are on, in bytes, or nil if iOS can't
+    /// say.
+    func totalBytes() -> UInt64? {
+        let values = try? URL.applicationSupportDirectory.resourceValues(forKeys: [.volumeTotalCapacityKey])
+        return values?.volumeTotalCapacity.flatMap { $0 > 0 ? UInt64($0) : nil }
+    }
+
     // MARK: Incoming
 
     /// What a finished download is for, saved beside it in its folder in
