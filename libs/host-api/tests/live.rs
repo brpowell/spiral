@@ -272,3 +272,19 @@ async fn an_open_channel_keeps_its_connection_slot() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn a_device_says_how_far_its_sync_is() {
+    let host = Host::start(ServeConfig::default()).await;
+    let phone = host.devices.issue("iPhone", None).unwrap();
+    let mut socket = host.open(&phone.token).await.unwrap();
+    let mut changes = host.devices.sync_progress().subscribe();
+    let report = Message::Text(r#"{"v":1,"type":"sync","percent":42}"#.into());
+    socket.send(report).await.unwrap();
+    let id = phone.device.id.as_str();
+    tokio::time::timeout(SOON, changes.wait_for(|syncing| syncing.contains_key(id)))
+        .await
+        .expect("the report")
+        .unwrap();
+    assert_eq!(host.devices.sync_progress().syncing()[id], 42);
+}

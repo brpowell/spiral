@@ -38,6 +38,14 @@ private final class FakeSocket: LiveSocket, @unchecked Sendable {
 
     func ping(within timeout: Duration) async -> Bool { answers }
 
+    /// What this end sent.
+    var sent: [LiveMessage] { lock.withLock { _sent } }
+    private var _sent: [LiveMessage] = []
+
+    func send(_ message: LiveMessage) async {
+        lock.withLock { _sent.append(message) }
+    }
+
     func close() async {
         lock.withLock { _closed = true }
         drop()
@@ -268,5 +276,26 @@ final class LiveConnectionTests: XCTestCase {
         // As in `libs/sync/src/live.rs`.
         let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(LiveMessage.subscribe)) as? NSDictionary
         XCTAssertEqual(json, ["v": 1, "type": "subscribe", "types": [String]()])
+    }
+
+    func testASyncIsWhatTheHostReads() throws {
+        func json(_ message: LiveMessage) throws -> NSDictionary? {
+            try JSONSerialization.jsonObject(with: JSONEncoder().encode(message)) as? NSDictionary
+        }
+        XCTAssertEqual(try json(.sync(percent: 42)), ["v": 1, "type": "sync", "percent": 42])
+        XCTAssertEqual(try json(.sync(percent: nil)), ["v": 1, "type": "sync", "percent": NSNull()])
+    }
+
+    func testTheHostHearsHowFarASyncIs() async throws {
+        live.syncPercent = 10
+        live.isForeground = true
+        await until("the sync under way") { self.host.sockets.first?.sent == [.sync(percent: 10)] }
+
+        live.syncPercent = 60
+        live.syncPercent = 60
+        live.syncPercent = nil
+        await until("its end") {
+            self.host.sockets.first?.sent == [.sync(percent: 10), .sync(percent: 60), .sync(percent: nil)]
+        }
     }
 }

@@ -644,6 +644,7 @@ async fn device_live(
     if !hold.is_holding() {
         return Err(ApiError::NotFound);
     }
+    let sync = devices.sync_progress().reporter(&device.device_id);
     Ok(upgrade
         .max_message_size(live::MAX_MESSAGE_BYTES)
         .max_frame_size(live::MAX_MESSAGE_BYTES)
@@ -655,7 +656,7 @@ async fn device_live(
                     None => std::future::pending().await,
                 }
             };
-            live::run(socket, hold, presence, stopping).await;
+            live::run(socket, hold, presence, sync, stopping).await;
         }))
 }
 

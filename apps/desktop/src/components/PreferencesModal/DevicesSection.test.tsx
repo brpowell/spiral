@@ -139,7 +139,7 @@ describe("DevicesSection", () => {
     tauri.getLibraryHostStatus.mockResolvedValue(off);
     tauri.listPairedDevices.mockResolvedValue([]);
     tauri.revokePairedDevice.mockResolvedValue(true);
-    tauri.getConnectedDevices.mockResolvedValue({ connected: [] });
+    tauri.getConnectedDevices.mockResolvedValue({ connected: [], syncing: {} });
     resetConnectedDevicesForTests();
     closeConnectDevice();
   });
@@ -320,7 +320,10 @@ describe("DevicesSection", () => {
 
   it("lights up a connected device and says so", async () => {
     tauri.listPairedDevices.mockResolvedValue([phone, neverSeen]);
-    tauri.getConnectedDevices.mockResolvedValue({ connected: ["dev-1"] });
+    tauri.getConnectedDevices.mockResolvedValue({
+      connected: ["dev-1"],
+      syncing: {},
+    });
     await renderSection();
     const list = await screen.findByRole("list", { name: "Paired devices" });
     const [ipadRow, phoneRow] = within(list).getAllByRole("listitem");
@@ -339,7 +342,7 @@ describe("DevicesSection", () => {
     const loads = tauri.listPairedDevices.mock.calls.length;
     const handler = events.handlers.get("library-host://presence");
     if (!handler) throw new Error("not listening for presence");
-    act(() => handler({ payload: { connected: [] } }));
+    act(() => handler({ payload: { connected: [], syncing: {} } }));
     expect(phoneRow).toHaveTextContent(/Last seen Mar 4, 2026/);
     expect(
       within(phoneRow).queryByTestId("device-connected-light"),

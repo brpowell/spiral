@@ -55,6 +55,8 @@ export interface PairedDevice {
 export interface ConnectedDevices {
   /** Device ids, sorted. */
   connected: string[];
+  /** Those syncing, by id: how far along, 0 to 100. */
+  syncing: Record<string, number>;
 }
 
 /**

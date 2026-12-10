@@ -4,6 +4,7 @@
 //! Its messages are in [`spiral_sync`]'s `live` module.
 
 use crate::presence::PresenceHold;
+use crate::sync_progress::SyncReporter;
 use axum::extract::ws::{close_code, CloseFrame, Message};
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use spiral_sync::DeviceMessage;
@@ -42,11 +43,13 @@ enum End {
 
 /// Runs a device's channel until either end closes it, with `hold` keeping
 /// the device connected meanwhile. `presence` is a subscription taken before
-/// `hold`, so a revoke in between isn't missed.
+/// `hold`, so a revoke in between isn't missed. What the device says of its
+/// syncs goes to `sync`.
 pub(crate) async fn run<S, E>(
     mut socket: S,
     hold: PresenceHold,
     mut presence: watch::Receiver<BTreeSet<String>>,
+    sync: SyncReporter,
     stopping: impl Future<Output = ()>,
 ) where
     S: Stream<Item = Result<Message, E>> + Sink<Message, Error = E> + Unpin,
@@ -69,7 +72,7 @@ pub(crate) async fn run<S, E>(
                     heard = Instant::now();
                     unanswered = 0;
                     if let Message::Text(text) = message {
-                        received(&text);
+                        received(&text, &sync);
                     }
                 }
                 Some(Err(e)) => {
@@ -92,6 +95,8 @@ pub(crate) async fn run<S, E>(
             () = &mut stopping => break End::Stopping,
         }
     };
+    // A sync shows only while the device can be heard.
+    drop(sync);
     tracing::debug!(?end, "a device's live channel ended");
     let code = match end {
         End::Closed => {
@@ -120,12 +125,13 @@ pub(crate) async fn run<S, E>(
     let _ = tokio::time::timeout(SEND_TIMEOUT, goodbye).await;
 }
 
-fn received(text: &str) {
+fn received(text: &str, sync: &SyncReporter) {
     match DeviceMessage::parse(text) {
         // The host has nothing to send yet, whatever the device asks for.
         Ok(Some(DeviceMessage::Subscribe { types })) => {
             tracing::debug!(?types, "a device subscribed");
         }
+        Ok(Some(DeviceMessage::Sync { percent })) => sync.report(percent),
         Ok(_) => tracing::debug!("ignored a live message of an unknown kind"),
         Err(e) => tracing::debug!(error = %e, "ignored a malformed live message"),
     }
@@ -135,6 +141,7 @@ fn received(text: &str) {
 mod tests {
     use super::*;
     use crate::presence::{DevicePresence, IDLE_WINDOW};
+    use crate::sync_progress::SyncProgress;
     use futures_channel::mpsc;
     use std::convert::Infallible;
     use std::pin::Pin;
@@ -182,15 +189,26 @@ mod tests {
 
     impl Device {
         fn connect(presence: &DevicePresence) -> Device {
+            Device::connect_reporting(presence, &SyncProgress::default())
+        }
+
+        fn connect_reporting(presence: &DevicePresence, progress: &SyncProgress) -> Device {
             presence.touch("phone");
             let changes = presence.subscribe();
             let hold = presence.hold("phone");
             let (to_host, incoming) = mpsc::unbounded();
             let (outgoing, from_host) = mpsc::unbounded();
             let (stop, stopped) = oneshot::channel::<()>();
-            let task = tokio::spawn(run(Pipe { incoming, outgoing }, hold, changes, async {
-                let _ = stopped.await;
-            }));
+            let sync = progress.reporter("phone");
+            let task = tokio::spawn(run(
+                Pipe { incoming, outgoing },
+                hold,
+                changes,
+                sync,
+                async {
+                    let _ = stopped.await;
+                },
+            ));
             Device {
                 to_host,
                 from_host,
@@ -376,6 +394,28 @@ mod tests {
         phone.stop.take().unwrap().send(()).unwrap();
         assert_eq!(phone.close_code().await, close_code::AWAY);
         assert!(!connected(&presence));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_sync_shows_until_it_or_the_channel_ends() {
+        let presence = DevicePresence::default();
+        let progress = SyncProgress::default();
+        let phone = Device::connect_reporting(&presence, &progress);
+        let say = |text: &str| phone.send(Message::Text(text.into()));
+
+        say(r#"{"v":1,"type":"sync","percent":42}"#);
+        settle().await;
+        assert_eq!(progress.syncing()["phone"], 42);
+        say(r#"{"v":1,"type":"sync","percent":null}"#);
+        settle().await;
+        assert!(progress.syncing().is_empty());
+
+        say(r#"{"v":1,"type":"sync","percent":7}"#);
+        settle().await;
+        assert_eq!(progress.syncing()["phone"], 7);
+        phone.send(Message::Close(None));
+        settle().await;
+        assert!(progress.syncing().is_empty());
     }
 
     #[tokio::test(start_paused = true)]

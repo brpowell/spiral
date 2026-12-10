@@ -427,6 +427,7 @@
   "device": {
     "lastSynced": "Last synced {{date}}",
     "neverSynced": "Not synced yet",
+    "syncing": "Syncing… {{percent}}%",
     "storage": {
       "label": "Device storage",
       "spiral": "Spiral",

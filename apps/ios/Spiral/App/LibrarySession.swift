@@ -71,6 +71,7 @@ final class LibrarySession {
     private var artworkComplete = false
     private var closed = false
     private let paths = NWPathMonitor()
+    @ObservationIgnored private var syncProgress = SyncProgress()
     /// Progress and ends of downloads, in the order the session told them.
     private let downloadUpdates: AsyncStream<DownloadUpdate>.Continuation
 
@@ -131,12 +132,14 @@ final class LibrarySession {
         self.live = live
         lastSynced = UserDefaults.standard.object(forKey: Self.lastSyncedKey) as? Date
         library.start()
+        reportSyncProgress()
         // A refused token while streaming: a sync confirms it and shows the
         // removed state, as when a sync finds it first.
         player.onUnauthorized = { [weak self] in Task { await self?.sync() } }
         player.onPlayingChanged = { live.isPlaying = $0 }
         // A refused token on the live channel: the same.
         live.onRefused = { [weak self] in Task { await self?.sync() } }
+        live.onStateChanged = { [weak self] in self?.keepAwake() }
         live.onClosing = { Self.finishInBackground($0) }
         paths.pathUpdateHandler = { _ in Task { @MainActor in live.nudge() } }
         paths.start(queue: .main)
@@ -168,6 +171,33 @@ final class LibrarySession {
                 }
             }
         }
+    }
+
+    /// Tells the host how far along the sync is, now and, at most twice a
+    /// second, whenever that changes.
+    private func reportSyncProgress() {
+        guard !closed else { return }
+        let work = withObservationTracking {
+            SyncProgress.Work(
+                // Fetched and applied, then the download plan.
+                catalog: running == nil ? nil : status == .syncing ? 0 : 0.5,
+                covers: artworkProgress,
+                downloads: downloadsModel.batchProgress)
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(500))
+                self?.reportSyncProgress()
+            }
+        }
+        live.syncPercent = syncProgress.update(work)
+        keepAwake()
+    }
+
+    /// Keeps the phone from locking itself during a sync, which would suspend
+    /// the app. Not while the host is away: a sync may wait for it for hours.
+    private func keepAwake() {
+        UIApplication.shared.isIdleTimerDisabled =
+            !closed && live.syncPercent != nil && live.state == .connected
     }
 
     /// The same host with new addresses (a reconnect).
@@ -252,6 +282,7 @@ final class LibrarySession {
     /// it; what's already on disk isn't fetched again.
     private func prefetchArtwork() {
         prefetch?.cancel()
+        artworkProgress = nil
         artworkComplete = false
         let replica = replica
         let artwork = artwork
@@ -262,6 +293,8 @@ final class LibrarySession {
             else { return }
             await artwork.prune(keeping: Set(hashes))
             let complete = await artwork.prefetch(hashes) { done, total in
+                // A newer prefetch has its own progress.
+                guard !Task.isCancelled else { return }
                 self?.artworkProgress = ArtworkProgress(done: done, total: total)
             }
             guard let self, !Task.isCancelled else { return }
@@ -293,6 +326,7 @@ final class LibrarySession {
         artworkProgress = nil
         player.shutdown()
         live.stop()
+        keepAwake()
         paths.cancel()
         library.stop()
         downloadUpdates.finish()

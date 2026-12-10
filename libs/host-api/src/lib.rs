@@ -87,6 +87,7 @@ mod private_files;
 mod routes;
 mod serve;
 mod sqlite;
+mod sync_progress;
 
 pub use admission::ConnectionTrust;
 #[cfg(feature = "bonjour")]
@@ -108,3 +109,4 @@ pub use presence::{DevicePresence, PresenceHold, IDLE_WINDOW};
 pub use routes::{router, HostApi};
 pub use serve::{serve_connection, serve_tls, InvalidServeConfig, PeerIp, ServeConfig};
 pub use sqlite::{SqliteHostLibrary, AUDIO_EXTENSIONS};
+pub use sync_progress::{SyncProgress, SyncReport};

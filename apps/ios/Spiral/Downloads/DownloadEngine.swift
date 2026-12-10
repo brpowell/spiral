@@ -35,9 +35,10 @@ protocol DownloadHost: Sendable {
 ///    inventory when the host asks), the plan edits not yet sent, then the
 ///    plan itself, revalidated with its `ETag`. The held set goes first so
 ///    a switch-off with Keep pins what the phone holds now.
-/// 5. Downloads start in queue order, at most `maxInFlight` at once, and
-///    never into the last `reserveBytes` of free space: the engine is then
-///    `pausedForSpace` until a later pass finds room.
+/// 5. Downloads start in queue order, at most `maxHandedOver` in iOS's hands
+///    at once, and never into the last `reserveBytes` of free space. With
+///    no room for any, the engine is `pausedForSpace` until a later pass
+///    finds some.
 ///
 /// A download event runs a lighter `.files` pass (steps 1–3, a report if
 /// anything changed, and 5), never the plan sync, and a background launch
@@ -59,8 +60,11 @@ actor DownloadEngine {
         static func < (a: Pass, b: Pass) -> Bool { a.rawValue < b.rawValue }
     }
 
-    /// Downloads in flight at once. The host serves each from an open file.
-    static let maxInFlight = 3
+    /// Downloads iOS has at once, downloading or waiting their turn. Many,
+    /// since it works through them while the app is suspended, and wakes it
+    /// for more only once all are done. How many download at a time is the
+    /// host's to limit (`http2_max_concurrent_streams`).
+    static let maxHandedOver = 200
     /// Free space left alone for the rest of the phone.
     static let reserveBytes: UInt64 = 1 << 30
     /// Failed downloads in a row after which no new download starts for a
@@ -91,9 +95,11 @@ actor DownloadEngine {
     private var failuresInARow = 0
     /// No download starts before this, after `hostFailureLimit` failures in a row.
     private var hostBackoff: (count: Int, until: ContinuousClock.Instant)?
-    /// The next download in the queue doesn't fit in the free space above
-    /// `reserveBytes`. Worked out again by every pass, network or not.
+    /// Nothing downloads, since the next in the queue doesn't fit in the free
+    /// space above `reserveBytes`. Worked out again by every pass, network or not.
     private(set) var pausedForSpace = false
+    /// Files are downloading. Worked out again by every pass.
+    private var downloading = false
     /// Told after a pass that may have changed what's held or wanted, or
     /// changed `State`, on the engine's actor.
     private var onPass: (@Sendable (State) -> Void)?
@@ -134,6 +140,7 @@ actor DownloadEngine {
     /// What the UI shows of the engine, after a pass.
     struct State: Equatable, Sendable {
         var pausedForSpace: Bool
+        var downloading = false
     }
 
     /// Sets what to tell after each pass.
@@ -160,7 +167,7 @@ actor DownloadEngine {
                 pending = nil
                 touched = false
                 await pass(next)
-                let state = State(pausedForSpace: pausedForSpace)
+                let state = State(pausedForSpace: pausedForSpace, downloading: downloading)
                 if !closed, touched || state != told {
                     told = state
                     onPass?(state)
@@ -236,8 +243,9 @@ actor DownloadEngine {
         // A pass that doesn't get to starting downloads (offline, a record
         // pass) still works out the pause, so a stale one doesn't show.
         if await !passReachingSchedule(kind), !closed {
-            if let next = await nextDownloads()?.next {
-                pausedForSpace = Self.blocked(next.first, free: freeBytes())
+            if let found = await nextDownloads() {
+                downloading = !found.inFlight.isEmpty
+                pausedForSpace = !downloading && Self.blocked(found.next.first, free: freeBytes())
             }
         }
     }
@@ -295,7 +303,7 @@ actor DownloadEngine {
             return false
         }
         guard !closed else { return false }
-        await schedule()
+        await schedule(kind)
         return true
     }
 
@@ -420,7 +428,9 @@ actor DownloadEngine {
     /// The downloads in flight that are still wanted, those no longer wanted
     /// (stale), and the queued tracks that could start now: not in flight,
     /// not finished and waiting to be recorded, not waiting after a failure.
-    private func nextDownloads() async -> (inFlight: [FileDownload], stale: [FileDownload], next: [QueuedDownload])? {
+    private func nextDownloads() async -> (
+        inFlight: [FileDownload], stale: [FileDownload], next: [QueuedDownload], inFlightBytes: UInt64
+    )? {
         let replica = replica
         guard let queue = try? await worker.run({ try replica.downloadQueue() }) else { return nil }
         let wanted = Dictionary(queue.map { ($0.trackId, $0.audioVersion) }, uniquingKeysWith: { a, _ in a })
@@ -433,7 +443,9 @@ actor DownloadEngine {
         let next = queue.filter { item in
             !busy.contains(item.trackId) && (backoff[item.trackId].map { $0.until <= at } ?? true)
         }
-        return (inFlight, stale, next)
+        let downloading = Set(inFlight.map(\.trackId))
+        let inFlightBytes = queue.reduce(0) { $0 + (downloading.contains($1.trackId) ? $1.fileSize ?? 0 : 0) }
+        return (inFlight, stale, next, inFlightBytes)
     }
 
     /// Whether `item` would eat into the reserve. Unknown sizes never do.
@@ -443,17 +455,24 @@ actor DownloadEngine {
     }
 
     /// Cancels downloads no longer wanted and starts the next ones.
-    private func schedule() async {
+    private func schedule(_ kind: Pass) async {
         guard let found = await nextDownloads() else { return }
         if !found.stale.isEmpty {
             await downloader.cancel(trackIds: Set(found.stale.map(\.trackId)))
         }
         let inFlight = found.inFlight
         let next = found.next
-        var free = freeBytes()
+        // What those in flight will take is spoken for.
+        var free = freeBytes().map { $0 - min($0, found.inFlightBytes) }
         // Before any early return, so the pause is never stale.
-        pausedForSpace = Self.blocked(next.first, free: free)
-        let slots = Self.maxInFlight - inFlight.count
+        downloading = !inFlight.isEmpty
+        pausedForSpace = !downloading && Self.blocked(next.first, free: free)
+        if kind == .full, downloading, let endpoint = try? await host.downloadEndpoint() {
+            // The host moved: these would wait for it at its old address.
+            // Each one's end starts it again.
+            await downloader.cancel(notAt: endpoint.base)
+        }
+        let slots = Self.maxHandedOver - inFlight.count
         guard slots > 0, !next.isEmpty, !pausedForSpace else { return }
         if let hostBackoff, hostBackoff.until > now() { return }
         let endpoint: (base: URL, token: String)
@@ -462,8 +481,7 @@ actor DownloadEngine {
             guard !closed else { return }
             if let size = item.fileSize, let room = free {
                 guard room > size + Self.reserveBytes else {
-                    log.info("downloads: paused, \(room) bytes free")
-                    pausedForSpace = true
+                    log.info("downloads: no room for more, \(room) bytes free")
                     return
                 }
                 free = room - size
@@ -471,6 +489,7 @@ actor DownloadEngine {
             await downloader.start(
                 FileDownload(trackId: item.trackId, audioVersion: item.audioVersion, replicaId: replicaId),
                 base: endpoint.base, token: endpoint.token)
+            downloading = true
         }
     }
 }

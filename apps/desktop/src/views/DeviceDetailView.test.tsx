@@ -55,6 +55,21 @@ describe("DeviceDetailView", () => {
     useNavigationStore.getState().setView("library");
   });
 
+  it("shows how far along a sync is until it ends", () => {
+    showDevices([{ ...phone, lastSyncedAtMs: Date.now() }]);
+    render(<DeviceDetailView deviceId="phone" />);
+    const sync = (syncing: Record<string, number>) =>
+      act(() => useConnectedDevicesStore.setState({ syncing }));
+    sync({ phone: 0 });
+    expect(screen.getByText("Syncing… 0%")).toBeInTheDocument();
+    expect(screen.queryByText(/^Last synced/)).toBeNull();
+    sync({ phone: 42, tablet: 80 });
+    expect(screen.getByText("Syncing… 42%")).toBeInTheDocument();
+    sync({ tablet: 80 });
+    expect(screen.queryByText(/Syncing/)).toBeNull();
+    expect(screen.getByText("Last synced just now")).toBeInTheDocument();
+  });
+
   it("shows the device's name and when it last synced", () => {
     showDevices([
       { ...phone, lastSyncedAtMs: Date.now() - 2 * 60 * 60 * 1000 },

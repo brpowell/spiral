@@ -34,11 +34,19 @@ final class LiveConnection {
         didSet {
             guard state != oldValue else { return }
             Self.log.info("live: \(String(describing: self.state), privacy: .public)")
+            onStateChanged?()
         }
     }
     var isForeground = false { didSet { update() } }
     var isPlaying = false { didSet { update() } }
 
+    /// How far along a sync is, for the host to show; nil while none runs.
+    var syncPercent: Int? {
+        didSet { if syncPercent != oldValue { sendSync() } }
+    }
+
+    /// Called when `state` changes.
+    var onStateChanged: (() -> Void)?
     /// Called when the host refuses the token. The connection has stopped.
     var onRefused: (() -> Void)?
     /// Given the work of closing the channel, so the app can ask iOS for the
@@ -54,6 +62,8 @@ final class LiveConnection {
     private var runner: Task<Void, Never>?
     private var socket: (any LiveSocket)?
     private var waiting: Task<Void, Never>?
+    /// The message being sent: the next one waits for it, to keep their order.
+    private var sending: Task<Void, Never>?
 
     private static let log = Logger(subsystem: "com.spiralpowered.music", category: "live")
 
@@ -89,6 +99,16 @@ final class LiveConnection {
         nudge()
     }
 
+    private func sendSync() {
+        guard let socket else { return }
+        let message = LiveMessage.sync(percent: syncPercent)
+        let previous = sending
+        sending = Task {
+            await previous?.value
+            await socket.send(message)
+        }
+    }
+
     private func update() {
         let wanted = !stopped && (isForeground || isPlaying)
         if wanted, runner == nil {
@@ -115,6 +135,7 @@ final class LiveConnection {
                 if !Task.isCancelled {
                     self.socket = socket
                     state = .connected
+                    if syncPercent != nil { sendSync() }
                 }
                 let proven = await watch(socket)
                 if !Task.isCancelled { self.socket = nil }

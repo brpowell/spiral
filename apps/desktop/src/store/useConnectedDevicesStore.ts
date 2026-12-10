@@ -14,22 +14,32 @@ import type { ConnectedDevices } from "@/types/libraryHost";
 interface ConnectedDevicesState {
   /** Connected device ids. */
   connected: ReadonlySet<string>;
+  /** Devices syncing, by id: how far along, 0 to 100. */
+  syncing: Readonly<Record<string, number>>;
   /** Whether the first load or event has arrived. */
   loaded: boolean;
 }
 
 export const useConnectedDevicesStore = create<ConnectedDevicesState>(() => ({
   connected: new Set(),
+  syncing: {},
   loaded: false,
 }));
 
 let started: Promise<void> | null = null;
 
 function apply(payload: ConnectedDevices) {
-  useConnectedDevicesStore.setState({
-    connected: new Set(payload.connected),
+  useConnectedDevicesStore.setState(({ connected }) => ({
+    // The same set while no device comes or goes: a sync's progress arrives
+    // often, and the device lists needn't render for it.
+    connected:
+      connected.size === payload.connected.length &&
+      payload.connected.every((id) => connected.has(id))
+        ? connected
+        : new Set(payload.connected),
+    syncing: payload.syncing,
     loaded: true,
-  });
+  }));
 }
 
 /**
@@ -69,8 +79,20 @@ export function useIsDeviceConnected(deviceId: string): boolean {
   return useConnectedDevicesStore((state) => state.connected.has(deviceId));
 }
 
+/** How far along the device's sync is, 0 to 100; null when it isn't syncing. */
+export function useDeviceSyncPercent(deviceId: string): number | null {
+  useEffect(() => {
+    void startConnectedDevices();
+  }, []);
+  return useConnectedDevicesStore((state) => state.syncing[deviceId] ?? null);
+}
+
 /** For tests: forget the subscription and the set. */
 export function resetConnectedDevicesForTests() {
   started = null;
-  useConnectedDevicesStore.setState({ connected: new Set(), loaded: false });
+  useConnectedDevicesStore.setState({
+    connected: new Set(),
+    syncing: {},
+    loaded: false,
+  });
 }

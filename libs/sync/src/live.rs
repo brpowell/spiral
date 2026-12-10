@@ -6,6 +6,7 @@
 //!
 //! ```json
 //! {"v":1,"type":"subscribe","types":[]}
+//! {"v":1,"type":"sync","percent":42}
 //! ```
 //!
 //! Data never travels on it: a notice says something happened, and the
@@ -29,6 +30,13 @@ pub enum DeviceMessage {
     /// The message types the device wants from now on, replacing what it
     /// asked for before. Names the host doesn't know are fine.
     Subscribe { types: BTreeSet<String> },
+    /// How far along the device's sync is, 0 to 100: the catalog, its images
+    /// and its downloads together. `None` once it isn't syncing, which is
+    /// also what a device that never says means.
+    Sync {
+        #[serde(default)]
+        percent: Option<u8>,
+    },
     /// A type this version doesn't know.
     #[serde(other, skip_serializing)]
     Unknown,
@@ -74,6 +82,21 @@ mod tests {
                 types: BTreeSet::new()
             })
         );
+    }
+
+    #[test]
+    fn reads_a_sync() {
+        for (text, percent) in [
+            (r#"{"v":1,"type":"sync","percent":42}"#, Some(42)),
+            (r#"{"v":1,"type":"sync","percent":null}"#, None),
+            (r#"{"v":1,"type":"sync"}"#, None),
+        ] {
+            assert_eq!(
+                DeviceMessage::parse(text).unwrap(),
+                Some(DeviceMessage::Sync { percent }),
+                "{text}"
+            );
+        }
     }
 
     #[test]

@@ -28,6 +28,7 @@ use crate::presence::DevicePresence;
 use crate::private_files::{
     check_folder, create_private_dir, create_private_file, open_private_file, FileError,
 };
+use crate::sync_progress::SyncProgress;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use ring::rand::{SecureRandom, SystemRandom};
@@ -291,6 +292,7 @@ pub struct DeviceStore {
     /// The devices connected now. Touched under the `index` lock, as a
     /// revoke drops devices from it, so a revoked device never comes back.
     presence: DevicePresence,
+    sync_progress: SyncProgress,
     /// Device id to the last-synced time and rev last written, for devices
     /// that synced since the store opened.
     synced: Mutex<HashMap<String, (i64, u64)>>,
@@ -367,6 +369,7 @@ impl DeviceStore {
             random: SystemRandom::new(),
             changes: watch::Sender::new(0),
             presence: DevicePresence::default(),
+            sync_progress: SyncProgress::default(),
             synced: Mutex::new(HashMap::new()),
             download_changes: watch::Sender::new(0),
             _lock: lock,
@@ -637,6 +640,12 @@ impl DeviceStore {
     /// life of each request; a host clears it when it stops serving.
     pub fn presence(&self) -> &DevicePresence {
         &self.presence
+    }
+
+    /// How far along the devices syncing right now are, as they say on
+    /// their live channels.
+    pub fn sync_progress(&self) -> &SyncProgress {
+        &self.sync_progress
     }
 
     /// Stores what a device's hello ([`DeviceHello`](spiral_sync::DeviceHello))

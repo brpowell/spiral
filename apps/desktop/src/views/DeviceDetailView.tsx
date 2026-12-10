@@ -3,13 +3,14 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@/components/common/Button/Button";
 import { DeviceDownloads } from "@/components/DeviceDownloads/DeviceDownloads";
 import { DeviceStorageBar } from "@/components/DeviceStorageBar/DeviceStorageBar";
-import { IconSettings, IconSmartphone } from "@/components/icons";
+import { IconRefresh, IconSettings, IconSmartphone } from "@/components/icons";
 import { ManageDeviceDialog } from "@/components/ManageDeviceDialog/ManageDeviceDialog";
 import { useDeviceDownloads } from "@/hooks/useDeviceDownloads";
 import { useRelativeDate } from "@/hooks/useRelativeDate";
 import { deviceStorage } from "@/lib/devices/storage";
 import {
   useConnectedDevicesStore,
+  useDeviceSyncPercent,
   useIsDeviceConnected,
 } from "@/store/useConnectedDevicesStore";
 import { useNavigationStore } from "@/store/useNavigationStore";
@@ -21,7 +22,7 @@ import "./DeviceDetailView.css";
 
 /**
  * A paired device's page, where its relationship with this library is
- * managed: the device, when it last synced, its storage and a Manage dialog, then its
+ * managed: the device, how far along its sync is or when it last synced, its storage and a Manage dialog, then its
  * downloads, or a line saying it can't store any. Closes itself when the device disconnects or is
  * revoked.
  *
@@ -34,6 +35,7 @@ export function DeviceDetailView({ deviceId }: { deviceId: string }) {
   );
   const loaded = usePairedDevicesStore((s) => s.loaded);
   const connected = useIsDeviceConnected(deviceId);
+  const syncPercent = useDeviceSyncPercent(deviceId);
   const presenceLoaded = useConnectedDevicesStore((s) => s.loaded);
   const lastSynced = useRelativeDate(device?.lastSyncedAtMs);
   const downloads = useDeviceDownloads(
@@ -75,11 +77,21 @@ export function DeviceDetailView({ deviceId }: { deviceId: string }) {
                 <bdi>{device.name}</bdi>
               </h1>
               <p className="device-detail__stats">
-                {lastSynced != null
-                  ? t("library:device.lastSynced", {
-                      date: lastSynced,
-                    })
-                  : t("library:device.neverSynced")}
+                {syncPercent != null ? (
+                  <>
+                    <IconRefresh
+                      className="device-detail__syncing-icon"
+                      aria-hidden
+                    />
+                    {t("library:device.syncing", { percent: syncPercent })}
+                  </>
+                ) : lastSynced != null ? (
+                  t("library:device.lastSynced", {
+                    date: lastSynced,
+                  })
+                ) : (
+                  t("library:device.neverSynced")
+                )}
               </p>
               {storage ? (
                 <DeviceStorageBar

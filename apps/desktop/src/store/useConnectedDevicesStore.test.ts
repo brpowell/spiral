@@ -44,7 +44,10 @@ describe("useConnectedDevicesStore", () => {
         return mockUnlisten;
       },
     );
-    mockGetConnectedDevices.mockResolvedValue({ connected: ["phone"] });
+    mockGetConnectedDevices.mockResolvedValue({
+      connected: ["phone"],
+      syncing: {},
+    });
   });
 
   afterEach(() => {
@@ -65,9 +68,9 @@ describe("useConnectedDevicesStore", () => {
 
   it("follows presence events, including the empty set on stop", async () => {
     await startConnectedDevices();
-    emit({ connected: ["phone", "tablet"] });
+    emit({ connected: ["phone", "tablet"], syncing: {} });
     expect(connectedIds()).toEqual(["phone", "tablet"]);
-    emit({ connected: [] });
+    emit({ connected: [], syncing: {} });
     expect(connectedIds()).toEqual([]);
   });
 
@@ -80,8 +83,8 @@ describe("useConnectedDevicesStore", () => {
     );
     const starting = startConnectedDevices();
     await vi.waitFor(() => expect(handlers.size).toBe(1));
-    emit({ connected: ["tablet"] });
-    resolveLoad({ connected: ["phone"] });
+    emit({ connected: ["tablet"], syncing: {} });
+    resolveLoad({ connected: ["phone"], syncing: {} });
     await starting;
     expect(connectedIds()).toEqual(["tablet"]);
   });
@@ -106,9 +109,17 @@ describe("useConnectedDevicesStore", () => {
     await vi.waitFor(() =>
       expect(useConnectedDevicesStore.getState().loaded).toBe(true),
     );
-    act(() => emit({ connected: ["tablet"] }));
+    act(() => emit({ connected: ["tablet"], syncing: {} }));
     expect(result.current).toBe(true);
-    act(() => emit({ connected: [] }));
+    act(() => emit({ connected: [], syncing: {} }));
     expect(result.current).toBe(false);
+  });
+
+  it("keeps the same set of devices while only a sync moves on", async () => {
+    await startConnectedDevices();
+    const { connected } = useConnectedDevicesStore.getState();
+    emit({ connected: ["phone"], syncing: { phone: 42 } });
+    expect(useConnectedDevicesStore.getState().connected).toBe(connected);
+    expect(useConnectedDevicesStore.getState().syncing).toEqual({ phone: 42 });
   });
 });

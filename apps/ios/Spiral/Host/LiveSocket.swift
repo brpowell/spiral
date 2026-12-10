@@ -7,6 +7,8 @@ protocol LiveSocket: AnyObject, Sendable {
     func ended() async
     /// Whether the host answers a ping in time.
     func ping(within timeout: Duration) async -> Bool
+    /// Tells the host something. Lost if the channel has ended.
+    func send(_ message: LiveMessage) async
     /// Says goodbye, so the host knows at once, and returns when the channel
     /// has closed.
     func close() async
@@ -14,13 +16,28 @@ protocol LiveSocket: AnyObject, Sendable {
 
 /// Messages to the host on the live channel: `DeviceMessage` in
 /// `libs/sync/src/live.rs`. Anything the host sends is ignored for now.
-struct LiveMessage: Encodable {
-    let v = 1
-    let type: String
-    let types: [String]
-
+enum LiveMessage: Encodable, Equatable {
     /// Which of the host's messages this app wants. It sends none yet.
-    static let subscribe = LiveMessage(type: "subscribe", types: [])
+    case subscribe
+    /// How far along a sync is, 0 to 100, or nil once it's done.
+    case sync(percent: Int?)
+
+    private enum Key: CodingKey {
+        case v, type, types, percent
+    }
+
+    func encode(to encoder: any Encoder) throws {
+        var message = encoder.container(keyedBy: Key.self)
+        try message.encode(1, forKey: .v)
+        switch self {
+        case .subscribe:
+            try message.encode("subscribe", forKey: .type)
+            try message.encode([String](), forKey: .types)
+        case .sync(let percent):
+            try message.encode("sync", forKey: .type)
+            try message.encode(percent, forKey: .percent)
+        }
+    }
 }
 
 /// What became of opening a live channel at an address that answered.
@@ -79,8 +96,8 @@ final class HostSocket: LiveSocket {
         task.cancel()
     }
 
-    fileprivate func subscribe() async {
-        guard let data = try? JSONEncoder().encode(LiveMessage.subscribe) else { return }
+    func send(_ message: LiveMessage) async {
+        guard let data = try? JSONEncoder().encode(message) else { return }
         try? await task.send(.string(String(decoding: data, as: UTF8.self)))
     }
 
@@ -115,7 +132,7 @@ extension HostClient {
             socket.cancel()
         }
         guard let error else {
-            await socket.subscribe()
+            await socket.send(.subscribe)
             return .open(socket)
         }
         socket.cancel()
