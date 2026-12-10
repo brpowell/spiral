@@ -251,10 +251,14 @@ private struct SwitchOnSheet: View {
         NavigationStack {
             Form {
                 Section {
-                    Text("""
-                        Would you like to fully download your library now? If not, new songs will still \
-                        automatically download later.
-                        """)
+                    // In the form, where it can wrap: too long for the bar.
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Download your full library now?")
+                            .font(.headline)
+                            .accessibilityAddTraits(.isHeader)
+                        Text("If not, new songs will still automatically download later.")
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 if let preview {
                     size(preview)
@@ -267,7 +271,6 @@ private struct SwitchOnSheet: View {
                         .accessibilityIdentifier("downloadNotNow")
                 }
             }
-            .navigationTitle("Enable Automatic Downloads")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

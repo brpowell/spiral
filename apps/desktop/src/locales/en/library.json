@@ -450,8 +450,8 @@
       "autoDescription": "When new tracks are added to your library, download them to this device when it syncs",
       "empty": "Nothing is on {{name}} yet.",
       "switchOn": {
-        "title": "Enable automatic downloads",
-        "body": "Would you like to fully download your library now? If not, new tracks will still automatically download later.",
+        "title": "Download your full library now?",
+        "body": "If not, new tracks will still automatically download later.",
         "tooBig": "That's more than the space {{name}} has free.",
         "everything": "Download everything",
         "notNow": "Not now"

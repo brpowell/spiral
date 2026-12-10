@@ -83,7 +83,9 @@ export function SwitchOnPrompt({
       onSecondary={onNotNow}
       hideCancel
     >
-      <p>{t("library:device.downloads.switchOn.body")}</p>
+      <p className="auto-download__body">
+        {t("library:device.downloads.switchOn.body")}
+      </p>
       {storage ? (
         <DeviceStorageBar
           className="auto-download__storage"

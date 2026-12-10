@@ -1,5 +1,24 @@
-.auto-download__storage {
-  margin-top: 1rem;
+/* Quieter than the title above it. */
+.alert-confirmation__message .auto-download__body {
+  color: var(--color-text-secondary);
+}
+
+/* The storage stands apart from the body and the buttons, in an inset. */
+.segmented-bar.auto-download__storage {
+  gap: 0.875rem;
+  margin: 1.25rem 0 0.5rem;
+  padding: 1rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--color-bg) 45%, var(--color-surface));
+}
+
+/* Two even columns, so the last part doesn't wrap onto a line alone. */
+.auto-download__storage .segmented-bar__key {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.5rem 1.5rem;
+  line-height: 1.4;
 }
 
 .alert-confirmation__message .auto-download__warning {

@@ -207,6 +207,9 @@
     "Download over Cellular" : {
 
     },
+    "Download your full library now?" : {
+
+    },
     "Downloaded" : {
 
     },
@@ -229,9 +232,6 @@
     "Downloads go on when more than 1 GB is free." : {
 
     },
-    "Enable Automatic Downloads" : {
-
-    },
     "Forget host" : {
 
     },
@@ -239,6 +239,9 @@
 
     },
     "Host" : {
+
+    },
+    "If not, new songs will still automatically download later." : {
 
     },
     "Library" : {
@@ -432,9 +435,6 @@
 
     },
     "When new songs are added to your library, they download to this phone when it syncs." : {
-
-    },
-    "Would you like to fully download your library now? If not, new songs will still automatically download later." : {
 
     }
   },

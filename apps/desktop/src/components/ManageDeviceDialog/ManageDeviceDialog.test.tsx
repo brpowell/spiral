@@ -198,9 +198,7 @@ describe("ManageDeviceDialog", () => {
       renderDialog();
       await switchAndSave();
       const dialog = await prompt();
-      expect(dialog).toHaveTextContent(
-        "Would you like to fully download your library now?",
-      );
+      expect(dialog).toHaveTextContent("Download your full library now?");
       fireEvent.click(
         within(dialog).getByRole("button", { name: "Download everything" }),
       );
