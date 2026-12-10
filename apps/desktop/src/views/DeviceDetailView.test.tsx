@@ -55,13 +55,15 @@ describe("DeviceDetailView", () => {
   });
 
   it("shows the device's name and when it last synced", () => {
-    showDevices([phone]);
+    showDevices([
+      { ...phone, lastSyncedAtMs: Date.now() - 2 * 60 * 60 * 1000 },
+    ]);
     render(<DeviceDetailView deviceId="phone" />);
     expect(
       screen.getByRole("heading", { level: 1, name: "Kitchen iPhone" }),
     ).toBeInTheDocument();
     expect(screen.queryByText("Connected")).toBeNull();
-    expect(screen.getByText(/^Last synced Nov 20, 2026/)).toBeInTheDocument();
+    expect(screen.getByText("Last synced 2 hours ago")).toBeInTheDocument();
     expect(screen.queryByText(/^Paired/)).toBeNull();
   });
 

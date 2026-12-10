@@ -1,4 +1,14 @@
 {
+  "relativeDate": {
+    "justNow": "just now",
+    "monthDay": {
+      "one": "{{month}} {{day}}st",
+      "two": "{{month}} {{day}}nd",
+      "few": "{{month}} {{day}}rd",
+      "other": "{{month}} {{day}}th"
+    },
+    "withYear": "{{date}}, {{year}}"
+  },
   "activityLogs": {
     "actionsAria": "Activity log actions",
     "autoScroll": "Auto-scroll",

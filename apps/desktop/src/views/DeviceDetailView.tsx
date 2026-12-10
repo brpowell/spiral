@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { DeviceDownloads } from "@/components/DeviceDownloads/DeviceDownloads";
 import { IconSmartphone } from "@/components/icons";
-import { formatDeviceTime } from "@/lib/devices/libraryHost";
+import { useRelativeDate } from "@/hooks/useRelativeDate";
 import {
   useConnectedDevicesStore,
   useIsDeviceConnected,
@@ -30,6 +30,7 @@ export function DeviceDetailView({ deviceId }: { deviceId: string }) {
   const loaded = usePairedDevicesStore((s) => s.loaded);
   const connected = useIsDeviceConnected(deviceId);
   const presenceLoaded = useConnectedDevicesStore((s) => s.loaded);
+  const lastSynced = useRelativeDate(device?.lastSyncedAtMs);
   const closeDevice = useNavigationStore((s) => s.closeDevice);
   const scrollRef = useRef<HTMLDivElement>(null);
 
@@ -58,9 +59,9 @@ export function DeviceDetailView({ deviceId }: { deviceId: string }) {
                 <bdi>{device.name}</bdi>
               </h1>
               <p className="device-detail__stats">
-                {device.lastSyncedAtMs != null
+                {lastSynced != null
                   ? t("library:device.lastSynced", {
-                      date: formatDeviceTime(device.lastSyncedAtMs),
+                      date: lastSynced,
                     })
                   : t("library:device.neverSynced")}
               </p>
