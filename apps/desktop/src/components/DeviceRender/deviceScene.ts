@@ -42,7 +42,9 @@ interface DeviceSceneOptions {
 }
 
 /** How it sits, and where it swings in from, in radians. */
-const REST = { yaw: -0.25, pitch: 0.06 };
+const REST = { yaw: 0, pitch: 0.06 };
+/** With reduced motion there's no orbit to show its edge. */
+const STILL = { yaw: -0.48, pitch: 0.1 };
 const ENTER_YAW = -1;
 /** Dragging turns it this far at most, so its blank back never shows. */
 const MAX_YAW = 1;
@@ -57,9 +59,9 @@ const FOLLOW = 9;
  * bobs by a share of its height. Each `every` is a cycle's seconds; they
  * don't line up, so the motion never visibly repeats.
  */
-const ORBIT = { yaw: 0.5, pitch: 0.2, every: 13 };
-const BOB = { by: 0.035, every: 7.4 };
-const ROLL = { by: 0.02, every: 10.1 };
+const ORBIT = { yaw: 0.72, pitch: 0.2, every: 13 };
+const BOB = { by: 0.035, every: 9.6 };
+const ROLL = { by: 0.02, every: 11.3 };
 /** Wide, so near edges loom as it turns. */
 const FIELD_OF_VIEW = 40;
 /** Room around it to turn and bob in, as a multiple of its size. */
@@ -104,8 +106,9 @@ export function mountDeviceScene(
   scene.add(device);
   const camera = new PerspectiveCamera(FIELD_OF_VIEW, 1, 1, 5000);
 
-  const pose = { yaw: reduceMotion ? REST.yaw : ENTER_YAW, pitch: REST.pitch };
-  const goal = { ...REST };
+  const rest = reduceMotion ? STILL : REST;
+  const pose = { ...rest, yaw: reduceMotion ? rest.yaw : ENTER_YAW };
+  const goal = { ...rest };
   let frame = 0;
   let last = 0;
   let inView = true;
@@ -170,15 +173,15 @@ export function mountDeviceScene(
   };
   const onPointerMove = (event: PointerEvent) => {
     if (pointer?.id !== event.pointerId) return;
-    const yaw = REST.yaw + (event.clientX - pointer.x) * RADIANS_PER_PIXEL;
-    const pitch = REST.pitch + (event.clientY - pointer.y) * RADIANS_PER_PIXEL;
+    const yaw = rest.yaw + (event.clientX - pointer.x) * RADIANS_PER_PIXEL;
+    const pitch = rest.pitch + (event.clientY - pointer.y) * RADIANS_PER_PIXEL;
     goal.yaw = MathUtils.clamp(yaw, -MAX_YAW, MAX_YAW);
     goal.pitch = MathUtils.clamp(pitch, -MAX_PITCH, MAX_PITCH);
     turn();
   };
   const onPointerEnd = () => {
     pointer = null;
-    Object.assign(goal, REST);
+    Object.assign(goal, rest);
     turn();
   };
   canvas.addEventListener("pointerdown", onPointerDown);
@@ -228,6 +231,9 @@ function studio(renderer: WebGLRenderer) {
     { at: [5, 1, 3], size: [1.2, 8], light: 9 },
     { at: [0, 7, 0], size: [8, 4], light: 1.2 },
     { at: [4, 3, -5], size: [2, 6], light: 4 },
+    // What each side edge reflects at its end of the orbit.
+    { at: [-6, 0, -1], size: [3, 8], light: 1.8 },
+    { at: [6, 0, -1], size: [3, 8], light: 1.8 },
   ] satisfies { at: Vector3Tuple; size: [number, number]; light: number }[];
   for (const { at, size, light } of panels) {
     const panel = new Mesh(
