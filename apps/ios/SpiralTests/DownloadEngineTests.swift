@@ -695,6 +695,8 @@ final class DownloadEngineTests: XCTestCase {
         // A home button: a status bar upright, nothing on its side.
         XCTAssertEqual(front(UIEdgeInsets(top: 20, left: 0, bottom: 0, right: 0)), .homeButton)
         XCTAssertEqual(front(.zero), .homeButton)
+        // Neither, like a modern iPad: a status bar and a home indicator.
+        XCTAssertEqual(front(UIEdgeInsets(top: 24, left: 0, bottom: 20, right: 0)), .plain)
     }
 
     func testTheShapeIsKeptForBackgroundHellos() throws {

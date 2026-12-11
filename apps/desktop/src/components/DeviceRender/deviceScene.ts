@@ -89,7 +89,8 @@ const SCREEN_TEXTURE_HEIGHT = 1024;
 /**
  * Draws a generic device in `host`, on a canvas it adds there once its
  * shaders have compiled, which doesn't block. Null where WebGL 2 isn't
- * available. It swings in, then draws only when something changes.
+ * available. It swings in, then draws only when something changes, and
+ * every frame while it syncs, for the brandmark's turn.
  */
 export function mountDeviceScene(
   host: HTMLElement,
@@ -481,6 +482,9 @@ function buildDevice(
   return device;
 }
 
+/** Cameras are about the same size on any device: a phone's, this wide. */
+const CAMERA_SCALE = 75;
+
 /**
  * A generic camera on the back: two lenses in an upright pill, with a flash
  * beside it, in the corner that's top left from behind.
@@ -494,11 +498,12 @@ function addCamera(
   glass: Material,
   detail: Material,
 ) {
-  const lens = width * 0.065;
+  const scale = Math.min(width, CAMERA_SCALE);
+  const lens = scale * 0.065;
   const gap = lens * 0.5;
   const pillWidth = 2 * (lens + gap);
   const pillHeight = 4 * lens + 3 * gap;
-  const inset = width * 0.09;
+  const inset = scale * 0.09;
   const x = width / 2 - inset - pillWidth / 2;
   const y = height / 2 - inset - pillHeight / 2;
   const rise = 0.6;

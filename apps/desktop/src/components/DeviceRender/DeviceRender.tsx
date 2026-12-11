@@ -10,7 +10,8 @@ import "./DeviceRender.css";
 /**
  * A generic 3D device in the theme's accent, in the proportions the device
  * reports, with its sync's progress on its screen. It goes dark
- * while the device isn't connected. Dragging tilts it. Shows an icon
+ * while the device isn't connected. Dragging spins it round, and it swings
+ * back to rest when let go. Shows an icon
  * where WebGL isn't available.
  */
 export function DeviceRender({

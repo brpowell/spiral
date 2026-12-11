@@ -8,7 +8,7 @@ struct DeviceShape: Codable, Equatable, Sendable {
     }
 
     enum Front: String, Codable {
-        case pill, homeButton = "home_button"
+        case pill, homeButton = "home_button", plain
     }
 
     let kind: Kind
@@ -19,11 +19,19 @@ struct DeviceShape: Codable, Equatable, Sendable {
     /// `insets` are the window's safe area, in points, either way up. iOS
     /// doesn't say what cuts into the screen, but it keeps content clear of a
     /// notch or island by 44 points or more, and of a plain status bar by 24
-    /// at most.
+    /// at most. Without a home button there's a home indicator, which keeps
+    /// content clear of the bottom: so a screen with neither is plain, like a
+    /// modern iPad's.
     init(kind: Kind, screen: CGSize, insets: UIEdgeInsets) {
         self.kind = kind
         self.screen = [Int(screen.width), Int(screen.height)]
-        front = max(insets.top, insets.left, insets.right) >= 40 ? .pill : .homeButton
+        front = if max(insets.top, insets.left, insets.right) >= 40 {
+            .pill
+        } else if insets.bottom > 0 {
+            .plain
+        } else {
+            .homeButton
+        }
     }
 
     private static let key = "deviceShape"
