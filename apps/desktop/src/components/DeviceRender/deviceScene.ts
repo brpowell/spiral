@@ -11,6 +11,7 @@ import {
   MeshBasicMaterial,
   MeshMatcapMaterial,
   PerspectiveCamera,
+  PlaneGeometry,
   RingGeometry,
   Scene,
   Shape,
@@ -51,8 +52,20 @@ const RADIANS_PER_PIXEL = 0.01;
 /** How fast it follows; higher is snappier. */
 const FOLLOW = 9;
 
-/** How fast the sync bar eases to each new percentage. */
+/** How fast the sync ring eases to each new percentage. */
 const PROGRESS_FOLLOW = 3;
+/**
+ * While it syncs, the brandmark turns as it does on the pairing code: it
+ * winds up, whips round, settles, dipping in size on the way. Then it rests.
+ */
+const MARK_TURN_MS = 1510;
+const MARK_REST_MS = 600;
+const MARK_TURN_EASE = cubicBezier(0.6, 0, 0.1, 1);
+const MARK_DIP_EASE = cubicBezier(0.42, 0, 0.58, 1);
+const MARK_DIP = 0.86;
+/** The brandmark's height on the screen, as a share of its width. */
+const MARK_SIZE = 0.5;
+const MARK_SIZE_SYNCING = 0.36;
 /** How fast its screen goes off and on. */
 const SCREEN_OFF = 5;
 const SCREEN_ON = 9;
@@ -122,12 +135,30 @@ export function mountDeviceScene(
   } | null = null;
   /** How bright its screen is. */
   let glow = awake ? 1 : 0;
-  /** How full the sync bar is drawn, on its way to `syncPercent`. */
+  /** How full the sync ring is drawn, on its way to `syncPercent`. */
   let shown = syncPercent;
+  /** When the brandmark's current turn began; null while it rests. */
+  let turnedAt: number | null = null;
+  const mark = device.getObjectByName("mark") as Mesh;
+
+  /** Sizes and turns the brandmark, `into` the way through a turn. */
+  const placeMark = (into: number) => {
+    const size =
+      (shown == null ? MARK_SIZE : MARK_SIZE_SYNCING) * model.screen.width;
+    const dip =
+      into < 0.5
+        ? 1 + (MARK_DIP - 1) * MARK_DIP_EASE(into * 2)
+        : MARK_DIP + (1 - MARK_DIP) * MARK_DIP_EASE(into * 2 - 1);
+    mark.scale.setScalar(size * MARK_SPAN * dip);
+    // Clockwise, from a full turn back to upright.
+    mark.rotation.z = Math.PI * 2 * (1 - MARK_TURN_EASE(into));
+  };
+  placeMark(1);
 
   const render = () => {
     device.rotation.set(pose.pitch, pose.yaw, 0);
     materials.display.opacity = glow;
+    materials.mark.opacity = glow;
     renderer.render(scene, camera);
   };
   const step = (now: number) => {
@@ -148,12 +179,20 @@ export function mountDeviceScene(
       shown = approach(shown, syncPercent, PROGRESS_FOLLOW);
       paint();
     }
+    if (!reduceMotion && (syncPercent != null || turnedAt != null)) {
+      turnedAt ??= now;
+      const into = (now - turnedAt) % (MARK_TURN_MS + MARK_REST_MS);
+      // Once it ends, the turn under way finishes before the mark rests.
+      if (syncPercent == null && into >= MARK_TURN_MS) turnedAt = null;
+      placeMark(Math.min(1, into / MARK_TURN_MS));
+    }
     render();
     const still =
       glow === on &&
       pose.yaw === goal.yaw &&
       pose.pitch === goal.pitch &&
-      shown === syncPercent;
+      shown === syncPercent &&
+      turnedAt == null;
     frame = inView && !still ? requestAnimationFrame(step) : 0;
   };
   const paint = () => {
@@ -239,6 +278,7 @@ export function mountDeviceScene(
       if (!ready || shown == null || percent == null || percent < shown) {
         shown = percent;
         paint();
+        if (turnedAt == null) placeMark(1);
         if (ready && !frame) render();
       }
       turn();
@@ -306,6 +346,7 @@ function returnStage(stage: Stage) {
 function disposeStage({ renderer, materials }: Stage) {
   materials.metal.matcap?.dispose();
   materials.back.matcap?.dispose();
+  materials.mark.map?.dispose();
   for (const material of Object.values(materials)) material.dispose();
   renderer.dispose();
   renderer.forceContextLoss();
@@ -324,12 +365,17 @@ function createMaterials() {
     glass: new MeshBasicMaterial({ color: "#08080a" }),
     detail: new MeshBasicMaterial({ color: "#46464c" }),
     display: new MeshBasicMaterial({ toneMapped: false, transparent: true }),
+    mark: new MeshBasicMaterial({
+      map: paintMark(),
+      toneMapped: false,
+      transparent: true,
+    }),
   };
 }
 
 function buildDevice(
   { width, height, depth, radius, screen, front }: DeviceModel,
-  { metal, back, off, glass, detail, display }: Stage["materials"],
+  { metal, back, off, glass, detail, display, mark }: Stage["materials"],
 ): Group {
   const device = new Group();
   const face = depth / 2;
@@ -383,6 +429,10 @@ function buildDevice(
   }
   add(panel, off, face + 0.1);
   add(panel, display, face + 0.14);
+  // Its own layer, so it turns without repainting the screen.
+  const brandmark = add(new PlaneGeometry(1, 1), mark, face + 0.18);
+  brandmark.name = "mark";
+  brandmark.renderOrder = 1;
 
   for (const [length, y] of [
     [13, height * 0.12 + 25],
@@ -478,7 +528,7 @@ function roundedRect(width: number, height: number, radius: number): Shape {
     .absarc(-x + r, -y + r, r, Math.PI, Math.PI * 1.5) as Shape;
 }
 
-/** The brandmark on the accent, over a bar of progress while it syncs. */
+/** The accent, in a ring of progress while it syncs. The brandmark is drawn over it. */
 function paintScreen(
   canvas: HTMLCanvasElement,
   { screen, front }: DeviceModel,
@@ -501,31 +551,27 @@ function paintScreen(
   ctx.fillStyle = shade;
   ctx.fillRect(0, 0, width, height);
 
-  ctx.save();
-  ctx.translate(centerX, centerY);
-  // The glyph is about 680 units tall.
-  const scale = (unit * 0.5) / 680;
-  ctx.scale(scale, scale);
-  ctx.translate(-BRANDMARK_CENTER.x, -BRANDMARK_CENTER.y);
-  ctx.fillStyle = "#fff";
-  ctx.fill(new Path2D(BRANDMARK_NOTES), "evenodd");
-  ctx.restore();
-
   if (syncPercent != null) {
-    const barWidth = unit * 0.5;
-    const barHeight = unit * 0.035;
-    const left = centerX - barWidth / 2;
-    const top = centerY + unit * 0.42;
-    ctx.save();
+    const radius = unit * 0.34;
+    const start = -Math.PI / 2;
+    ctx.lineWidth = unit * 0.045;
+    ctx.lineCap = "round";
+    ctx.strokeStyle = "rgb(255 255 255 / 22%)";
     ctx.beginPath();
-    ctx.roundRect(left, top, barWidth, barHeight, barHeight / 2);
-    ctx.clip();
-    ctx.fillStyle = "rgb(255 255 255 / 22%)";
-    ctx.fillRect(left, top, barWidth, barHeight);
-    ctx.fillStyle = "#fff";
-    const done = MathUtils.clamp(syncPercent, 0, 100) / 100;
-    ctx.fillRect(left, top, barWidth * done, barHeight);
-    ctx.restore();
+    ctx.arc(centerX, centerY, radius, 0, Math.PI * 2);
+    ctx.stroke();
+    if (syncPercent > 0) {
+      ctx.strokeStyle = "#fff";
+      ctx.beginPath();
+      ctx.arc(
+        centerX,
+        centerY,
+        radius,
+        start,
+        start + (Math.PI * 2 * Math.min(syncPercent, 100)) / 100,
+      );
+      ctx.stroke();
+    }
   }
 
   // A glare across the top corner.
@@ -544,6 +590,45 @@ function paintScreen(
     ctx.roundRect(centerX - 10 * mm, 2.6 * mm, 20 * mm, 5.8 * mm, 2.9 * mm);
   }
   ctx.fill();
+}
+
+/** Glyph units across the brandmark's texture, with room round the glyph to turn in. */
+const MARK_SPAN = 760 / 680;
+const MARK_TEXTURE_SIZE = 512;
+
+/** The brandmark in white, centred on a clear square. */
+function paintMark(): CanvasTexture {
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = MARK_TEXTURE_SIZE;
+  const ctx = canvas.getContext("2d");
+  if (ctx) {
+    const scale = MARK_TEXTURE_SIZE / 760;
+    ctx.translate(MARK_TEXTURE_SIZE / 2, MARK_TEXTURE_SIZE / 2);
+    ctx.scale(scale, scale);
+    ctx.translate(-BRANDMARK_CENTER.x, -BRANDMARK_CENTER.y);
+    ctx.fillStyle = "#fff";
+    ctx.fill(new Path2D(BRANDMARK_NOTES), "evenodd");
+  }
+  const texture = new CanvasTexture(canvas);
+  texture.colorSpace = SRGBColorSpace;
+  texture.anisotropy = 8;
+  return texture;
+}
+
+/** A CSS `cubic-bezier()` timing function. */
+function cubicBezier(x1: number, y1: number, x2: number, y2: number) {
+  const at = (t: number, a: number, b: number) =>
+    3 * a * t * (1 - t) ** 2 + 3 * b * t * t * (1 - t) + t ** 3;
+  return (x: number) => {
+    let low = 0;
+    let high = 1;
+    for (let i = 0; i < 24; i++) {
+      const t = (low + high) / 2;
+      if (at(t, x1, x2) < x) low = t;
+      else high = t;
+    }
+    return at((low + high) / 2, y1, y2);
+  };
 }
 
 /** `css` as a colour three.js reads, which knows only the older syntaxes. */
