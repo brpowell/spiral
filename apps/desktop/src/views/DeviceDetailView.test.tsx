@@ -204,18 +204,14 @@ describe("DeviceDetailView", () => {
     expect(useNavigationStore.getState().deviceId).toBeNull();
   });
 
-  it("closes when the device disconnects", () => {
+  it("stays open when the device disconnects", () => {
     showDevices([phone]);
     render(<DeviceDetailView deviceId="phone" />);
-    expect(useNavigationStore.getState().deviceId).toBe("phone");
     act(() => useConnectedDevicesStore.setState({ connected: new Set() }));
-    expect(useNavigationStore.getState().deviceId).toBeNull();
-  });
-
-  it("waits for presence before deciding the device is disconnected", () => {
-    usePairedDevicesStore.setState({ devices: [phone], loaded: true });
-    render(<DeviceDetailView deviceId="phone" />);
     expect(useNavigationStore.getState().deviceId).toBe("phone");
+    expect(
+      screen.getByRole("heading", { level: 1, name: "Kitchen iPhone" }),
+    ).toBeInTheDocument();
   });
 
   it("waits for the list before deciding the device is gone", () => {

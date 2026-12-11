@@ -425,6 +425,7 @@
     }
   },
   "device": {
+    "connected": "Connected",
     "lastSynced": "Last synced {{date}}",
     "neverSynced": "Not synced yet",
     "syncing": "Syncing… {{percent}}%",

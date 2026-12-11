@@ -6,7 +6,7 @@ import type { PairedDevice } from "@/types/libraryHost";
 
 /**
  * The devices paired with this library, app-wide, in list order. The sidebar
- * reads it to name the connected devices; {@link startPairedDevices} loads it
+ * lists them; {@link startPairedDevices} loads it
  * and reloads whenever a device is paired, renamed or revoked.
  */
 interface PairedDevicesState {
