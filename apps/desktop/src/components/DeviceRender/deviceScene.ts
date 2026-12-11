@@ -42,7 +42,7 @@ interface DeviceSceneOptions {
 }
 
 /** How it sits, and where it swings in from, in radians. */
-const REST = { yaw: -0.48, pitch: 0.1 };
+const REST = { yaw: -0.25, pitch: 0.06 };
 const ENTER_YAW = -1;
 /** Dragging turns it this far at most, so its blank back never shows. */
 const MAX_YAW = 1;
@@ -52,16 +52,18 @@ const RADIANS_PER_PIXEL = 0.01;
 const FOLLOW = 9;
 
 /**
- * How it floats at rest: how far each way, in radians or as a share of its
- * height, and how many seconds a cycle takes. The periods don't line up, so
- * the drift never visibly repeats.
+ * Its idle motion. It turns as if the viewer circled in front of it, up and
+ * down as far as `pitch` and side to side as far as `yaw` (radians), while it
+ * bobs by a share of its height. Each `every` is a cycle's seconds; they
+ * don't line up, so the motion never visibly repeats.
  */
-const FLOAT = {
-  rise: { by: 0.02, every: 5.3 },
-  yaw: { by: 0.1, every: 8.9 },
-  pitch: { by: 0.035, every: 7.1 },
-  roll: { by: 0.014, every: 11.3 },
-};
+const ORBIT = { yaw: 0.5, pitch: 0.2, every: 13 };
+const BOB = { by: 0.035, every: 7.4 };
+const ROLL = { by: 0.02, every: 10.1 };
+/** Wide, so near edges loom as it turns. */
+const FIELD_OF_VIEW = 40;
+/** Room around it to turn and bob in, as a multiple of its size. */
+const ROOM = 1.13;
 
 /** The body's rounded edge, in millimetres. */
 const EDGE = 1.6;
@@ -100,32 +102,39 @@ export function mountDeviceScene(
 
   const device = buildDevice(model, resolveColor(accent), texture);
   scene.add(device);
-  const camera = new PerspectiveCamera(26, 1, 1, 5000);
+  const camera = new PerspectiveCamera(FIELD_OF_VIEW, 1, 1, 5000);
 
   const pose = { yaw: reduceMotion ? REST.yaw : ENTER_YAW, pitch: REST.pitch };
   const goal = { ...REST };
   let frame = 0;
   let last = 0;
   let inView = true;
+  let pointer: { id: number; x: number; y: number } | null = null;
   /** Seconds it has floated for. */
   let floated = 0;
+  /** How much of the idle motion shows: none while it's dragged. */
+  let idle = 0;
 
-  const drift = ({ by, every }: { by: number; every: number }) =>
-    by * Math.sin((floated * Math.PI * 2) / every);
+  const cycle = (every: number) => (floated * Math.PI * 2) / every;
   const render = () => {
+    const orbit = cycle(ORBIT.every);
     device.rotation.set(
-      pose.pitch + drift(FLOAT.pitch),
-      pose.yaw + drift(FLOAT.yaw),
-      drift(FLOAT.roll),
+      pose.pitch + idle * ORBIT.pitch * Math.cos(orbit),
+      pose.yaw + idle * ORBIT.yaw * Math.sin(orbit),
+      idle * ROLL.by * Math.sin(cycle(ROLL.every)),
     );
-    device.position.y = model.height * drift(FLOAT.rise);
+    device.position.y =
+      idle * BOB.by * model.height * Math.sin(cycle(BOB.every));
     renderer.render(scene, camera);
   };
   const step = (now: number) => {
     const seconds = Math.min(0.05, (now - last) / 1000);
     last = now;
-    if (!reduceMotion) floated += seconds;
     const share = reduceMotion ? 1 : 1 - Math.exp(-FOLLOW * seconds);
+    if (!reduceMotion) {
+      floated += seconds;
+      idle += ((pointer ? 0 : 1) - idle) * share;
+    }
     pose.yaw += (goal.yaw - pose.yaw) * share;
     pose.pitch += (goal.pitch - pose.pitch) * share;
     const left = Math.hypot(goal.yaw - pose.yaw, goal.pitch - pose.pitch);
@@ -149,12 +158,11 @@ export function mountDeviceScene(
     camera.aspect = width / height;
     const reach = Math.hypot(model.width, model.height) / 2;
     const half = Math.tan(MathUtils.degToRad(camera.fov / 2));
-    camera.position.z = (1.08 * reach) / (half * Math.min(1, camera.aspect));
+    camera.position.z = (ROOM * reach) / (half * Math.min(1, camera.aspect));
     camera.updateProjectionMatrix();
     render();
   };
 
-  let pointer: { id: number; x: number; y: number } | null = null;
   const onPointerDown = (event: PointerEvent) => {
     if (event.button !== 0) return;
     pointer = { id: event.pointerId, x: event.clientX, y: event.clientY };
