@@ -66,6 +66,8 @@ const MARK_DIP = 0.86;
 /** The brandmark's height on the screen, as a share of its width. */
 const MARK_SIZE = 0.5;
 const MARK_SIZE_SYNCING = 0.36;
+/** How fast it shrinks into the ring, and grows back once it's gone. */
+const MARK_RESIZE = 6;
 /** How fast its screen goes off and on. */
 const SCREEN_OFF = 5;
 const SCREEN_ON = 9;
@@ -139,21 +141,23 @@ export function mountDeviceScene(
   let shown = syncPercent;
   /** When the brandmark's current turn began; null while it rests. */
   let turnedAt: number | null = null;
+  /** How far through its turn the brandmark is, from 0 to 1. */
+  let into = 1;
+  const markSizeFor = () => (shown == null ? MARK_SIZE : MARK_SIZE_SYNCING);
+  /** Its height on the screen, easing to `markSizeFor()`. */
+  let markSize = markSizeFor();
   const mark = device.getObjectByName("mark") as Mesh;
 
-  /** Sizes and turns the brandmark, `into` the way through a turn. */
-  const placeMark = (into: number) => {
-    const size =
-      (shown == null ? MARK_SIZE : MARK_SIZE_SYNCING) * model.screen.width;
+  const placeMark = () => {
     const dip =
       into < 0.5
         ? 1 + (MARK_DIP - 1) * MARK_DIP_EASE(into * 2)
         : MARK_DIP + (1 - MARK_DIP) * MARK_DIP_EASE(into * 2 - 1);
-    mark.scale.setScalar(size * MARK_SPAN * dip);
+    mark.scale.setScalar(markSize * model.screen.width * MARK_SPAN * dip);
     // Clockwise, from a full turn back to upright.
     mark.rotation.z = Math.PI * 2 * (1 - MARK_TURN_EASE(into));
   };
-  placeMark(1);
+  placeMark();
 
   const render = () => {
     device.rotation.set(pose.pitch, pose.yaw, 0);
@@ -181,18 +185,21 @@ export function mountDeviceScene(
     }
     if (!reduceMotion && (syncPercent != null || turnedAt != null)) {
       turnedAt ??= now;
-      const into = (now - turnedAt) % (MARK_TURN_MS + MARK_REST_MS);
+      const elapsed = (now - turnedAt) % (MARK_TURN_MS + MARK_REST_MS);
       // Once it ends, the turn under way finishes before the mark rests.
-      if (syncPercent == null && into >= MARK_TURN_MS) turnedAt = null;
-      placeMark(Math.min(1, into / MARK_TURN_MS));
+      if (syncPercent == null && elapsed >= MARK_TURN_MS) turnedAt = null;
+      into = Math.min(1, elapsed / MARK_TURN_MS);
     }
+    markSize = approach(markSize, markSizeFor(), MARK_RESIZE);
+    placeMark();
     render();
     const still =
       glow === on &&
       pose.yaw === goal.yaw &&
       pose.pitch === goal.pitch &&
       shown === syncPercent &&
-      turnedAt == null;
+      turnedAt == null &&
+      markSize === markSizeFor();
     frame = inView && !still ? requestAnimationFrame(step) : 0;
   };
   const paint = () => {
@@ -278,7 +285,10 @@ export function mountDeviceScene(
       if (!ready || shown == null || percent == null || percent < shown) {
         shown = percent;
         paint();
-        if (turnedAt == null) placeMark(1);
+        if (!ready) {
+          markSize = markSizeFor();
+          placeMark();
+        }
         if (ready && !frame) render();
       }
       turn();
