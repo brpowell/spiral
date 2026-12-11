@@ -10,7 +10,8 @@ import "./DeviceRender.css";
 /**
  * A generic 3D device in the theme's accent, in the proportions the device
  * reports, with its sync's progress on its screen. It goes dark and still
- * while the device isn't connected. Dragging tilts it. Shows an icon until it is drawn, and where WebGL isn't available.
+ * while the device isn't connected. Dragging tilts it. Shows an icon
+ * where WebGL isn't available.
  */
 export function DeviceRender({
   shape,
@@ -28,7 +29,9 @@ export function DeviceRender({
   const sceneRef = useRef<DeviceScene | null>(null);
   const percentRef = useRef(syncPercent);
   const connectedRef = useRef(connected);
-  const [drawn, setDrawn] = useState(false);
+  const [failed, setFailed] = useState(
+    () => typeof WebGL2RenderingContext === "undefined",
+  );
 
   // The device list reloads often, with equal shapes.
   const shapeKey = JSON.stringify(shape);
@@ -50,11 +53,15 @@ export function DeviceRender({
   useEffect(() => {
     const host = hostRef.current;
     if (!host || typeof WebGL2RenderingContext === "undefined") return;
+    setFailed(false);
     let cancelled = false;
     const drop = () => {
       sceneRef.current?.dispose();
       sceneRef.current = null;
-      setDrawn(false);
+    };
+    const fail = () => {
+      drop();
+      setFailed(true);
     };
     // three.js is large, and only a device's page needs it.
     import("./deviceScene")
@@ -66,12 +73,13 @@ export function DeviceRender({
           reduceMotion,
           syncPercent: percentRef.current,
           awake: connectedRef.current,
-          onLost: drop,
+          onLost: fail,
         });
-        setDrawn(sceneRef.current != null);
+        if (!sceneRef.current) fail();
       })
       .catch((error: unknown) => {
         console.error("Couldn't draw the device:", error);
+        if (!cancelled) fail();
       });
     return () => {
       cancelled = true;
@@ -81,7 +89,7 @@ export function DeviceRender({
 
   return (
     <div className="device-render" ref={hostRef}>
-      {drawn ? null : <IconSmartphone />}
+      {failed ? <IconSmartphone /> : null}
     </div>
   );
 }

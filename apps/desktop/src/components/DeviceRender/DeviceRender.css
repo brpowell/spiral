@@ -18,6 +18,13 @@
   height: 100%;
   cursor: grab;
   touch-action: pan-y;
+  animation: device-render-in 0.25s ease-out;
+}
+
+@keyframes device-render-in {
+  from {
+    opacity: 0;
+  }
 }
 
 .device-render__canvas:active {

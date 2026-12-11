@@ -3,17 +3,13 @@ import {
   CanvasTexture,
   CapsuleGeometry,
   Color,
-  DoubleSide,
   ExtrudeGeometry,
   Group,
   MathUtils,
   Mesh,
   MeshBasicMaterial,
-  MeshPhysicalMaterial,
-  MeshStandardMaterial,
+  MeshMatcapMaterial,
   PerspectiveCamera,
-  PlaneGeometry,
-  PMREMGenerator,
   RingGeometry,
   Scene,
   Shape,
@@ -22,10 +18,10 @@ import {
   WebGLRenderer,
   type BufferGeometry,
   type Material,
-  type Vector3Tuple,
 } from "three";
 import { BRANDMARK_CENTER, BRANDMARK_NOTES } from "@/components/icons";
 import type { DeviceModel } from "@/lib/devices/deviceModel";
+import { studioLight } from "./studioLight";
 
 export interface DeviceScene {
   setSyncPercent(percent: number | null): void;
@@ -73,6 +69,8 @@ const WIND_DOWN = 1;
 const SPIN_UP = 1.4;
 const SCREEN_OFF = 5;
 const SCREEN_ON = 9;
+/** Its idle motion is too slow for 60 frames a second to look any smoother than 30. */
+const DRIFT_FRAME_MS = 1000 / 30 - 4;
 /** Wide, so near edges loom as it turns. */
 const FIELD_OF_VIEW = 40;
 /** Room around it to turn and bob in, as a multiple of its size. */
@@ -83,7 +81,8 @@ const EDGE = 1.6;
 const SCREEN_TEXTURE_HEIGHT = 1024;
 
 /**
- * Draws a generic device in `host`, on a canvas it adds there. Null where
+ * Draws a generic device in `host`, on a canvas it adds there once its
+ * shaders have compiled, which doesn't block. Null where
  * WebGL 2 isn't available. It floats while it's awake and in view; asleep,
  * scrolled away, or at rest with reduced motion, it draws nothing.
  */
@@ -98,17 +97,10 @@ export function mountDeviceScene(
     onLost,
   }: DeviceSceneOptions,
 ): DeviceScene | null {
-  const canvas = document.createElement("canvas");
-  canvas.className = "device-render__canvas";
-  const context = canvas.getContext("webgl2", { alpha: true, antialias: true });
-  if (!context) return null;
-
-  const renderer = new WebGLRenderer({ canvas, context, alpha: true });
-  renderer.toneMapping = ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.15;
+  const stage = takeStage();
+  if (!stage) return null;
+  const { renderer, canvas, materials } = stage;
   const scene = new Scene();
-  const environment = studio(renderer);
-  scene.environment = environment.texture;
 
   const screen = document.createElement("canvas");
   screen.height = SCREEN_TEXTURE_HEIGHT;
@@ -120,18 +112,16 @@ export function mountDeviceScene(
   texture.colorSpace = SRGBColorSpace;
   texture.anisotropy = 8;
 
-  const display = new MeshBasicMaterial({
-    map: texture,
-    toneMapped: false,
-    transparent: true,
-  });
-  const device = buildDevice(model, resolveColor(accent), display);
+  materials.metal.color.copy(resolveColor(accent));
+  materials.display.map = texture;
+  const device = buildDevice(model, materials);
   scene.add(device);
   const camera = new PerspectiveCamera(FIELD_OF_VIEW, 1, 1, 5000);
 
   const rest = reduceMotion ? STILL : REST;
   const pose = { ...rest, yaw: reduceMotion ? rest.yaw : ENTER_YAW };
   const goal = { ...rest };
+  let ready = false;
   let frame = 0;
   let last = 0;
   let inView = true;
@@ -143,6 +133,8 @@ export function mountDeviceScene(
   let glow = speed;
   /** How much of the idle motion shows: none while it's dragged. */
   let idle = 0;
+  /** Nothing is moving but its idle motion. */
+  let drifting = false;
 
   const cycle = (every: number) => (floated * Math.PI * 2) / every;
   const render = () => {
@@ -154,10 +146,14 @@ export function mountDeviceScene(
     );
     device.position.y =
       idle * BOB.by * model.height * Math.sin(cycle(BOB.every));
-    display.opacity = glow;
+    materials.display.opacity = glow;
     renderer.render(scene, camera);
   };
   const step = (now: number) => {
+    if (drifting && !pointer && now - last < DRIFT_FRAME_MS) {
+      frame = requestAnimationFrame(step);
+      return;
+    }
     // A frame can be stamped before the turn that asked for it.
     const seconds = MathUtils.clamp((now - last) / 1000, 0, 0.05);
     last = now;
@@ -183,17 +179,19 @@ export function mountDeviceScene(
       pose.yaw === goal.yaw &&
       pose.pitch === goal.pitch;
     const resting = still && (reduceMotion || !awake);
+    drifting = still;
     frame = inView && !resting ? requestAnimationFrame(step) : 0;
   };
   const turn = () => {
-    if (frame) return;
+    if (!ready || frame) return;
     last = performance.now();
+    drifting = false;
     frame = requestAnimationFrame(step);
   };
 
   const fit = () => {
     const { clientWidth: width, clientHeight: height } = host;
-    if (!width || !height) return;
+    if (!ready || !width || !height) return;
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.setSize(width, height, false);
     camera.aspect = width / height;
@@ -222,14 +220,20 @@ export function mountDeviceScene(
     Object.assign(goal, rest);
     turn();
   };
-  canvas.addEventListener("pointerdown", onPointerDown);
-  canvas.addEventListener("pointermove", onPointerMove);
-  canvas.addEventListener("lostpointercapture", onPointerEnd);
-  canvas.addEventListener("webglcontextlost", onLost);
+  const listeners = new AbortController();
+  const { signal } = listeners;
+  canvas.addEventListener("pointerdown", onPointerDown, { signal });
+  canvas.addEventListener("pointermove", onPointerMove, { signal });
+  canvas.addEventListener("lostpointercapture", onPointerEnd, { signal });
+  canvas.addEventListener("webglcontextlost", onLost, { signal });
 
-  host.append(canvas);
-  fit();
-  turn();
+  const compiled = renderer.compileAsync(scene, camera).then(() => {
+    if (signal.aborted) return;
+    ready = true;
+    host.append(canvas);
+    fit();
+    turn();
+  });
   const resize = new ResizeObserver(fit);
   resize.observe(host);
   const view = new IntersectionObserver((entries) => {
@@ -242,7 +246,7 @@ export function mountDeviceScene(
     setSyncPercent(percent) {
       paintScreen(screen, model, accent, percent);
       texture.needsUpdate = true;
-      if (!frame) render();
+      if (ready && !frame) render();
     },
     setAwake(next) {
       awake = next;
@@ -252,54 +256,82 @@ export function mountDeviceScene(
       cancelAnimationFrame(frame);
       resize.disconnect();
       view.disconnect();
-      // Letting the context go fires this.
-      canvas.removeEventListener("webglcontextlost", onLost);
+      listeners.abort();
       canvas.remove();
-      disposeMeshes(device);
-      texture.dispose();
-      environment.dispose();
-      renderer.dispose();
-      renderer.forceContextLoss();
+      // Disposing of a material mid-compile would break the compile.
+      void compiled.finally(() => {
+        disposeGeometry(device);
+        materials.display.map = null;
+        texture.dispose();
+        returnStage(stage);
+      });
     },
   };
 }
 
-/** Softly lit panels in a dark room, for the metal to reflect. */
-function studio(renderer: WebGLRenderer) {
-  const room = new Scene();
-  room.background = new Color("#4a4c58");
-  const panels = [
-    { at: [-5, 3, 4], size: [3, 7], light: 7 },
-    { at: [5, 1, 3], size: [1.2, 8], light: 9 },
-    { at: [0, 7, 0], size: [8, 4], light: 1.2 },
-    { at: [4, 3, -5], size: [2, 6], light: 4 },
-    // What each side edge reflects at its end of the orbit.
-    { at: [-6, 0, -1], size: [3, 8], light: 1.8 },
-    { at: [6, 0, -1], size: [3, 8], light: 1.8 },
-  ] satisfies { at: Vector3Tuple; size: [number, number]; light: number }[];
-  for (const { at, size, light } of panels) {
-    const panel = new Mesh(
-      new PlaneGeometry(...size),
-      new MeshBasicMaterial({
-        color: new Color(light, light, light),
-        side: DoubleSide,
-      }),
-    );
-    panel.position.set(...at);
-    panel.lookAt(0, 0, 0);
-    room.add(panel);
+/** A canvas with its context and materials, whose shaders outlast one scene. */
+interface Stage {
+  canvas: HTMLCanvasElement;
+  renderer: WebGLRenderer;
+  materials: ReturnType<typeof createMaterials>;
+}
+
+/**
+ * The last stage returned, for the next scene. Making one takes a WebGL
+ * context and compiles shaders, and WebKit is slow to free what it held.
+ */
+let spare: Stage | null = null;
+
+function takeStage(): Stage | null {
+  const kept = spare;
+  spare = null;
+  if (kept && !kept.renderer.getContext().isContextLost()) return kept;
+  if (kept) disposeStage(kept);
+
+  const canvas = document.createElement("canvas");
+  canvas.className = "device-render__canvas";
+  const context = canvas.getContext("webgl2", { alpha: true, antialias: true });
+  if (!context) return null;
+  const renderer = new WebGLRenderer({ canvas, context, alpha: true });
+  renderer.toneMapping = ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.15;
+  return { canvas, renderer, materials: createMaterials() };
+}
+
+function returnStage(stage: Stage) {
+  if (spare || stage.renderer.getContext().isContextLost()) {
+    disposeStage(stage);
+    return;
   }
-  const generator = new PMREMGenerator(renderer);
-  const target = generator.fromScene(room, 0.04);
-  generator.dispose();
-  disposeMeshes(room);
-  return target;
+  // Its drawing buffer is most of what it holds.
+  stage.renderer.setSize(1, 1, false);
+  spare = stage;
+}
+
+function disposeStage({ renderer, materials }: Stage) {
+  materials.metal.matcap?.dispose();
+  for (const material of Object.values(materials)) material.dispose();
+  renderer.dispose();
+  renderer.forceContextLoss();
+}
+
+/** Simple ones, which compile fast and are cheap to draw. */
+function createMaterials() {
+  const matcap = studioLight();
+  return {
+    metal: new MeshMatcapMaterial({ matcap }),
+    /** The panel while it's off, under what it shows. */
+    off: new MeshMatcapMaterial({ matcap, color: "#1c1c1f" }),
+    // Unlit: reflections would wash the borders out to grey.
+    glass: new MeshBasicMaterial({ color: "#08080a" }),
+    detail: new MeshBasicMaterial({ color: "#46464c" }),
+    display: new MeshBasicMaterial({ toneMapped: false, transparent: true }),
+  };
 }
 
 function buildDevice(
   { width, height, depth, radius, screen, front }: DeviceModel,
-  color: Color,
-  display: Material,
+  { metal, off, glass, detail, display }: Stage["materials"],
 ): Group {
   const device = new Group();
   const face = depth / 2;
@@ -309,15 +341,6 @@ function buildDevice(
     device.add(mesh);
     return mesh;
   };
-  const metal = new MeshStandardMaterial({
-    color,
-    metalness: 0.9,
-    roughness: 0.38,
-  });
-  // Unlit: reflections would wash the borders out to grey.
-  const glass = new MeshBasicMaterial({ color: "#08080a" });
-  const detail = new MeshStandardMaterial({ color: "#2a2a2e", roughness: 0.6 });
-
   const body = new ExtrudeGeometry(
     roundedRect(width - 2 * EDGE, height - 2 * EDGE, radius - EDGE),
     {
@@ -353,16 +376,7 @@ function buildDevice(
       position.getY(i) / screen.height + 0.5,
     );
   }
-  // The panel while it's off, under what it shows.
-  add(
-    panel,
-    new MeshPhysicalMaterial({
-      color: "#050506",
-      roughness: 0.3,
-      specularIntensity: 0.3,
-    }),
-    face + 0.1,
-  );
+  add(panel, off, face + 0.1);
   add(panel, display, face + 0.14);
 
   for (const [length, y] of [
@@ -488,10 +502,8 @@ function resolveColor(css: string): Color {
   return new Color().setRGB(r / 255, g / 255, b / 255, SRGBColorSpace);
 }
 
-function disposeMeshes(root: Group | Scene) {
+function disposeGeometry(root: Group) {
   root.traverse((node) => {
-    if (!(node instanceof Mesh)) return;
-    (node.geometry as BufferGeometry).dispose();
-    (node.material as Material).dispose();
+    if (node instanceof Mesh) (node.geometry as BufferGeometry).dispose();
   });
 }
