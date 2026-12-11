@@ -25,7 +25,7 @@ import { studioLight } from "./studioLight";
 
 export interface DeviceScene {
   setSyncPercent(percent: number | null): void;
-  /** Awake, it floats with its screen on; asleep, it winds down and goes dark. */
+  /** Awake, its screen is on; asleep, it goes dark. */
   setAwake(awake: boolean): void;
   dispose(): void;
 }
@@ -41,11 +41,9 @@ interface DeviceSceneOptions {
   onLost: () => void;
 }
 
-/** How it sits, and where it swings in from, in radians. */
-const REST = { yaw: 0, pitch: 0.06 };
-/** With reduced motion there's no orbit to show its edge. */
-const STILL = { yaw: -0.48, pitch: 0.1 };
-const ENTER_YAW = -1;
+/** How it sits, turned to show an edge, and where it swings in from, in radians. */
+const REST = { yaw: -0.5, pitch: 0.2 };
+const ENTER = { yaw: -1, pitch: 0.06 };
 /** Dragging turns it this far at most, so its blank back never shows. */
 const MAX_YAW = 1;
 const MAX_PITCH = 0.45;
@@ -53,27 +51,12 @@ const RADIANS_PER_PIXEL = 0.01;
 /** How fast it follows; higher is snappier. */
 const FOLLOW = 9;
 
-/**
- * Its idle motion. It turns as if the viewer circled in front of it, up and
- * down as far as `pitch` and side to side as far as `yaw` (radians), while it
- * bobs by a share of its height. Each `every` is a cycle's seconds; they
- * don't line up, so the motion never visibly repeats.
- */
-const ORBIT = { yaw: 0.72, pitch: 0.2, every: 19 };
-const BOB = { by: 0.035, every: 9.6 };
-const ROLL = { by: 0.02, every: 11.3 };
-/** Where in its orbit it starts: turned aside, so one that's asleep shows its edge. */
-const ORBIT_START = 0.88;
-/** How fast it winds down and gets going again, and its screen goes off and on. */
-const WIND_DOWN = 1;
-const SPIN_UP = 1.4;
+/** How fast its screen goes off and on. */
 const SCREEN_OFF = 5;
 const SCREEN_ON = 9;
-/** Its idle motion is too slow for 60 frames a second to look any smoother than 30. */
-const DRIFT_FRAME_MS = 1000 / 30 - 4;
 /** Wide, so near edges loom as it turns. */
 const FIELD_OF_VIEW = 40;
-/** Room around it to turn and bob in, as a multiple of its size. */
+/** Room around it to turn in, as a multiple of its size. */
 const ROOM = 1.13;
 
 /** The body's rounded edge, in millimetres. */
@@ -82,9 +65,8 @@ const SCREEN_TEXTURE_HEIGHT = 1024;
 
 /**
  * Draws a generic device in `host`, on a canvas it adds there once its
- * shaders have compiled, which doesn't block. Null where
- * WebGL 2 isn't available. It floats while it's awake and in view; asleep,
- * scrolled away, or at rest with reduced motion, it draws nothing.
+ * shaders have compiled, which doesn't block. Null where WebGL 2 isn't
+ * available. It swings in, then draws only when something changes.
  */
 export function mountDeviceScene(
   host: HTMLElement,
@@ -118,42 +100,22 @@ export function mountDeviceScene(
   scene.add(device);
   const camera = new PerspectiveCamera(FIELD_OF_VIEW, 1, 1, 5000);
 
-  const rest = reduceMotion ? STILL : REST;
-  const pose = { ...rest, yaw: reduceMotion ? rest.yaw : ENTER_YAW };
-  const goal = { ...rest };
+  const pose = { ...(reduceMotion ? REST : ENTER) };
+  const goal = { ...REST };
   let ready = false;
   let frame = 0;
   let last = 0;
   let inView = true;
   let pointer: { id: number; x: number; y: number } | null = null;
-  /** Seconds into its idle motion. */
-  let floated = ORBIT.every * ORBIT_START;
-  /** How much of its idle speed it has, and of its screen's brightness. */
-  let speed = awake ? 1 : 0;
-  let glow = speed;
-  /** How much of the idle motion shows: none while it's dragged. */
-  let idle = 0;
-  /** Nothing is moving but its idle motion. */
-  let drifting = false;
+  /** How bright its screen is. */
+  let glow = awake ? 1 : 0;
 
-  const cycle = (every: number) => (floated * Math.PI * 2) / every;
   const render = () => {
-    const orbit = cycle(ORBIT.every);
-    device.rotation.set(
-      pose.pitch + idle * ORBIT.pitch * Math.cos(orbit),
-      pose.yaw + idle * ORBIT.yaw * Math.sin(orbit),
-      idle * ROLL.by * Math.sin(cycle(ROLL.every)),
-    );
-    device.position.y =
-      idle * BOB.by * model.height * Math.sin(cycle(BOB.every));
+    device.rotation.set(pose.pitch, pose.yaw, 0);
     materials.display.opacity = glow;
     renderer.render(scene, camera);
   };
   const step = (now: number) => {
-    if (drifting && !pointer && now - last < DRIFT_FRAME_MS) {
-      frame = requestAnimationFrame(step);
-      return;
-    }
     // A frame can be stamped before the turn that asked for it.
     const seconds = MathUtils.clamp((now - last) / 1000, 0, 0.05);
     last = now;
@@ -164,28 +126,17 @@ export function mountDeviceScene(
       return Math.abs(to - next) < 0.001 ? to : next;
     };
     const on = awake ? 1 : 0;
-    const floating = reduceMotion || pointer ? 0 : 1;
-    speed = approach(speed, on, awake ? SPIN_UP : WIND_DOWN);
     glow = approach(glow, on, awake ? SCREEN_ON : SCREEN_OFF);
-    idle = approach(idle, floating, FOLLOW);
     pose.yaw = approach(pose.yaw, goal.yaw, FOLLOW);
     pose.pitch = approach(pose.pitch, goal.pitch, FOLLOW);
-    floated += seconds * speed;
     render();
     const still =
-      speed === on &&
-      glow === on &&
-      idle === floating &&
-      pose.yaw === goal.yaw &&
-      pose.pitch === goal.pitch;
-    const resting = still && (reduceMotion || !awake);
-    drifting = still;
-    frame = inView && !resting ? requestAnimationFrame(step) : 0;
+      glow === on && pose.yaw === goal.yaw && pose.pitch === goal.pitch;
+    frame = inView && !still ? requestAnimationFrame(step) : 0;
   };
   const turn = () => {
     if (!ready || frame) return;
     last = performance.now();
-    drifting = false;
     frame = requestAnimationFrame(step);
   };
 
@@ -209,15 +160,15 @@ export function mountDeviceScene(
   };
   const onPointerMove = (event: PointerEvent) => {
     if (pointer?.id !== event.pointerId) return;
-    const yaw = rest.yaw + (event.clientX - pointer.x) * RADIANS_PER_PIXEL;
-    const pitch = rest.pitch + (event.clientY - pointer.y) * RADIANS_PER_PIXEL;
+    const yaw = REST.yaw + (event.clientX - pointer.x) * RADIANS_PER_PIXEL;
+    const pitch = REST.pitch + (event.clientY - pointer.y) * RADIANS_PER_PIXEL;
     goal.yaw = MathUtils.clamp(yaw, -MAX_YAW, MAX_YAW);
     goal.pitch = MathUtils.clamp(pitch, -MAX_PITCH, MAX_PITCH);
     turn();
   };
   const onPointerEnd = () => {
     pointer = null;
-    Object.assign(goal, rest);
+    Object.assign(goal, REST);
     turn();
   };
   const listeners = new AbortController();

@@ -20,7 +20,7 @@ const PANELS: {
   { at: [5, 1, 3], size: [1.2, 8], light: 9 },
   { at: [0, 7, 0], size: [8, 4], light: 1.2 },
   { at: [4, 3, -5], size: [2, 6], light: 4 },
-  // What each side edge reflects at its end of the orbit.
+  // What each side edge reflects when it's turned to show.
   { at: [-6, 0, -1], size: [3, 8], light: 1.8 },
   { at: [6, 0, -1], size: [3, 8], light: 1.8 },
 ];
