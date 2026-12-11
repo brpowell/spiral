@@ -9,6 +9,7 @@ import {
   MathUtils,
   Mesh,
   MeshBasicMaterial,
+  MeshPhysicalMaterial,
   MeshStandardMaterial,
   PerspectiveCamera,
   PlaneGeometry,
@@ -28,6 +29,8 @@ import type { DeviceModel } from "@/lib/devices/deviceModel";
 
 export interface DeviceScene {
   setSyncPercent(percent: number | null): void;
+  /** Awake, it floats with its screen on; asleep, it winds down and goes dark. */
+  setAwake(awake: boolean): void;
   dispose(): void;
 }
 
@@ -37,6 +40,7 @@ interface DeviceSceneOptions {
   accent: string;
   reduceMotion: boolean;
   syncPercent: number | null;
+  awake: boolean;
   /** The GPU dropped the context: there is nothing left to draw on. */
   onLost: () => void;
 }
@@ -62,6 +66,13 @@ const FOLLOW = 9;
 const ORBIT = { yaw: 0.72, pitch: 0.2, every: 19 };
 const BOB = { by: 0.035, every: 9.6 };
 const ROLL = { by: 0.02, every: 11.3 };
+/** Where in its orbit it starts: turned aside, so one that's asleep shows its edge. */
+const ORBIT_START = 0.88;
+/** How fast it winds down and gets going again, and its screen goes off and on. */
+const WIND_DOWN = 1;
+const SPIN_UP = 1.4;
+const SCREEN_OFF = 5;
+const SCREEN_ON = 9;
 /** Wide, so near edges loom as it turns. */
 const FIELD_OF_VIEW = 40;
 /** Room around it to turn and bob in, as a multiple of its size. */
@@ -73,12 +84,19 @@ const SCREEN_TEXTURE_HEIGHT = 1024;
 
 /**
  * Draws a generic device in `host`, on a canvas it adds there. Null where
- * WebGL 2 isn't available. It floats while it's in view; scrolled away, or
- * at rest with reduced motion, it draws nothing.
+ * WebGL 2 isn't available. It floats while it's awake and in view; asleep,
+ * scrolled away, or at rest with reduced motion, it draws nothing.
  */
 export function mountDeviceScene(
   host: HTMLElement,
-  { model, accent, reduceMotion, syncPercent, onLost }: DeviceSceneOptions,
+  {
+    model,
+    accent,
+    reduceMotion,
+    syncPercent,
+    awake,
+    onLost,
+  }: DeviceSceneOptions,
 ): DeviceScene | null {
   const canvas = document.createElement("canvas");
   canvas.className = "device-render__canvas";
@@ -102,7 +120,12 @@ export function mountDeviceScene(
   texture.colorSpace = SRGBColorSpace;
   texture.anisotropy = 8;
 
-  const device = buildDevice(model, resolveColor(accent), texture);
+  const display = new MeshBasicMaterial({
+    map: texture,
+    toneMapped: false,
+    transparent: true,
+  });
+  const device = buildDevice(model, resolveColor(accent), display);
   scene.add(device);
   const camera = new PerspectiveCamera(FIELD_OF_VIEW, 1, 1, 5000);
 
@@ -113,8 +136,11 @@ export function mountDeviceScene(
   let last = 0;
   let inView = true;
   let pointer: { id: number; x: number; y: number } | null = null;
-  /** Seconds it has floated for. */
-  let floated = 0;
+  /** Seconds into its idle motion. */
+  let floated = ORBIT.every * ORBIT_START;
+  /** How much of its idle speed it has, and of its screen's brightness. */
+  let speed = awake ? 1 : 0;
+  let glow = speed;
   /** How much of the idle motion shows: none while it's dragged. */
   let idle = 0;
 
@@ -128,24 +154,36 @@ export function mountDeviceScene(
     );
     device.position.y =
       idle * BOB.by * model.height * Math.sin(cycle(BOB.every));
+    display.opacity = glow;
     renderer.render(scene, camera);
   };
   const step = (now: number) => {
-    const seconds = Math.min(0.05, (now - last) / 1000);
+    // A frame can be stamped before the turn that asked for it.
+    const seconds = MathUtils.clamp((now - last) / 1000, 0, 0.05);
     last = now;
-    const share = reduceMotion ? 1 : 1 - Math.exp(-FOLLOW * seconds);
-    if (!reduceMotion) {
-      floated += seconds;
-      idle += ((pointer ? 0 : 1) - idle) * share;
-    }
-    pose.yaw += (goal.yaw - pose.yaw) * share;
-    pose.pitch += (goal.pitch - pose.pitch) * share;
-    const left = Math.hypot(goal.yaw - pose.yaw, goal.pitch - pose.pitch);
-    const settled = left < 0.001;
-    if (settled) Object.assign(pose, goal);
+    const approach = (from: number, to: number, rate: number) => {
+      const next = reduceMotion
+        ? to
+        : from + (to - from) * (1 - Math.exp(-rate * seconds));
+      return Math.abs(to - next) < 0.001 ? to : next;
+    };
+    const on = awake ? 1 : 0;
+    const floating = reduceMotion || pointer ? 0 : 1;
+    speed = approach(speed, on, awake ? SPIN_UP : WIND_DOWN);
+    glow = approach(glow, on, awake ? SCREEN_ON : SCREEN_OFF);
+    idle = approach(idle, floating, FOLLOW);
+    pose.yaw = approach(pose.yaw, goal.yaw, FOLLOW);
+    pose.pitch = approach(pose.pitch, goal.pitch, FOLLOW);
+    floated += seconds * speed;
     render();
-    frame =
-      inView && !(reduceMotion && settled) ? requestAnimationFrame(step) : 0;
+    const still =
+      speed === on &&
+      glow === on &&
+      idle === floating &&
+      pose.yaw === goal.yaw &&
+      pose.pitch === goal.pitch;
+    const resting = still && (reduceMotion || !awake);
+    frame = inView && !resting ? requestAnimationFrame(step) : 0;
   };
   const turn = () => {
     if (frame) return;
@@ -206,6 +244,10 @@ export function mountDeviceScene(
       texture.needsUpdate = true;
       if (!frame) render();
     },
+    setAwake(next) {
+      awake = next;
+      turn();
+    },
     dispose() {
       cancelAnimationFrame(frame);
       resize.disconnect();
@@ -257,7 +299,7 @@ function studio(renderer: WebGLRenderer) {
 function buildDevice(
   { width, height, depth, radius, screen, front }: DeviceModel,
   color: Color,
-  texture: CanvasTexture,
+  display: Material,
 ): Group {
   const device = new Group();
   const face = depth / 2;
@@ -299,11 +341,11 @@ function buildDevice(
     face + 0.06,
   );
 
-  const display = new ShapeGeometry(
+  const panel = new ShapeGeometry(
     roundedRect(screen.width, screen.height, screen.radius),
     24,
   );
-  const { position, uv } = display.attributes;
+  const { position, uv } = panel.attributes;
   for (let i = 0; i < position.count; i++) {
     uv.setXY(
       i,
@@ -311,11 +353,17 @@ function buildDevice(
       position.getY(i) / screen.height + 0.5,
     );
   }
+  // The panel while it's off, under what it shows.
   add(
-    display,
-    new MeshBasicMaterial({ map: texture, toneMapped: false }),
-    face + 0.14,
+    panel,
+    new MeshPhysicalMaterial({
+      color: "#050506",
+      roughness: 0.3,
+      specularIntensity: 0.3,
+    }),
+    face + 0.1,
   );
+  add(panel, display, face + 0.14);
 
   for (const [length, y] of [
     [13, height * 0.12 + 25],

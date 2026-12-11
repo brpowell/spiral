@@ -9,22 +9,25 @@ import "./DeviceRender.css";
 
 /**
  * A generic 3D device in the theme's accent, in the proportions the device
- * reports, with its sync's progress on its screen. Dragging tilts it. Shows
- * an icon until it is drawn, and where WebGL isn't available.
+ * reports, with its sync's progress on its screen. It goes dark and still
+ * while the device isn't connected. Dragging tilts it. Shows an icon until it is drawn, and where WebGL isn't available.
  */
 export function DeviceRender({
   shape,
   syncPercent,
+  connected,
 }: {
   shape: DeviceShape | null;
   /** 0 to 100, or null when it isn't syncing. */
   syncPercent: number | null;
+  connected: boolean;
 }) {
   const accent = useThemeAccent() ?? "#7b8cde";
   const reduceMotion = useReducedMotion() === true;
   const hostRef = useRef<HTMLDivElement>(null);
   const sceneRef = useRef<DeviceScene | null>(null);
   const percentRef = useRef(syncPercent);
+  const connectedRef = useRef(connected);
   const [drawn, setDrawn] = useState(false);
 
   // The device list reloads often, with equal shapes.
@@ -38,6 +41,11 @@ export function DeviceRender({
     percentRef.current = syncPercent;
     sceneRef.current?.setSyncPercent(syncPercent);
   }, [syncPercent]);
+
+  useEffect(() => {
+    connectedRef.current = connected;
+    sceneRef.current?.setAwake(connected);
+  }, [connected]);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -57,6 +65,7 @@ export function DeviceRender({
           accent,
           reduceMotion,
           syncPercent: percentRef.current,
+          awake: connectedRef.current,
           onLost: drop,
         });
         setDrawn(sceneRef.current != null);

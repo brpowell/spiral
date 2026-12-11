@@ -12,7 +12,10 @@ import { UnpairDeviceDialog } from "@/components/UnpairDeviceDialog/UnpairDevice
 import { useDeviceDownloads } from "@/hooks/useDeviceDownloads";
 import { useRelativeDate } from "@/hooks/useRelativeDate";
 import { deviceStorage } from "@/lib/devices/storage";
-import { useDeviceSyncPercent } from "@/store/useConnectedDevicesStore";
+import {
+  useDeviceSyncPercent,
+  useIsDeviceConnected,
+} from "@/store/useConnectedDevicesStore";
 import { useNavigationStore } from "@/store/useNavigationStore";
 import {
   startPairedDevices,
@@ -35,6 +38,7 @@ export function DeviceDetailView({ deviceId }: { deviceId: string }) {
   );
   const loaded = usePairedDevicesStore((s) => s.loaded);
   const syncPercent = useDeviceSyncPercent(deviceId);
+  const connected = useIsDeviceConnected(deviceId);
   const lastSynced = useRelativeDate(device?.lastSyncedAtMs);
   const downloads = useDeviceDownloads(
     device?.supportsDownloads ? deviceId : null,
@@ -68,7 +72,11 @@ export function DeviceDetailView({ deviceId }: { deviceId: string }) {
         <div className="detail-view__chrome">
           <section className="device-detail__hero">
             <div className="device-detail__tile" aria-hidden>
-              <DeviceRender shape={device.shape} syncPercent={syncPercent} />
+              <DeviceRender
+                shape={device.shape}
+                syncPercent={syncPercent}
+                connected={connected}
+              />
             </div>
             <div className="device-detail__meta">
               <h1 className="device-detail__title">
