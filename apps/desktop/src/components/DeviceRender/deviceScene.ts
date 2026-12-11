@@ -66,6 +66,10 @@ const MARK_DIP = 0.86;
 /** The brandmark's height on the screen, as a share of its width. */
 const MARK_SIZE = 0.5;
 const MARK_SIZE_SYNCING = 0.36;
+/** How fast the ring fades in, drawing in to size, and out, spreading. */
+const RING_FADE = 7;
+/** How much wider the ring is when it's all but gone. */
+const RING_SPREAD = 0.3;
 /** How fast it shrinks into the ring, and grows back once it's gone. */
 const MARK_RESIZE = 6;
 /** How fast its screen goes off and on. */
@@ -139,11 +143,15 @@ export function mountDeviceScene(
   let glow = awake ? 1 : 0;
   /** How full the sync ring is drawn, on its way to `syncPercent`. */
   let shown = syncPercent;
+  /** How much of the ring shows; it fades and spreads as it goes. */
+  let ringShows = syncPercent == null ? 0 : 1;
+  const ringGoal = () => (syncPercent == null ? 0 : 1);
   /** When the brandmark's current turn began; null while it rests. */
   let turnedAt: number | null = null;
   /** How far through its turn the brandmark is, from 0 to 1. */
   let into = 1;
-  const markSizeFor = () => (shown == null ? MARK_SIZE : MARK_SIZE_SYNCING);
+  const markSizeFor = () =>
+    syncPercent == null ? MARK_SIZE : MARK_SIZE_SYNCING;
   /** Its height on the screen, easing to `markSizeFor()`. */
   let markSize = markSizeFor();
   const mark = device.getObjectByName("mark") as Mesh;
@@ -179,8 +187,12 @@ export function mountDeviceScene(
     glow = approach(glow, on, awake ? SCREEN_ON : SCREEN_OFF);
     pose.yaw = approach(pose.yaw, goal.yaw, FOLLOW);
     pose.pitch = approach(pose.pitch, goal.pitch, FOLLOW);
-    if (shown != null && syncPercent != null && shown !== syncPercent) {
-      shown = approach(shown, syncPercent, PROGRESS_FOLLOW);
+    const filling = syncPercent != null && shown !== syncPercent;
+    if (filling || ringShows !== ringGoal()) {
+      if (shown != null && syncPercent != null) {
+        shown = approach(shown, syncPercent, PROGRESS_FOLLOW);
+      }
+      ringShows = approach(ringShows, ringGoal(), RING_FADE);
       paint();
     }
     if (!reduceMotion && (syncPercent != null || turnedAt != null)) {
@@ -197,13 +209,14 @@ export function mountDeviceScene(
       glow === on &&
       pose.yaw === goal.yaw &&
       pose.pitch === goal.pitch &&
-      shown === syncPercent &&
+      (syncPercent == null || shown === syncPercent) &&
+      ringShows === ringGoal() &&
       turnedAt == null &&
       markSize === markSizeFor();
     frame = inView && !still ? requestAnimationFrame(step) : 0;
   };
   const paint = () => {
-    paintScreen(screen, model, accent, shown);
+    paintScreen(screen, model, accent, ringShows > 0 ? shown : null, ringShows);
     texture.needsUpdate = true;
   };
   const turn = () => {
@@ -280,16 +293,18 @@ export function mountDeviceScene(
 
   return {
     setSyncPercent(percent) {
+      const starting = syncPercent == null;
       syncPercent = percent;
-      // Shown at once when it starts, ends, or starts over; eased between.
-      if (!ready || shown == null || percent == null || percent < shown) {
+      // Full at once when it starts or starts over, eased between. When it
+      // ends, the ring keeps what it showed as it fades.
+      if (percent != null && (starting || shown == null || percent < shown)) {
         shown = percent;
+      }
+      if (!ready) {
+        ringShows = ringGoal();
+        markSize = markSizeFor();
+        placeMark();
         paint();
-        if (!ready) {
-          markSize = markSizeFor();
-          placeMark();
-        }
-        if (ready && !frame) render();
       }
       turn();
     },
@@ -544,6 +559,8 @@ function paintScreen(
   { screen, front }: DeviceModel,
   accent: string,
   syncPercent: number | null,
+  /** How much of the ring shows, from 0 to 1. */
+  ringShows = 1,
 ) {
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
@@ -562,7 +579,9 @@ function paintScreen(
   ctx.fillRect(0, 0, width, height);
 
   if (syncPercent != null) {
-    const radius = unit * 0.34;
+    ctx.save();
+    ctx.globalAlpha = ringShows;
+    const radius = unit * 0.34 * (1 + RING_SPREAD * (1 - ringShows));
     const start = -Math.PI / 2;
     ctx.lineWidth = unit * 0.045;
     ctx.lineCap = "round";
@@ -582,6 +601,7 @@ function paintScreen(
       );
       ctx.stroke();
     }
+    ctx.restore();
   }
 
   // A glare across the top corner.
