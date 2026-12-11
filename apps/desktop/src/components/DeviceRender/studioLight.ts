@@ -25,17 +25,19 @@ const PANELS: {
   { at: [6, 0, -1], size: [3, 8], light: 1.8 },
 ];
 const ROOM = "#4a4c58";
-const ROUGHNESS = 0.38;
+/** Brushed metal; frosted glass is near 1. */
+const METAL = 0.38;
 const SIZE = 32;
 const SAMPLES = 64;
 
 /**
- * How brushed metal lit by the panels looks facing each way, as a matcap.
+ * How a surface lit by the panels looks facing each way, as a matcap: the
+ * rougher it is, the softer the panels it reflects.
  * The lights and camera never move, so it's worked out once here: an
  * environment map would look the same, but its shaders take most of a second
  * to compile the first time.
  */
-export function studioLight(): DataTexture {
+export function studioLight(roughness = METAL): DataTexture {
   const panels = PANELS.map(({ at, size, light }) => {
     const panel = new Object3D();
     panel.position.set(...at);
@@ -57,7 +59,7 @@ export function studioLight(): DataTexture {
     };
   });
   const room = new Color(ROOM);
-  const spread = ROUGHNESS ** 4;
+  const spread = roughness ** 4;
 
   const normal = new Vector3();
   const side = new Vector3();

@@ -59,8 +59,9 @@ const FIELD_OF_VIEW = 40;
 /** Room around it to turn in, as a multiple of its size. */
 const ROOM = 1.13;
 
-/** How much darker the back is than the frame, so it doesn't glare. */
-const BACK_SHADE = 0.55;
+/** The back is matte, and darker than the frame so it doesn't glare. */
+const FROSTED = 0.9;
+const BACK_SHADE = 0.5;
 /** The body's rounded edge, in millimetres. */
 const EDGE = 1.6;
 const SCREEN_TEXTURE_HEIGHT = 1024;
@@ -285,6 +286,7 @@ function returnStage(stage: Stage) {
 
 function disposeStage({ renderer, materials }: Stage) {
   materials.metal.matcap?.dispose();
+  materials.back.matcap?.dispose();
   for (const material of Object.values(materials)) material.dispose();
   renderer.dispose();
   renderer.forceContextLoss();
@@ -296,7 +298,7 @@ function createMaterials() {
   return {
     metal: new MeshMatcapMaterial({ matcap }),
     /** Frosted glass on the back, tinted to match. */
-    back: new MeshMatcapMaterial({ matcap }),
+    back: new MeshMatcapMaterial({ matcap: studioLight(FROSTED) }),
     /** The panel while it's off, under what it shows. */
     off: new MeshMatcapMaterial({ matcap, color: "#1c1c1f" }),
     // Unlit: reflections would wash the borders out to grey.
@@ -386,8 +388,8 @@ function buildDevice(
 }
 
 /**
- * A generic camera on the back: a raised square with two lenses and a flash,
- * in the corner that's top left from behind.
+ * A generic camera on the back: two lenses in an upright pill, with a flash
+ * beside it, in the corner that's top left from behind.
  */
 function addCamera(
   device: Group,
@@ -398,15 +400,18 @@ function addCamera(
   glass: Material,
   detail: Material,
 ) {
-  const size = width * 0.38;
-  const inset = width * 0.07;
-  const x = width / 2 - inset - size / 2;
-  const y = height / 2 - inset - size / 2;
+  const lens = width * 0.065;
+  const gap = lens * 0.5;
+  const pillWidth = 2 * (lens + gap);
+  const pillHeight = 4 * lens + 3 * gap;
+  const inset = width * 0.09;
+  const x = width / 2 - inset - pillWidth / 2;
+  const y = height / 2 - inset - pillHeight / 2;
   const rise = 0.6;
   const bevel = 0.4;
 
-  const bump = new ExtrudeGeometry(
-    roundedRect(size - 2 * bevel, size - 2 * bevel, size * 0.26),
+  const pill = new ExtrudeGeometry(
+    roundedRect(pillWidth - 2 * bevel, pillHeight - 2 * bevel, pillWidth / 2),
     {
       depth: rise,
       bevelSize: bevel,
@@ -415,27 +420,27 @@ function addCamera(
       curveSegments: 16,
     },
   );
-  bump.translate(x, y, -face - rise - bevel);
-  device.add(new Mesh(bump, metal));
+  pill.translate(x, y, -face - rise - bevel);
+  device.add(new Mesh(pill, metal));
 
-  // Facing out of the back, just proud of the bump.
-  const back = -face - rise - 2 * bevel - 0.05;
+  // Facing out of the back, just proud of what they sit on.
   const onBack = (
     geometry: BufferGeometry,
     material: Material,
-    dx: number,
-    dy: number,
+    at: [number, number],
+    z: number,
   ) => {
     geometry.rotateY(Math.PI);
-    geometry.translate(x + dx, y + dy, back);
+    geometry.translate(at[0], at[1], z);
     device.add(new Mesh(geometry, material));
   };
-  const lens = size * 0.19;
-  for (const dy of [size * 0.22, -size * 0.22]) {
-    onBack(new RingGeometry(lens, lens * 1.18, 40), detail, size * 0.19, dy);
-    onBack(new CircleGeometry(lens, 40), glass, size * 0.19, dy);
+  const top = -face - rise - 2 * bevel - 0.05;
+  for (const dy of [lens + gap / 2, -lens - gap / 2]) {
+    onBack(new RingGeometry(lens, lens * 1.15, 40), detail, [x, y + dy], top);
+    onBack(new CircleGeometry(lens, 40), glass, [x, y + dy], top);
   }
-  onBack(new CircleGeometry(size * 0.06, 24), detail, -size * 0.24, 0);
+  const flash: [number, number] = [x - pillWidth / 2 - lens * 0.9, y + lens];
+  onBack(new CircleGeometry(lens * 0.32, 24), detail, flash, -face - 0.1);
 }
 
 function roundedRect(width: number, height: number, radius: number): Shape {
