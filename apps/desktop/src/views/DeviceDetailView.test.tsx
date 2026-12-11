@@ -34,6 +34,7 @@ const phone: PairedDevice = {
   supportsDownloads: false,
   freeBytes: null,
   totalBytes: null,
+  shape: null,
 };
 
 function showDevices(devices: PairedDevice[], connected: string[] = ["phone"]) {

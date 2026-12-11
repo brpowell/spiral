@@ -46,6 +46,17 @@ export interface PairedDevice {
   freeBytes: number | null;
   /** The size of its storage in bytes, as its last hello said. */
   totalBytes: number | null;
+  /** What it looks like, as its last hello said. */
+  shape: DeviceShape | null;
+}
+
+/** Roughly what a device looks like. It never names the model. */
+export interface DeviceShape {
+  kind: "phone" | "tablet";
+  /** Width and height in pixels, held upright. From the device: any size. */
+  screen: [number, number];
+  /** What interrupts the screen: `pill` is a notch or an island. */
+  front: "pill" | "punch" | "home_button" | "plain";
 }
 
 /**

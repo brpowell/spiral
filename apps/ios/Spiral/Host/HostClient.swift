@@ -75,16 +75,17 @@ enum PairRefusedReason: Equatable {
 }
 
 /// `DeviceHello` in `libs/sync/src/pairing.rs`. This app keeps downloads,
-/// so it always says so, with its storage when iOS can tell.
+/// so it always says so, with its storage and shape when iOS can tell.
 struct DeviceHello: Encodable, Equatable {
     let deviceName: String
     let supportsDownloads = true
     let freeBytes: UInt64?
     var totalBytes = DownloadFolder.standard.totalBytes()
+    var shape = DeviceShape.saved()
 
     enum CodingKeys: String, CodingKey {
         case deviceName = "device_name", supportsDownloads = "supports_downloads", freeBytes = "free_bytes"
-        case totalBytes = "total_bytes"
+        case totalBytes = "total_bytes", shape
     }
 }
 

@@ -15,7 +15,11 @@ struct SpiralApp: App {
         }
         .onChange(of: scenePhase) { _, phase in
             // At launch too: the scene becomes active once.
-            if phase == .active { app.becameActive() }
+            if phase == .active {
+                // First, so the hello it leads to carries it.
+                DeviceShape.saveCurrent()
+                app.becameActive()
+            }
             if phase == .background {
                 app.enteredBackground()
                 BackgroundRefresh.schedule()

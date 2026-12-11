@@ -518,6 +518,7 @@ async fn revoke_goes_through_the_one_shared_store() {
             supports_downloads: false,
             free_bytes: None,
             total_bytes: None,
+            shape: None,
         }]
     );
     let auth = DeviceAuth::new(Arc::clone(&store));

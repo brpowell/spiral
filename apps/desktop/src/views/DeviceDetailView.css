@@ -30,20 +30,12 @@
 }
 
 .device-detail__tile {
-  display: flex;
-  align-items: center;
-  justify-content: center;
   flex-shrink: 0;
   aspect-ratio: 1;
   box-sizing: border-box;
   border-radius: var(--radius-sm);
   background: var(--color-surface-raised);
-  color: var(--color-text-secondary);
-}
-
-.device-detail__tile svg {
-  width: 35%;
-  height: 35%;
+  overflow: hidden;
 }
 
 .device-detail__meta {

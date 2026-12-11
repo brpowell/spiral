@@ -523,10 +523,10 @@ impl Drop for TrustedForPairing {
 
 /// `PUT /v1/devices/self`: the calling device says what it is now, each
 /// time it connects. The host takes the name it sends ([`DeviceHello`]),
-/// and stores whether it supports downloads and its storage.
+/// and stores whether it supports downloads, its storage and its shape.
 /// 204, 400 for a name with nothing visible in it, or 429 with
 /// `Retry-After` for a change within [`HostLimits::rename_interval`] of the
-/// device's last one. The name it has already is always 204. The download
+/// device's last one. The name it has already is always 204. The other
 /// fields are stored whatever happens to the name, 429 included.
 async fn device_hello(
     State(state): State<AppState>,
@@ -554,6 +554,9 @@ async fn device_hello(
                         hello.free_bytes,
                         hello.total_bytes,
                     )
+                    .map_err(HostLibraryError::storage)?;
+                devices
+                    .store_shape(&id, hello.shape.as_ref())
                     .map_err(HostLibraryError::storage)?;
             }
             Ok(renamed)

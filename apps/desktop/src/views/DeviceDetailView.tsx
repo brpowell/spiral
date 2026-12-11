@@ -3,13 +3,9 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@/components/common/Button/Button";
 import { ContextMenuItem } from "@/components/ContextMenu/ContextMenu";
 import { DeviceDownloads } from "@/components/DeviceDownloads/DeviceDownloads";
+import { DeviceRender } from "@/components/DeviceRender/DeviceRender";
 import { DeviceStorageBar } from "@/components/DeviceStorageBar/DeviceStorageBar";
-import {
-  IconRefresh,
-  IconSettings,
-  IconSmartphone,
-  IconUnlink,
-} from "@/components/icons";
+import { IconRefresh, IconSettings, IconUnlink } from "@/components/icons";
 import { ManageDeviceDialog } from "@/components/ManageDeviceDialog/ManageDeviceDialog";
 import { MenuButton } from "@/components/MenuButton/MenuButton";
 import { UnpairDeviceDialog } from "@/components/UnpairDeviceDialog/UnpairDeviceDialog";
@@ -72,7 +68,7 @@ export function DeviceDetailView({ deviceId }: { deviceId: string }) {
         <div className="detail-view__chrome">
           <section className="device-detail__hero">
             <div className="device-detail__tile" aria-hidden>
-              <IconSmartphone />
+              <DeviceRender shape={device.shape} syncPercent={syncPercent} />
             </div>
             <div className="device-detail__meta">
               <h1 className="device-detail__title">

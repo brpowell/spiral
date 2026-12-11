@@ -383,6 +383,12 @@ The hello may also say `"supports_downloads": true`, `"free_bytes": N` and
 `"total_bytes": N` (the size of its storage). The host stores them in `devices.db` whatever happens to the name, 429 included, for its device page. Leaving them out
 means no downloads and unknown storage.
 
+It may also say roughly what the device looks like, for the host to draw a generic one:
+`"shape": { "kind": "phone", "screen": [1206, 2622], "front": "pill" }`. `kind` is `phone` or
+`tablet`, `screen` its width and height in pixels held upright, and `front` one of `pill` (a notch
+or island), `punch`, `home_button` or `plain`. It never names the model. Values the host doesn't
+know read as `phone` and `plain`; a shape it can't read counts as left out.
+
 ### Reporting a sync
 
 After a sync, a device sends `PUT /v1/devices/self/sync` with the cursor it holds now,

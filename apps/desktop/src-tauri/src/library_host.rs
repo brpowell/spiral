@@ -189,6 +189,8 @@ pub struct PairedDeviceInfo {
     pub free_bytes: Option<u64>,
     /// The size of its storage, in bytes, as its last hello said.
     pub total_bytes: Option<u64>,
+    /// What it looks like, as its last hello said.
+    pub shape: Option<spiral_sync::DeviceShape>,
 }
 
 impl From<PairedDevice> for PairedDeviceInfo {
@@ -203,6 +205,7 @@ impl From<PairedDevice> for PairedDeviceInfo {
             supports_downloads: device.supports_downloads,
             free_bytes: device.free_bytes,
             total_bytes: device.total_bytes,
+            shape: device.shape,
         }
     }
 }

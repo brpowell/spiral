@@ -18,6 +18,7 @@
 use crate::ids::LibraryId;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
 use std::net::IpAddr;
@@ -657,6 +658,63 @@ pub struct DeviceHello {
     /// The size of the device's storage, in bytes, when it knows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total_bytes: Option<u64>,
+    /// What the device looks like, when it knows. One this build can't read
+    /// counts as left out, so it never costs the rest of the hello.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "shape_or_none"
+    )]
+    pub shape: Option<DeviceShape>,
+}
+
+/// Roughly what a device looks like, for a host to draw a generic one. It
+/// never names the model: the host needs no list of them, and draws nobody's
+/// product.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceShape {
+    pub kind: DeviceKind,
+    /// The screen's width and height in pixels, held upright.
+    pub screen: [u32; 2],
+    pub front: DeviceFront,
+}
+
+/// A kind this build doesn't know reads as a phone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeviceKind {
+    Tablet,
+    #[serde(other)]
+    Phone,
+}
+
+/// What interrupts a device's screen. One this build doesn't know reads as
+/// [`Plain`](Self::Plain).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeviceFront {
+    /// A wide cutout at the top: a notch or an island.
+    Pill,
+    /// A round camera hole at the top.
+    Punch,
+    /// No cutout, and thick borders above and below the screen.
+    HomeButton,
+    /// Nothing.
+    #[serde(other)]
+    Plain,
+}
+
+fn shape_or_none<'de, D: Deserializer<'de>>(d: D) -> Result<Option<DeviceShape>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Lenient {
+        Shape(DeviceShape),
+        Unreadable(IgnoredAny),
+    }
+    Ok(match Lenient::deserialize(d)? {
+        Lenient::Shape(shape) => Some(shape),
+        Lenient::Unreadable(_) => None,
+    })
 }
 
 /// The body of `POST /v1/devices/self/reconnect`, sent with the device's
