@@ -675,15 +675,16 @@ async fn device_changes_reach_the_listener() {
 }
 
 /// A burst of changes, such as a device renaming itself over and over,
-/// reloads Settings once.
+/// reloads Settings once, even one that runs longer than the wait.
 #[tokio::test]
 async fn a_burst_of_device_changes_is_one_event() {
     let fx = Fixture::new("devices-burst");
     let store = fx.host.devices().await.unwrap();
     for i in 0..5 {
         store.issue(&format!("iPhone {i}"), None).unwrap();
-        // Lets the listener see each change on its own.
-        tokio::time::sleep(DEVICES_EVENT_DEBOUNCE / 10).await;
+        // Lets the listener see each change on its own, and spreads the
+        // burst over more than one wait.
+        tokio::time::sleep(DEVICES_EVENT_DEBOUNCE / 3).await;
     }
     tokio::time::timeout(Duration::from_secs(2), fx.devices_changed.notified())
         .await
