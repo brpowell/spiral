@@ -2,6 +2,7 @@ import {
   ACESFilmicToneMapping,
   CanvasTexture,
   CapsuleGeometry,
+  CircleGeometry,
   Color,
   ExtrudeGeometry,
   Group,
@@ -41,11 +42,10 @@ interface DeviceSceneOptions {
   onLost: () => void;
 }
 
-/** How it sits, turned to show an edge, and where it swings in from, in radians. */
-const REST = { yaw: -0.5, pitch: 0.2 };
-const ENTER = { yaw: -1, pitch: 0.06 };
-/** Dragging turns it this far at most, so its blank back never shows. */
-const MAX_YAW = 1;
+/** How it sits, turned in toward the page and tipped up, and where it swings in from, in radians. */
+const REST = { yaw: 0.5, pitch: -0.15 };
+const ENTER = { yaw: 1, pitch: -0.05 };
+/** Dragging spins it all the way round, but tips it only this far. */
 const MAX_PITCH = 0.45;
 const RADIANS_PER_PIXEL = 0.01;
 /** How fast it follows; higher is snappier. */
@@ -59,6 +59,8 @@ const FIELD_OF_VIEW = 40;
 /** Room around it to turn in, as a multiple of its size. */
 const ROOM = 1.13;
 
+/** How much darker the back is than the frame, so it doesn't glare. */
+const BACK_SHADE = 0.55;
 /** The body's rounded edge, in millimetres. */
 const EDGE = 1.6;
 const SCREEN_TEXTURE_HEIGHT = 1024;
@@ -94,7 +96,9 @@ export function mountDeviceScene(
   texture.colorSpace = SRGBColorSpace;
   texture.anisotropy = 8;
 
-  materials.metal.color.copy(resolveColor(accent));
+  const tint = resolveColor(accent);
+  materials.metal.color.copy(tint);
+  materials.back.color.copy(tint).multiplyScalar(BACK_SHADE);
   materials.display.map = texture;
   const device = buildDevice(model, materials);
   scene.add(device);
@@ -106,7 +110,14 @@ export function mountDeviceScene(
   let frame = 0;
   let last = 0;
   let inView = true;
-  let pointer: { id: number; x: number; y: number } | null = null;
+  /** Where a drag started, and how the device sat then. */
+  let pointer: {
+    id: number;
+    x: number;
+    y: number;
+    yaw: number;
+    pitch: number;
+  } | null = null;
   /** How bright its screen is. */
   let glow = awake ? 1 : 0;
 
@@ -155,26 +166,39 @@ export function mountDeviceScene(
 
   const onPointerDown = (event: PointerEvent) => {
     if (event.button !== 0) return;
-    pointer = { id: event.pointerId, x: event.clientX, y: event.clientY };
+    // From where it is, so catching it on its way back doesn't jump.
+    pointer = {
+      id: event.pointerId,
+      x: event.clientX,
+      y: event.clientY,
+      yaw: pose.yaw,
+      pitch: pose.pitch,
+    };
     canvas.setPointerCapture(event.pointerId);
   };
   const onPointerMove = (event: PointerEvent) => {
     if (pointer?.id !== event.pointerId) return;
-    const yaw = REST.yaw + (event.clientX - pointer.x) * RADIANS_PER_PIXEL;
-    const pitch = REST.pitch + (event.clientY - pointer.y) * RADIANS_PER_PIXEL;
-    goal.yaw = MathUtils.clamp(yaw, -MAX_YAW, MAX_YAW);
+    goal.yaw = pointer.yaw + (event.clientX - pointer.x) * RADIANS_PER_PIXEL;
+    const pitch =
+      pointer.pitch + (event.clientY - pointer.y) * RADIANS_PER_PIXEL;
     goal.pitch = MathUtils.clamp(pitch, -MAX_PITCH, MAX_PITCH);
     turn();
   };
-  const onPointerEnd = () => {
+  const onPointerEnd = (event: PointerEvent) => {
+    if (pointer?.id !== event.pointerId) return;
     pointer = null;
-    Object.assign(goal, REST);
+    // Back to rest the short way, however many turns it was given.
+    const turns = Math.round((pose.yaw - REST.yaw) / (Math.PI * 2));
+    goal.yaw = REST.yaw + turns * Math.PI * 2;
+    goal.pitch = REST.pitch;
     turn();
   };
   const listeners = new AbortController();
   const { signal } = listeners;
   canvas.addEventListener("pointerdown", onPointerDown, { signal });
   canvas.addEventListener("pointermove", onPointerMove, { signal });
+  canvas.addEventListener("pointerup", onPointerEnd, { signal });
+  canvas.addEventListener("pointercancel", onPointerEnd, { signal });
   canvas.addEventListener("lostpointercapture", onPointerEnd, { signal });
   canvas.addEventListener("webglcontextlost", onLost, { signal });
 
@@ -271,6 +295,8 @@ function createMaterials() {
   const matcap = studioLight();
   return {
     metal: new MeshMatcapMaterial({ matcap }),
+    /** Frosted glass on the back, tinted to match. */
+    back: new MeshMatcapMaterial({ matcap }),
     /** The panel while it's off, under what it shows. */
     off: new MeshMatcapMaterial({ matcap, color: "#1c1c1f" }),
     // Unlit: reflections would wash the borders out to grey.
@@ -282,7 +308,7 @@ function createMaterials() {
 
 function buildDevice(
   { width, height, depth, radius, screen, front }: DeviceModel,
-  { metal, off, glass, detail, display }: Stage["materials"],
+  { metal, back, off, glass, detail, display }: Stage["materials"],
 ): Group {
   const device = new Group();
   const face = depth / 2;
@@ -315,6 +341,13 @@ function buildDevice(
     face + 0.06,
   );
 
+  const shell = new ShapeGeometry(
+    roundedRect(width - 2 * rim, height - 2 * rim, radius - rim),
+    24,
+  );
+  shell.rotateY(Math.PI);
+  add(shell, back, -face - 0.06);
+
   const panel = new ShapeGeometry(
     roundedRect(screen.width, screen.height, screen.radius),
     24,
@@ -338,6 +371,8 @@ function buildDevice(
     button.position.set(width / 2, y, 0);
   }
 
+  addCamera(device, width, height, face, metal, glass, detail);
+
   if (front === "home_button") {
     const y = (screen.height / 2 + height / 2) / 2;
     add(new RingGeometry(5, 5.6, 48), detail, face + 0.14).position.y = -y;
@@ -348,6 +383,59 @@ function buildDevice(
     ).position.y = y;
   }
   return device;
+}
+
+/**
+ * A generic camera on the back: a raised square with two lenses and a flash,
+ * in the corner that's top left from behind.
+ */
+function addCamera(
+  device: Group,
+  width: number,
+  height: number,
+  face: number,
+  metal: Material,
+  glass: Material,
+  detail: Material,
+) {
+  const size = width * 0.38;
+  const inset = width * 0.07;
+  const x = width / 2 - inset - size / 2;
+  const y = height / 2 - inset - size / 2;
+  const rise = 0.6;
+  const bevel = 0.4;
+
+  const bump = new ExtrudeGeometry(
+    roundedRect(size - 2 * bevel, size - 2 * bevel, size * 0.26),
+    {
+      depth: rise,
+      bevelSize: bevel,
+      bevelThickness: bevel,
+      bevelSegments: 3,
+      curveSegments: 16,
+    },
+  );
+  bump.translate(x, y, -face - rise - bevel);
+  device.add(new Mesh(bump, metal));
+
+  // Facing out of the back, just proud of the bump.
+  const back = -face - rise - 2 * bevel - 0.05;
+  const onBack = (
+    geometry: BufferGeometry,
+    material: Material,
+    dx: number,
+    dy: number,
+  ) => {
+    geometry.rotateY(Math.PI);
+    geometry.translate(x + dx, y + dy, back);
+    device.add(new Mesh(geometry, material));
+  };
+  const lens = size * 0.19;
+  for (const dy of [size * 0.22, -size * 0.22]) {
+    onBack(new RingGeometry(lens, lens * 1.18, 40), detail, size * 0.19, dy);
+    onBack(new CircleGeometry(lens, 40), glass, size * 0.19, dy);
+  }
+  onBack(new CircleGeometry(size * 0.06, 24), detail, -size * 0.24, 0);
 }
 
 function roundedRect(width: number, height: number, radius: number): Shape {
