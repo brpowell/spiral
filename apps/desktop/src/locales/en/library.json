@@ -428,7 +428,7 @@
     "connected": "Connected",
     "lastSynced": "Last synced {{date}}",
     "neverSynced": "Not synced yet",
-    "syncing": "Syncing… {{percent}}%",
+    "syncing": "Syncing…",
     "storage": {
       "label": "Device storage",
       "spiral": "Spiral",

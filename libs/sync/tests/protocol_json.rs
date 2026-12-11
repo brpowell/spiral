@@ -523,12 +523,18 @@ fn device_hello_with_and_without_downloads() {
             supports_downloads: true,
             free_bytes: Some(64_000_000_000),
             total_bytes: Some(128_000_000_000),
+            shape: Some(DeviceShape {
+                kind: DeviceKind::Phone,
+                screen: [1206, 2622],
+                front: DeviceFront::Pill,
+            }),
         },
         json!({
             "device_name": "iPhone",
             "supports_downloads": true,
             "free_bytes": 64000000000u64,
             "total_bytes": 128000000000u64,
+            "shape": { "kind": "phone", "screen": [1206, 2622], "front": "pill" },
         }),
     );
     // An older client sends only its name: no downloads, storage unknown.
@@ -538,9 +544,37 @@ fn device_hello_with_and_without_downloads() {
             supports_downloads: false,
             free_bytes: None,
             total_bytes: None,
+            shape: None,
         },
         json!({ "device_name": "iPhone" }),
     );
+}
+
+#[test]
+fn a_device_shape_from_a_newer_client_never_fails_the_hello() {
+    let shape = |shape: Value| {
+        serde_json::from_value::<DeviceHello>(json!({ "device_name": "iPhone", "shape": shape }))
+            .unwrap()
+            .shape
+    };
+    // Values it doesn't know fall back to the generic ones.
+    assert_eq!(
+        shape(json!({ "kind": "scroll", "screen": [1, 2], "front": "curtain", "fold": {} })),
+        Some(DeviceShape {
+            kind: DeviceKind::Phone,
+            screen: [1, 2],
+            front: DeviceFront::Plain,
+        })
+    );
+    // One it can't read is left out.
+    for unreadable in [
+        json!(null),
+        json!("round"),
+        json!({ "kind": "phone" }),
+        json!({ "kind": "phone", "screen": [-1, 2], "front": "pill" }),
+    ] {
+        assert_eq!(shape(unreadable), None);
+    }
 }
 
 #[test]

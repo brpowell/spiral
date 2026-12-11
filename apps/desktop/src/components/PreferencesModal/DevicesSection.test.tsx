@@ -79,6 +79,7 @@ const phone: PairedDevice = {
   supportsDownloads: false,
   freeBytes: null,
   totalBytes: null,
+  shape: null,
 };
 
 /** Paired, but it never connected since. */
@@ -92,6 +93,7 @@ const neverSeen: PairedDevice = {
   supportsDownloads: false,
   freeBytes: null,
   totalBytes: null,
+  shape: null,
 };
 
 function emitStatus(status: LibraryHostStatus) {

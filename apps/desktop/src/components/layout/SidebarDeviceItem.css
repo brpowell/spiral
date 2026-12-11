@@ -7,15 +7,21 @@
   /* The light's center, at the phone's bottom corner. */
   --light-x: 76%;
   --light-y: 84%;
+  --light-gap: 5px;
 }
 
 /* Cut a gap around the light, so it stands out on any row background. */
-.sidebar-device__icon--connected svg {
+.sidebar-device__icon--connected > svg,
+.sidebar-device__icon--syncing > svg {
   mask-image: radial-gradient(
     circle at var(--light-x) var(--light-y),
-    transparent 5px,
-    #000 5.5px
+    transparent var(--light-gap),
+    #000 calc(var(--light-gap) + 0.5px)
   );
+}
+
+.sidebar-device__icon--syncing {
+  --light-gap: 6px;
 }
 
 /* Connected now: a small light on the icon's corner. */
@@ -28,4 +34,35 @@
   border-radius: 50%;
   background: var(--color-alert-success);
   transform: translate(-50%, -50%);
+}
+
+/* Syncing: the light becomes a turning refresh arrow. */
+.sidebar-device__sync {
+  position: absolute;
+  left: var(--light-x);
+  top: var(--light-y);
+  display: flex;
+  width: 10px;
+  height: 10px;
+  color: var(--color-alert-success);
+  transform: translate(-50%, -50%);
+}
+
+.sidebar-device__sync svg {
+  width: 100%;
+  height: 100%;
+  stroke-width: 3;
+  animation: sidebar-device-spin 1.2s linear infinite;
+}
+
+@keyframes sidebar-device-spin {
+  to {
+    rotate: 360deg;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar-device__sync svg {
+    animation: none;
+  }
 }

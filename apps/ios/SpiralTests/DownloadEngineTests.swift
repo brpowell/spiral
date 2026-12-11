@@ -1,5 +1,6 @@
 import Foundation
 import SpiralCore
+import UIKit
 import XCTest
 @testable import Spiral
 
@@ -671,6 +672,41 @@ final class DownloadEngineTests: XCTestCase {
         XCTAssertEqual(json["supports_downloads"] as? Bool, true)
         XCTAssertEqual(json["free_bytes"] as? Int, 42)
         XCTAssertEqual(json["total_bytes"] as? Int, 64)
+    }
+
+    func testTheHelloCarriesTheDevicesShape() throws {
+        let shape = DeviceShape(
+            kind: .phone, screen: CGSize(width: 1206, height: 2622),
+            insets: UIEdgeInsets(top: 62, left: 0, bottom: 34, right: 0))
+        let body = try JSONEncoder().encode(DeviceHello(deviceName: "Phone", freeBytes: 42, shape: shape))
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        XCTAssertEqual(
+            json["shape"] as? NSDictionary,
+            ["kind": "phone", "screen": [1206, 2622], "front": "pill"])
+    }
+
+    func testTheScreensFrontComesFromTheSafeArea() {
+        func front(_ insets: UIEdgeInsets) -> DeviceShape.Front {
+            DeviceShape(kind: .phone, screen: CGSize(width: 750, height: 1334), insets: insets).front
+        }
+        // A notch upright, then on its side.
+        XCTAssertEqual(front(UIEdgeInsets(top: 44, left: 0, bottom: 34, right: 0)), .pill)
+        XCTAssertEqual(front(UIEdgeInsets(top: 0, left: 44, bottom: 21, right: 44)), .pill)
+        // A home button: a status bar upright, nothing on its side.
+        XCTAssertEqual(front(UIEdgeInsets(top: 20, left: 0, bottom: 0, right: 0)), .homeButton)
+        XCTAssertEqual(front(.zero), .homeButton)
+        // Neither, like a modern iPad: a status bar and a home indicator.
+        XCTAssertEqual(front(UIEdgeInsets(top: 24, left: 0, bottom: 20, right: 0)), .plain)
+    }
+
+    func testTheShapeIsKeptForBackgroundHellos() throws {
+        let name = "shape-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        XCTAssertNil(DeviceShape.saved(in: defaults))
+        let shape = DeviceShape(kind: .phone, screen: CGSize(width: 750, height: 1334), insets: .zero)
+        shape.save(in: defaults)
+        XCTAssertEqual(DeviceShape.saved(in: defaults), shape)
     }
 }
 

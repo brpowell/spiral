@@ -87,6 +87,18 @@ const STOP_MARGIN: Duration = Duration::from_millis(500);
 /// burst (renames, a pairing storm) reloads Settings once.
 const DEVICES_EVENT_DEBOUNCE: Duration = Duration::from_millis(250);
 
+/// Waits until `changes` has been quiet for [`DEVICES_EVENT_DEBOUNCE`], so
+/// every change in a burst folds into one event, however long it runs.
+async fn settle<T>(changes: &mut tokio::sync::watch::Receiver<T>) {
+    loop {
+        changes.borrow_and_update();
+        tokio::time::sleep(DEVICES_EVENT_DEBOUNCE).await;
+        if !changes.has_changed().unwrap_or(false) {
+            return;
+        }
+    }
+}
+
 /// The most addresses the status lists, as many as an invite carries.
 const MAX_ADDRESSES: usize = 8;
 
@@ -189,6 +201,8 @@ pub struct PairedDeviceInfo {
     pub free_bytes: Option<u64>,
     /// The size of its storage, in bytes, as its last hello said.
     pub total_bytes: Option<u64>,
+    /// What it looks like, as its last hello said.
+    pub shape: Option<spiral_sync::DeviceShape>,
 }
 
 impl From<PairedDevice> for PairedDeviceInfo {
@@ -203,6 +217,7 @@ impl From<PairedDevice> for PairedDeviceInfo {
             supports_downloads: device.supports_downloads,
             free_bytes: device.free_bytes,
             total_bytes: device.total_bytes,
+            shape: device.shape,
         }
     }
 }
@@ -477,9 +492,7 @@ impl LibraryHost {
             // Ends with the store, which lives as long as the host.
             tokio::spawn(async move {
                 while changes.changed().await.is_ok() {
-                    // Changes during the wait fold into this one event.
-                    tokio::time::sleep(DEVICES_EVENT_DEBOUNCE).await;
-                    changes.borrow_and_update();
+                    settle(&mut changes).await;
                     on_devices();
                 }
             });
@@ -491,8 +504,7 @@ impl LibraryHost {
             // burst (a device reporting, then patching) into one event.
             tokio::spawn(async move {
                 while changes.changed().await.is_ok() {
-                    tokio::time::sleep(DEVICES_EVENT_DEBOUNCE).await;
-                    changes.borrow_and_update();
+                    settle(&mut changes).await;
                     on_downloads();
                 }
             });

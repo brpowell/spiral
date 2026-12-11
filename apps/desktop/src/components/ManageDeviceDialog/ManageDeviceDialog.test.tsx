@@ -36,6 +36,7 @@ const phone: PairedDevice = {
   supportsDownloads: true,
   freeBytes: 20_000_000_000,
   totalBytes: null,
+  shape: null,
 };
 
 /** What the fake host holds. */

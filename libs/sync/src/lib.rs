@@ -51,11 +51,11 @@ pub use ids::{LibraryId, Rev};
 pub use live::{DeviceMessage, HostMessage, LIVE_VERSION};
 pub use pairing::{
     clean_device_name, local_host_name, pairing_check_code, same_device_name, unique_device_name,
-    DeviceHello, DeviceInstallId, HostAddresses, InviteError, PairClaimResponse, PairRefused,
-    PairRefusedReason, PairRequest, PairResponse, PairWaitRequest, PairingAttempt, PairingInvite,
-    PairingNonce, PairingSecret, ReconnectRequest, INVITE_URI_PREFIX, MAX_DEVICE_NAME_BYTES,
-    MAX_DEVICE_NAME_GRAPHEMES, MAX_INSTALL_ID_BYTES, MAX_INVITE_HOSTS, MAX_MARKS_PER_CHARACTER,
-    PAIRING_CHECK_CONTEXT, PAIRING_VERSION,
+    DeviceFront, DeviceHello, DeviceInstallId, DeviceKind, DeviceShape, HostAddresses, InviteError,
+    PairClaimResponse, PairRefused, PairRefusedReason, PairRequest, PairResponse, PairWaitRequest,
+    PairingAttempt, PairingInvite, PairingNonce, PairingSecret, ReconnectRequest,
+    INVITE_URI_PREFIX, MAX_DEVICE_NAME_BYTES, MAX_DEVICE_NAME_GRAPHEMES, MAX_INSTALL_ID_BYTES,
+    MAX_INVITE_HOSTS, MAX_MARKS_PER_CHARACTER, PAIRING_CHECK_CONTEXT, PAIRING_VERSION,
 };
 pub use plan::{plan_sync, ResnapshotReason, SyncAction};
 pub use protocol::{Change, ChangeSet, ChangesResponse, HostState, Snapshot, SyncCursor};

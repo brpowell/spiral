@@ -3,20 +3,19 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@/components/common/Button/Button";
 import { ContextMenuItem } from "@/components/ContextMenu/ContextMenu";
 import { DeviceDownloads } from "@/components/DeviceDownloads/DeviceDownloads";
+import { DeviceRender } from "@/components/DeviceRender/DeviceRender";
 import { DeviceStorageBar } from "@/components/DeviceStorageBar/DeviceStorageBar";
-import {
-  IconRefresh,
-  IconSettings,
-  IconSmartphone,
-  IconUnlink,
-} from "@/components/icons";
+import { IconSettings, IconUnlink } from "@/components/icons";
 import { ManageDeviceDialog } from "@/components/ManageDeviceDialog/ManageDeviceDialog";
 import { MenuButton } from "@/components/MenuButton/MenuButton";
 import { UnpairDeviceDialog } from "@/components/UnpairDeviceDialog/UnpairDeviceDialog";
 import { useDeviceDownloads } from "@/hooks/useDeviceDownloads";
 import { useRelativeDate } from "@/hooks/useRelativeDate";
 import { deviceStorage } from "@/lib/devices/storage";
-import { useDeviceSyncPercent } from "@/store/useConnectedDevicesStore";
+import {
+  useDeviceSyncPercent,
+  useIsDeviceConnected,
+} from "@/store/useConnectedDevicesStore";
 import { useNavigationStore } from "@/store/useNavigationStore";
 import {
   startPairedDevices,
@@ -39,6 +38,7 @@ export function DeviceDetailView({ deviceId }: { deviceId: string }) {
   );
   const loaded = usePairedDevicesStore((s) => s.loaded);
   const syncPercent = useDeviceSyncPercent(deviceId);
+  const connected = useIsDeviceConnected(deviceId);
   const lastSynced = useRelativeDate(device?.lastSyncedAtMs);
   const downloads = useDeviceDownloads(
     device?.supportsDownloads ? deviceId : null,
@@ -72,28 +72,24 @@ export function DeviceDetailView({ deviceId }: { deviceId: string }) {
         <div className="detail-view__chrome">
           <section className="device-detail__hero">
             <div className="device-detail__tile" aria-hidden>
-              <IconSmartphone />
+              <DeviceRender
+                shape={device.shape}
+                syncPercent={syncPercent}
+                connected={connected}
+              />
             </div>
             <div className="device-detail__meta">
               <h1 className="device-detail__title">
                 <bdi>{device.name}</bdi>
               </h1>
               <p className="device-detail__stats">
-                {syncPercent != null ? (
-                  <>
-                    <IconRefresh
-                      className="device-detail__syncing-icon"
-                      aria-hidden
-                    />
-                    {t("library:device.syncing", { percent: syncPercent })}
-                  </>
-                ) : lastSynced != null ? (
-                  t("library:device.lastSynced", {
-                    date: lastSynced,
-                  })
-                ) : (
-                  t("library:device.neverSynced")
-                )}
+                {syncPercent != null
+                  ? t("library:device.syncing")
+                  : lastSynced != null
+                    ? t("library:device.lastSynced", {
+                        date: lastSynced,
+                      })
+                    : t("library:device.neverSynced")}
               </p>
               {storage ? (
                 <DeviceStorageBar

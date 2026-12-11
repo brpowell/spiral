@@ -34,7 +34,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use ring::rand::{SecureRandom, SystemRandom};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
-use spiral_sync::DeviceInstallId;
+use spiral_sync::{DeviceInstallId, DeviceShape};
 use std::collections::HashMap;
 use std::fmt;
 use std::fs::{File, TryLockError};
@@ -48,7 +48,7 @@ use tokio::sync::watch;
 pub const DEVICES_FILE: &str = "devices.db";
 
 /// The schema version this build writes, in `PRAGMA user_version`.
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 
 /// `install_id` is the id a device sends when it pairs, so it can pair
 /// again in place.
@@ -64,7 +64,8 @@ CREATE TABLE devices (
     last_synced_rev INTEGER,
     supports_downloads INTEGER NOT NULL DEFAULT 0,
     free_bytes INTEGER,
-    total_bytes INTEGER
+    total_bytes INTEGER,
+    shape TEXT
 );
 CREATE UNIQUE INDEX devices_install_id ON devices (install_id)
     WHERE install_id IS NOT NULL;
@@ -117,6 +118,11 @@ const MIGRATE_3_TO_4: &str = "
 ALTER TABLE devices ADD COLUMN total_bytes INTEGER;
 ";
 
+/// Version 4 to 5: what each device looks like, as its hello says, in JSON.
+const MIGRATE_4_TO_5: &str = "
+ALTER TABLE devices ADD COLUMN shape TEXT;
+";
+
 /// How stale a device's stored last-seen time may get. Requests within
 /// this of the last write don't write again.
 const LAST_SEEN_EVERY: Duration = Duration::from_secs(60);
@@ -153,6 +159,8 @@ pub struct PairedDevice {
     pub free_bytes: Option<u64>,
     /// The size of its storage its last hello reported, in bytes.
     pub total_bytes: Option<u64>,
+    /// What its last hello said it looks like.
+    pub shape: Option<DeviceShape>,
 }
 
 /// A device just added, with its token. The token exists only here: hand it
@@ -443,6 +451,7 @@ impl DeviceStore {
             supports_downloads: false,
             free_bytes: None,
             total_bytes: None,
+            shape: None,
         };
         let install_id = install_id.map(DeviceInstallId::as_str);
         if replacing.is_some() {
@@ -452,7 +461,8 @@ impl DeviceStore {
             conn.execute(
                 "UPDATE devices SET name = ?2, token_sha256 = ?3, created_at_ms = ?4, \
                  last_seen_at_ms = ?4, last_synced_at_ms = NULL, last_synced_rev = NULL, \
-                 supports_downloads = 0, free_bytes = NULL, total_bytes = NULL \
+                 supports_downloads = 0, free_bytes = NULL, total_bytes = NULL, \
+                 shape = NULL \
                  WHERE id = ?1",
                 params![device.id, device.name, &hash[..], device.created_at_ms],
             )?;
@@ -573,7 +583,7 @@ impl DeviceStore {
         let conn = self.conn();
         let mut statement = conn.prepare(
             "SELECT id, name, created_at_ms, last_seen_at_ms, last_synced_at_ms, \
-             last_synced_rev, supports_downloads, free_bytes, total_bytes \
+             last_synced_rev, supports_downloads, free_bytes, total_bytes, shape \
              FROM devices ORDER BY created_at_ms, id",
         )?;
         let devices = statement
@@ -588,6 +598,9 @@ impl DeviceStore {
                     supports_downloads: row.get(6)?,
                     free_bytes: row.get(7)?,
                     total_bytes: row.get(8)?,
+                    shape: row
+                        .get::<_, Option<String>>(9)?
+                        .and_then(|json| serde_json::from_str(&json).ok()),
                 })
             })?
             .collect::<Result<_, _>>()?;
@@ -699,6 +712,26 @@ impl DeviceStore {
         drop(conn);
         self.changed();
         Ok(Some(true))
+    }
+
+    /// Stores what a device's hello says it looks like. `false` if that is
+    /// what was stored, or there is no such device; a change counts for
+    /// [`subscribe`](Self::subscribe).
+    pub fn store_shape(
+        &self,
+        device_id: &str,
+        shape: Option<&DeviceShape>,
+    ) -> Result<bool, DeviceStoreError> {
+        let shape =
+            shape.map(|shape| serde_json::to_string(shape).expect("a shape is always valid JSON"));
+        let stored = self.conn().execute(
+            "UPDATE devices SET shape = ?2 WHERE id = ?1 AND shape IS NOT ?2",
+            params![device_id, shape],
+        )? > 0;
+        if stored {
+            self.changed();
+        }
+        Ok(stored)
     }
 
     pub(crate) fn changed(&self) {
@@ -878,15 +911,16 @@ fn migrate(conn: &Connection, path: &Path) -> Result<(), DeviceStoreError> {
             })?;
             Ok(())
         }
-        1..=3 => {
+        1..=4 => {
             let from_1 = if version == 1 { MIGRATE_1_TO_2 } else { "" };
             let (from_2, downloads) = if version <= 2 {
                 (MIGRATE_2_TO_3, DOWNLOADS_SCHEMA)
             } else {
                 ("", "")
             };
+            let from_3 = if version <= 3 { MIGRATE_3_TO_4 } else { "" };
             conn.execute_batch(&format!(
-                "BEGIN IMMEDIATE; {from_1} {from_2} {downloads} {MIGRATE_3_TO_4} \
+                "BEGIN IMMEDIATE; {from_1} {from_2} {downloads} {from_3} {MIGRATE_4_TO_5} \
                  PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
             ))
             .inspect_err(|_| {
@@ -1214,6 +1248,7 @@ mod tests {
                 supports_downloads: false,
                 free_bytes: None,
                 total_bytes: None,
+                shape: None,
             }]
         );
         assert_eq!(store.device_for_token_hash(&hash).as_deref(), Some("old"));
@@ -1274,6 +1309,7 @@ mod tests {
                 supports_downloads: false,
                 free_bytes: None,
                 total_bytes: None,
+                shape: None,
             }]
         );
         assert_eq!(
@@ -1307,7 +1343,8 @@ mod tests {
             store
                 .conn()
                 .execute_batch(
-                    "ALTER TABLE devices DROP COLUMN total_bytes; PRAGMA user_version = 3;",
+                    "ALTER TABLE devices DROP COLUMN total_bytes; \
+                     ALTER TABLE devices DROP COLUMN shape; PRAGMA user_version = 3;",
                 )
                 .unwrap();
             id
@@ -1322,6 +1359,55 @@ mod tests {
             Some(true)
         );
         assert_eq!(store.list().unwrap()[0].total_bytes, Some(64));
+    }
+
+    #[test]
+    fn a_version_4_database_gains_the_shape() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = {
+            let store = DeviceStore::open(dir.path()).unwrap();
+            let id = store.issue("Phone", None).unwrap().device.id;
+            store.store_hello(&id, true, Some(42), Some(64)).unwrap();
+            store
+                .conn()
+                .execute_batch("ALTER TABLE devices DROP COLUMN shape; PRAGMA user_version = 4;")
+                .unwrap();
+            id
+        };
+
+        let store = DeviceStore::open(dir.path()).unwrap();
+        let device = &store.list().unwrap()[0];
+        assert_eq!(device.total_bytes, Some(64));
+        assert_eq!(device.shape, None);
+        assert!(store.store_shape(&id, Some(&shape())).unwrap());
+        assert_eq!(store.list().unwrap()[0].shape, Some(shape()));
+    }
+
+    fn shape() -> DeviceShape {
+        DeviceShape {
+            kind: spiral_sync::DeviceKind::Phone,
+            screen: [1206, 2622],
+            front: spiral_sync::DeviceFront::Pill,
+        }
+    }
+
+    #[test]
+    fn a_shape_is_stored_until_the_device_says_otherwise() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = DeviceStore::open(dir.path()).unwrap();
+        let install = DeviceInstallId::new("install-1").unwrap();
+        let id = store.issue("Phone", Some(&install)).unwrap().device.id;
+        let mut changes = store.subscribe();
+        changes.mark_unchanged();
+        assert!(!store.store_shape(&id, None).unwrap());
+        assert!(!changes.has_changed().unwrap());
+        assert!(store.store_shape(&id, Some(&shape())).unwrap());
+        assert!(changes.has_changed().unwrap());
+        assert!(!store.store_shape(&id, Some(&shape())).unwrap());
+        assert!(!store.store_shape("nobody", Some(&shape())).unwrap());
+        // Paired again, it may be another device: its next hello says.
+        store.issue("Phone", Some(&install)).unwrap();
+        assert_eq!(store.list().unwrap()[0].shape, None);
     }
 
     #[test]

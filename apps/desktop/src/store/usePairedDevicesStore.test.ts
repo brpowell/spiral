@@ -32,6 +32,7 @@ function device(id: string, name: string): PairedDevice {
     supportsDownloads: false,
     freeBytes: null,
     totalBytes: null,
+    shape: null,
   };
 }
 

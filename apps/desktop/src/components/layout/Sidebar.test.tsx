@@ -141,6 +141,29 @@ describe("Sidebar", () => {
     expect(within(phone).queryByRole("img", { name: "Connected" })).toBeNull();
   });
 
+  it("turns the light into a syncing arrow while the device syncs", async () => {
+    devices.available = true;
+    devices.paired = [
+      { id: "b", name: "Phone", pairedAtMs: 2, lastSeenAtMs: 2 },
+    ];
+    devices.connected = ["b"];
+    setup();
+
+    const phone = await screen.findByRole("button", { name: /Phone/ });
+    await within(phone).findByRole("img", { name: "Connected" });
+    act(() => useConnectedDevicesStore.setState({ syncing: { b: 40 } }));
+    expect(
+      within(phone).getByRole("img", { name: "Syncing…" }),
+    ).toBeInTheDocument();
+    expect(within(phone).queryByRole("img", { name: "Connected" })).toBeNull();
+
+    act(() => useConnectedDevicesStore.setState({ syncing: {} }));
+    expect(within(phone).queryByRole("img", { name: "Syncing…" })).toBeNull();
+    expect(
+      within(phone).getByRole("img", { name: "Connected" }),
+    ).toBeInTheDocument();
+  });
+
   it("names a connected device after the first list fails to load", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     devices.available = true;
