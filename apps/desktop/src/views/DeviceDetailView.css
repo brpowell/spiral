@@ -33,9 +33,6 @@
   flex-shrink: 0;
   aspect-ratio: 1;
   box-sizing: border-box;
-  border-radius: var(--radius-sm);
-  background: var(--color-surface-raised);
-  overflow: hidden;
 }
 
 .device-detail__meta {
