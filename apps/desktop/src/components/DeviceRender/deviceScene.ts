@@ -51,6 +51,8 @@ const RADIANS_PER_PIXEL = 0.01;
 /** How fast it follows; higher is snappier. */
 const FOLLOW = 9;
 
+/** How fast the sync bar eases to each new percentage. */
+const PROGRESS_FOLLOW = 3;
 /** How fast its screen goes off and on. */
 const SCREEN_OFF = 5;
 const SCREEN_ON = 9;
@@ -120,6 +122,8 @@ export function mountDeviceScene(
   } | null = null;
   /** How bright its screen is. */
   let glow = awake ? 1 : 0;
+  /** How full the sync bar is drawn, on its way to `syncPercent`. */
+  let shown = syncPercent;
 
   const render = () => {
     device.rotation.set(pose.pitch, pose.yaw, 0);
@@ -140,10 +144,21 @@ export function mountDeviceScene(
     glow = approach(glow, on, awake ? SCREEN_ON : SCREEN_OFF);
     pose.yaw = approach(pose.yaw, goal.yaw, FOLLOW);
     pose.pitch = approach(pose.pitch, goal.pitch, FOLLOW);
+    if (shown != null && syncPercent != null && shown !== syncPercent) {
+      shown = approach(shown, syncPercent, PROGRESS_FOLLOW);
+      paint();
+    }
     render();
     const still =
-      glow === on && pose.yaw === goal.yaw && pose.pitch === goal.pitch;
+      glow === on &&
+      pose.yaw === goal.yaw &&
+      pose.pitch === goal.pitch &&
+      shown === syncPercent;
     frame = inView && !still ? requestAnimationFrame(step) : 0;
+  };
+  const paint = () => {
+    paintScreen(screen, model, accent, shown);
+    texture.needsUpdate = true;
   };
   const turn = () => {
     if (!ready || frame) return;
@@ -219,9 +234,14 @@ export function mountDeviceScene(
 
   return {
     setSyncPercent(percent) {
-      paintScreen(screen, model, accent, percent);
-      texture.needsUpdate = true;
-      if (ready && !frame) render();
+      syncPercent = percent;
+      // Shown at once when it starts, ends, or starts over; eased between.
+      if (!ready || shown == null || percent == null || percent < shown) {
+        shown = percent;
+        paint();
+        if (ready && !frame) render();
+      }
+      turn();
     },
     setAwake(next) {
       awake = next;
@@ -458,7 +478,7 @@ function roundedRect(width: number, height: number, radius: number): Shape {
     .absarc(-x + r, -y + r, r, Math.PI, Math.PI * 1.5) as Shape;
 }
 
-/** The brandmark on the accent, in a ring of progress while it syncs. */
+/** The brandmark on the accent, over a bar of progress while it syncs. */
 function paintScreen(
   canvas: HTMLCanvasElement,
   { screen, front }: DeviceModel,
@@ -481,38 +501,31 @@ function paintScreen(
   ctx.fillStyle = shade;
   ctx.fillRect(0, 0, width, height);
 
-  const syncing = syncPercent != null;
   ctx.save();
   ctx.translate(centerX, centerY);
   // The glyph is about 680 units tall.
-  const scale = (unit * (syncing ? 0.36 : 0.5)) / 680;
+  const scale = (unit * 0.5) / 680;
   ctx.scale(scale, scale);
   ctx.translate(-BRANDMARK_CENTER.x, -BRANDMARK_CENTER.y);
   ctx.fillStyle = "#fff";
   ctx.fill(new Path2D(BRANDMARK_NOTES), "evenodd");
   ctx.restore();
 
-  if (syncing) {
-    const radius = unit * 0.34;
-    const start = -Math.PI / 2;
-    ctx.lineWidth = unit * 0.045;
-    ctx.lineCap = "round";
-    ctx.strokeStyle = "rgb(255 255 255 / 22%)";
+  if (syncPercent != null) {
+    const barWidth = unit * 0.5;
+    const barHeight = unit * 0.035;
+    const left = centerX - barWidth / 2;
+    const top = centerY + unit * 0.42;
+    ctx.save();
     ctx.beginPath();
-    ctx.arc(centerX, centerY, radius, 0, Math.PI * 2);
-    ctx.stroke();
-    if (syncPercent > 0) {
-      ctx.strokeStyle = "#fff";
-      ctx.beginPath();
-      ctx.arc(
-        centerX,
-        centerY,
-        radius,
-        start,
-        start + (Math.PI * 2 * Math.min(syncPercent, 100)) / 100,
-      );
-      ctx.stroke();
-    }
+    ctx.roundRect(left, top, barWidth, barHeight, barHeight / 2);
+    ctx.clip();
+    ctx.fillStyle = "rgb(255 255 255 / 22%)";
+    ctx.fillRect(left, top, barWidth, barHeight);
+    ctx.fillStyle = "#fff";
+    const done = MathUtils.clamp(syncPercent, 0, 100) / 100;
+    ctx.fillRect(left, top, barWidth * done, barHeight);
+    ctx.restore();
   }
 
   // A glare across the top corner.
