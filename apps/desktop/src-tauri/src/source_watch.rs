@@ -173,11 +173,15 @@ fn classify(event: &notify::Event) -> Change {
     }
 }
 
+/// A running watcher, whose events stop when it's dropped. Boxed so tests can
+/// stand in one that doesn't depend on the OS.
+type FolderWatcher = Box<dyn Watcher + Send>;
+
 struct Watch {
     root: WatchRoot,
     generation: u64,
     /// `None` while the folder can't be watched; retried at `retry_at`.
-    watcher: Option<RecommendedWatcher>,
+    watcher: Option<FolderWatcher>,
     retry_at: Instant,
     /// A watcher is still starting in the background (see [`ATTACH_WAIT`]):
     /// not retried meanwhile, which would only start another walk.
@@ -189,7 +193,7 @@ struct Watch {
 struct Late {
     source_id: i64,
     generation: u64,
-    result: Result<(WatchRoot, RecommendedWatcher), String>,
+    result: Result<(WatchRoot, FolderWatcher), String>,
 }
 
 static LATE: Mutex<Vec<Late>> = Mutex::new(Vec::new());
@@ -213,7 +217,7 @@ impl std::fmt::Display for AttachError {
 }
 
 /// A watcher started for `(source_id, generation)`.
-type Started = (i64, u64, WatchRoot, RecommendedWatcher);
+type Started = (i64, u64, WatchRoot, FolderWatcher);
 
 struct Registry {
     watches: HashMap<i64, Watch>,
@@ -302,7 +306,7 @@ fn watch_folder(
     source_id: i64,
     generation: u64,
     tx: Sender<Message>,
-) -> Result<RecommendedWatcher, String> {
+) -> Result<FolderWatcher, String> {
     if !root.root.is_dir() {
         return Err("folder not found".into());
     }
@@ -320,7 +324,7 @@ fn watch_folder(
     watcher
         .watch(&root.root, RecursiveMode::Recursive)
         .map_err(|e| e.to_string())?;
-    Ok(watcher)
+    Ok(Box::new(watcher))
 }
 
 /// Probe `root`, then start a watcher on it. The probe is bounded; starting
@@ -333,7 +337,7 @@ fn try_watch(
     source_id: i64,
     generation: u64,
     tx: Sender<Message>,
-) -> Result<(WatchRoot, RecommendedWatcher), AttachError> {
+) -> Result<(WatchRoot, FolderWatcher), AttachError> {
     try_watch_with(root, source_id, generation, ATTACH_WAIT, move |root| {
         watch_folder(root, source_id, generation, tx)
     })
@@ -345,8 +349,8 @@ fn try_watch_with(
     source_id: i64,
     generation: u64,
     wait: Duration,
-    start: impl FnOnce(&WatchRoot) -> Result<RecommendedWatcher, String> + Send + 'static,
-) -> Result<(WatchRoot, RecommendedWatcher), AttachError> {
+    start: impl FnOnce(&WatchRoot) -> Result<FolderWatcher, String> + Send + 'static,
+) -> Result<(WatchRoot, FolderWatcher), AttachError> {
     match fs_probe::probe_dir_before_use(root) {
         Probed::Yes => {}
         Probed::No => return Err(AttachError::Failed("folder not found".into())),
@@ -356,7 +360,7 @@ fn try_watch_with(
     /// What the starter thread found, and whether the caller stopped waiting.
     #[derive(Default)]
     struct Slot {
-        result: Option<Result<(WatchRoot, RecommendedWatcher), String>>,
+        result: Option<Result<(WatchRoot, FolderWatcher), String>>,
         gave_up: bool,
     }
     let slot = Arc::new((Mutex::new(Slot::default()), Condvar::new()));
@@ -407,7 +411,18 @@ fn try_watch_with(
 /// A watch for `root`, watching it unless that fails (then retried at `RETRY`)
 /// or is still starting (then taken up when it's ready).
 fn new_watch(root: PathBuf, source_id: i64, generation: u64, tx: Sender<Message>) -> Watch {
-    match try_watch(&root, source_id, generation, tx) {
+    let result = try_watch(&root, source_id, generation, tx);
+    watch_from(root, source_id, generation, result)
+}
+
+/// The watch for `root`, given what starting its watcher came to.
+fn watch_from(
+    root: PathBuf,
+    source_id: i64,
+    generation: u64,
+    result: Result<(WatchRoot, FolderWatcher), AttachError>,
+) -> Watch {
+    match result {
         Ok((root, watcher)) => Watch {
             root,
             generation,
@@ -1132,6 +1147,12 @@ mod tests {
 
     /// One real watcher: an event for a new file arrives and maps back into
     /// the stored root (the temp dir resolves through `/private` on macOS).
+    ///
+    /// The only test to start a real watcher. On macOS, starting one waits on
+    /// `fseventsd`, which takes them one at a time and is slower the more files
+    /// sit beside the executable: seconds each in a big `target/debug/deps`.
+    /// So this one takes the watcher late if it must, and the others use
+    /// [`start_fake`].
     #[test]
     fn real_watcher_reports_a_new_file() {
         let dir = std::env::temp_dir().join(format!(
@@ -1140,9 +1161,14 @@ mod tests {
             Instant::now().elapsed().as_nanos()
         ));
         std::fs::create_dir_all(&dir).unwrap();
-        let root = WatchRoot::new(dir.clone());
+        const ID: i64 = 9_002;
         let (tx, rx) = mpsc::channel();
-        let _watcher = watch_folder(&root, 7, 1, tx).unwrap();
+        let watch = new_watch(dir.clone(), ID, 1, tx);
+        let (root, _watcher) = if watch.starting {
+            take_late(ID, Duration::from_secs(60)).result.unwrap()
+        } else {
+            (watch.root, watch.watcher.expect("the watcher starts"))
+        };
         // FSEvents can miss changes made right after the stream starts.
         thread::sleep(Duration::from_millis(200));
         let file = dir.join("new.mp3");
@@ -1155,7 +1181,7 @@ mod tests {
             let Ok(message) = rx.recv_timeout(Duration::from_millis(500)) else {
                 continue;
             };
-            assert_eq!((message.source_id, message.generation), (7, 1));
+            assert_eq!((message.source_id, message.generation), (ID, 1));
             if let Ok(Change::Paths(paths)) = message.result.as_ref().map(classify) {
                 seen = paths
                     .iter()
@@ -1164,6 +1190,45 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&dir);
         assert!(seen, "no event for {}", file.display());
+    }
+
+    /// A watcher for a folder that's there, as [`watch_folder`] gives, but one
+    /// that starts at once and reports nothing.
+    fn start_fake(root: &WatchRoot) -> Result<FolderWatcher, String> {
+        if !root.root.is_dir() {
+            return Err("folder not found".into());
+        }
+        Ok(Box::new(notify::NullWatcher))
+    }
+
+    /// [`try_watch`] with [`start_fake`].
+    fn try_watch_fake(
+        root: &Path,
+        source_id: i64,
+        generation: u64,
+    ) -> Result<(WatchRoot, FolderWatcher), AttachError> {
+        try_watch_with(root, source_id, generation, ATTACH_WAIT, start_fake)
+    }
+
+    /// [`new_watch`] with [`start_fake`].
+    fn new_watch_fake(root: PathBuf, source_id: i64, generation: u64) -> Watch {
+        let result = try_watch_fake(&root, source_id, generation);
+        watch_from(root, source_id, generation, result)
+    }
+
+    /// The watcher of `source_id` from [`LATE`], once it's there. Tests share
+    /// the queue, so each waits for an id of its own.
+    fn take_late(source_id: i64, wait: Duration) -> Late {
+        let deadline = Instant::now() + wait;
+        loop {
+            let mut queue = lock(&LATE);
+            if let Some(at) = queue.iter().position(|late| late.source_id == source_id) {
+                return queue.remove(at);
+            }
+            drop(queue);
+            assert!(Instant::now() < deadline, "the watcher never arrived");
+            thread::sleep(Duration::from_millis(10));
+        }
     }
 
     fn registry() -> Registry {
@@ -1178,7 +1243,7 @@ mod tests {
 
     fn attach(registry: &mut Registry, id: i64, root: PathBuf) {
         let generation = registry.next_generation();
-        let watch = new_watch(root, id, generation, registry.tx.clone());
+        let watch = new_watch_fake(root, id, generation);
         registry.watches.insert(id, watch);
     }
 
@@ -1309,7 +1374,7 @@ mod tests {
         let generation = registry.watches[&3].generation;
         assert!(registry.watches[&3].watcher.is_none());
 
-        let (root, watcher) = try_watch(&dir, 3, generation, registry.tx.clone()).unwrap();
+        let (root, watcher) = try_watch_fake(&dir, 3, generation).unwrap();
         let mut due = Vec::new();
         let back = apply_checks(
             &mut registry,
@@ -1353,15 +1418,11 @@ mod tests {
         let dir = temp_dir("slow-start");
         let mut registry = registry();
         let generation = registry.next_generation();
-        let tx = registry.tx.clone();
 
         let started = Instant::now();
-        let result = try_watch_with(&dir, ID, generation, Duration::from_millis(50), {
-            let tx = tx.clone();
-            move |root| {
-                thread::sleep(Duration::from_millis(300));
-                watch_folder(root, ID, generation, tx)
-            }
+        let result = try_watch_with(&dir, ID, generation, Duration::from_millis(50), |root| {
+            thread::sleep(Duration::from_millis(300));
+            start_fake(root)
         });
         assert_eq!(result.err(), Some(AttachError::StillStarting));
         assert!(started.elapsed() < Duration::from_millis(250));
@@ -1387,16 +1448,7 @@ mod tests {
         );
         assert!(registry.watches[&ID].starting, "not retried meanwhile");
 
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let late = loop {
-            let mut queue = lock(&LATE);
-            if let Some(at) = queue.iter().position(|late| late.source_id == ID) {
-                break queue.remove(at);
-            }
-            drop(queue);
-            assert!(Instant::now() < deadline, "the watcher never arrived");
-            thread::sleep(Duration::from_millis(10));
-        };
+        let late = take_late(ID, Duration::from_secs(5));
         let back = apply_checks(
             &mut registry,
             &mut due,
@@ -1426,7 +1478,7 @@ mod tests {
             .insert(5, placeholder(dir.clone(), generation));
 
         // The worker takes it up from `LATE` while `sync` is still waiting.
-        let (root, watcher) = try_watch(&dir, 5, generation, registry.tx.clone()).unwrap();
+        let (root, watcher) = try_watch_fake(&dir, 5, generation).unwrap();
         let mut due = Vec::new();
         let back = apply_checks(
             &mut registry,
@@ -1464,18 +1516,18 @@ mod tests {
             .watches
             .insert(2, placeholder(dir.join("gone"), generation + 1));
 
-        let started = new_watch(dir.clone(), 1, generation, registry.tx.clone());
+        let started = new_watch_fake(dir.clone(), 1, generation);
         settle_attach(&mut registry, 1, started);
         assert!(registry.watches[&1].watcher.is_some());
 
         // Failed to start: retried later, not left waiting on a start.
-        let failed = new_watch(dir.join("gone"), 2, generation + 1, registry.tx.clone());
+        let failed = new_watch_fake(dir.join("gone"), 2, generation + 1);
         settle_attach(&mut registry, 2, failed);
         assert!(registry.watches[&2].watcher.is_none());
         assert!(!registry.watches[&2].starting);
 
         // A stale result (the source was replaced) changes nothing.
-        let stale = new_watch(dir.clone(), 2, generation, registry.tx.clone());
+        let stale = new_watch_fake(dir.clone(), 2, generation);
         settle_attach(&mut registry, 2, stale);
         assert!(registry.watches[&2].watcher.is_none());
         let _ = std::fs::remove_dir_all(&dir);
@@ -1494,11 +1546,8 @@ mod tests {
     #[test]
     fn a_watcher_that_starts_in_time_is_returned_at_once() {
         let dir = temp_dir("quick-start");
-        let (tx, _rx) = mpsc::channel();
-        let (root, _watcher) = try_watch_with(&dir, 1, 1, Duration::from_secs(5), move |root| {
-            watch_folder(root, 1, 1, tx)
-        })
-        .unwrap();
+        let (root, _watcher) =
+            try_watch_with(&dir, 1, 1, Duration::from_secs(5), start_fake).unwrap();
         assert_eq!(root.root, dir);
         let missing = try_watch_with(&dir.join("nope"), 1, 1, Duration::from_secs(5), |_| {
             unreachable!("a missing folder isn't watched")
