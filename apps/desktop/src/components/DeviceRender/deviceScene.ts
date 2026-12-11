@@ -59,7 +59,7 @@ const FOLLOW = 9;
  * bobs by a share of its height. Each `every` is a cycle's seconds; they
  * don't line up, so the motion never visibly repeats.
  */
-const ORBIT = { yaw: 0.72, pitch: 0.2, every: 13 };
+const ORBIT = { yaw: 0.72, pitch: 0.2, every: 19 };
 const BOB = { by: 0.035, every: 9.6 };
 const ROLL = { by: 0.02, every: 11.3 };
 /** Wide, so near edges loom as it turns. */
