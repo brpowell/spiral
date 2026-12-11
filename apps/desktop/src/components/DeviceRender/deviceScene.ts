@@ -51,14 +51,26 @@ const RADIANS_PER_PIXEL = 0.01;
 /** How fast it follows; higher is snappier. */
 const FOLLOW = 9;
 
+/**
+ * How it floats at rest: how far each way, in radians or as a share of its
+ * height, and how many seconds a cycle takes. The periods don't line up, so
+ * the drift never visibly repeats.
+ */
+const FLOAT = {
+  rise: { by: 0.02, every: 5.3 },
+  yaw: { by: 0.1, every: 8.9 },
+  pitch: { by: 0.035, every: 7.1 },
+  roll: { by: 0.014, every: 11.3 },
+};
+
 /** The body's rounded edge, in millimetres. */
 const EDGE = 1.6;
 const SCREEN_TEXTURE_HEIGHT = 1024;
 
 /**
  * Draws a generic device in `host`, on a canvas it adds there. Null where
- * WebGL 2 isn't available. It draws only when something changes, so a
- * device at rest costs nothing.
+ * WebGL 2 isn't available. It floats while it's in view; scrolled away, or
+ * at rest with reduced motion, it draws nothing.
  */
 export function mountDeviceScene(
   host: HTMLElement,
@@ -94,21 +106,34 @@ export function mountDeviceScene(
   const goal = { ...REST };
   let frame = 0;
   let last = 0;
+  let inView = true;
+  /** Seconds it has floated for. */
+  let floated = 0;
 
+  const drift = ({ by, every }: { by: number; every: number }) =>
+    by * Math.sin((floated * Math.PI * 2) / every);
   const render = () => {
-    device.rotation.set(pose.pitch, pose.yaw, 0);
+    device.rotation.set(
+      pose.pitch + drift(FLOAT.pitch),
+      pose.yaw + drift(FLOAT.yaw),
+      drift(FLOAT.roll),
+    );
+    device.position.y = model.height * drift(FLOAT.rise);
     renderer.render(scene, camera);
   };
   const step = (now: number) => {
     const seconds = Math.min(0.05, (now - last) / 1000);
     last = now;
+    if (!reduceMotion) floated += seconds;
     const share = reduceMotion ? 1 : 1 - Math.exp(-FOLLOW * seconds);
     pose.yaw += (goal.yaw - pose.yaw) * share;
     pose.pitch += (goal.pitch - pose.pitch) * share;
     const left = Math.hypot(goal.yaw - pose.yaw, goal.pitch - pose.pitch);
-    if (left < 0.001) Object.assign(pose, goal);
+    const settled = left < 0.001;
+    if (settled) Object.assign(pose, goal);
     render();
-    frame = left < 0.001 ? 0 : requestAnimationFrame(step);
+    frame =
+      inView && !(reduceMotion && settled) ? requestAnimationFrame(step) : 0;
   };
   const turn = () => {
     if (frame) return;
@@ -158,6 +183,11 @@ export function mountDeviceScene(
   turn();
   const resize = new ResizeObserver(fit);
   resize.observe(host);
+  const view = new IntersectionObserver((entries) => {
+    inView = entries[entries.length - 1].isIntersecting;
+    if (inView) turn();
+  });
+  view.observe(host);
 
   return {
     setSyncPercent(percent) {
@@ -168,6 +198,7 @@ export function mountDeviceScene(
     dispose() {
       cancelAnimationFrame(frame);
       resize.disconnect();
+      view.disconnect();
       // Letting the context go fires this.
       canvas.removeEventListener("webglcontextlost", onLost);
       canvas.remove();
