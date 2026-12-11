@@ -60,7 +60,6 @@ const FIELD_OF_VIEW = 40;
 const ROOM = 1.13;
 
 /** The back is matte, and darker than the frame so it doesn't glare. */
-const FROSTED = 0.9;
 const BACK_SHADE = 0.5;
 /** The body's rounded edge, in millimetres. */
 const EDGE = 1.6;
@@ -297,8 +296,8 @@ function createMaterials() {
   const matcap = studioLight();
   return {
     metal: new MeshMatcapMaterial({ matcap }),
-    /** Frosted glass on the back, tinted to match. */
-    back: new MeshMatcapMaterial({ matcap: studioLight(FROSTED) }),
+    /** The matte back, tinted to match. */
+    back: new MeshMatcapMaterial({ matcap: studioLight("matte") }),
     /** The panel while it's off, under what it shows. */
     off: new MeshMatcapMaterial({ matcap, color: "#1c1c1f" }),
     // Unlit: reflections would wash the borders out to grey.

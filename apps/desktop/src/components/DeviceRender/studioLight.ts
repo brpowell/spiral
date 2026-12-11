@@ -25,19 +25,21 @@ const PANELS: {
   { at: [6, 0, -1], size: [3, 8], light: 1.8 },
 ];
 const ROOM = "#4a4c58";
-/** Brushed metal; frosted glass is near 1. */
+/** How rough brushed metal is. */
 const METAL = 0.38;
 const SIZE = 32;
 const SAMPLES = 64;
 
 /**
- * How a surface lit by the panels looks facing each way, as a matcap: the
- * rougher it is, the softer the panels it reflects.
+ * How a surface lit by the panels looks facing each way, as a matcap.
+ * Metal reflects them; matte only takes in the light they give, so it has
+ * no highlights at all.
  * The lights and camera never move, so it's worked out once here: an
  * environment map would look the same, but its shaders take most of a second
  * to compile the first time.
  */
-export function studioLight(roughness = METAL): DataTexture {
+export function studioLight(finish: "metal" | "matte" = "metal"): DataTexture {
+  const matte = finish === "matte";
   const panels = PANELS.map(({ at, size, light }) => {
     const panel = new Object3D();
     panel.position.set(...at);
@@ -59,7 +61,7 @@ export function studioLight(roughness = METAL): DataTexture {
     };
   });
   const room = new Color(ROOM);
-  const spread = roughness ** 4;
+  const spread = METAL ** 4;
 
   const normal = new Vector3();
   const side = new Vector3();
@@ -78,6 +80,10 @@ export function studioLight(roughness = METAL): DataTexture {
     normal.z = Math.sqrt(1 - normal.lengthSq());
     side.set(0, 1, 0).cross(normal).normalize();
     over.crossVectors(normal, side);
+    if (matte) {
+      write(data, i, diffuse(normal, panels, room));
+      continue;
+    }
 
     let panelLight = 0;
     let roomLight = 0;
@@ -93,10 +99,9 @@ export function studioLight(roughness = METAL): DataTexture {
         .multiplyScalar(cos)
         .addScaledVector(side, sin * Math.cos(angle))
         .addScaledVector(over, sin * Math.sin(angle));
-      const facing = half.dot(view);
       ray
         .copy(half)
-        .multiplyScalar(2 * facing)
+        .multiplyScalar(2 * half.dot(view))
         .sub(view);
       const lit = ray.dot(normal);
       if (lit <= 0) continue;
@@ -116,16 +121,46 @@ export function studioLight(roughness = METAL): DataTexture {
       if (light > 0) panelLight += light * lit;
       else roomLight += lit;
     }
-    const color = [room.r, room.g, room.b].map(
-      (channel) => (panelLight + channel * roomLight) / weight,
+    write(
+      data,
+      i,
+      [room.r, room.g, room.b].map(
+        (channel) => (panelLight + channel * roomLight) / weight,
+      ),
     );
-    for (let c = 0; c < 4; c++) {
-      data[i * 4 + c] = DataUtils.toHalfFloat(color[c] ?? 1);
-    }
   }
   const texture = new DataTexture(data, SIZE, SIZE, RGBAFormat, HalfFloatType);
   texture.minFilter = LinearFilter;
   texture.magFilter = LinearFilter;
   texture.needsUpdate = true;
   return texture;
+}
+
+/**
+ * The light falling on a surface facing `normal`. Seen from the device the
+ * panels are small, so each counts as a point as bright as its whole area:
+ * smooth, where sampling them would leave blotches that read as shine.
+ */
+function diffuse(
+  normal: Vector3,
+  panels: { center: Vector3; size: [number, number]; light: number }[],
+  room: Color,
+): number[] {
+  let panelLight = 0;
+  let covered = 0;
+  for (const { center, size, light } of panels) {
+    const distance = center.lengthSq();
+    const facing = Math.max(0, normal.dot(center) / Math.sqrt(distance));
+    const share = (size[0] * size[1] * facing) / distance / Math.PI;
+    panelLight += light * share;
+    covered += share;
+  }
+  const rest = Math.max(0, 1 - covered);
+  return [room.r, room.g, room.b].map((channel) => panelLight + channel * rest);
+}
+
+function write(data: Uint16Array, pixel: number, color: number[]) {
+  for (let c = 0; c < 4; c++) {
+    data[pixel * 4 + c] = DataUtils.toHalfFloat(color[c] ?? 1);
+  }
 }

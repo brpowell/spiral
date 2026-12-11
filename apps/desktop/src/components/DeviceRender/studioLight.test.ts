@@ -2,8 +2,8 @@ import { DataUtils } from "three";
 import { expect, it } from "vitest";
 import { studioLight } from "./studioLight";
 
-function reds(roughness?: number) {
-  const { data, width, height } = studioLight(roughness).image;
+function reds(finish?: "metal" | "matte") {
+  const { data, width, height } = studioLight(finish).image;
   const red = Array.from(data as Uint16Array)
     .filter((_, i) => i % 4 === 0)
     .map((half) => DataUtils.fromHalfFloat(half));
@@ -21,7 +21,12 @@ it("lights both side edges well above the face between them", () => {
   expect(red[middle + width - 1]).toBeGreaterThan(face * 3);
 });
 
-it("reflects the panels more softly when rougher", () => {
-  const contrast = (red: number[]) => Math.max(...red) / Math.min(...red);
-  expect(contrast(reds(0.9).red)).toBeLessThan(contrast(reds().red) / 2);
+it("lights matte gently, with no highlights", () => {
+  const { red, width, height } = reds("matte");
+  // Facing the camera and up to a few degrees off it, as the back is.
+  const middle = (height / 2) * width + width / 2;
+  const near = [-2, -1, 0, 1, 2].flatMap((dy) =>
+    [-2, -1, 0, 1, 2].map((dx) => red[middle + dy * width + dx]),
+  );
+  expect(Math.max(...near) / Math.min(...near)).toBeLessThan(1.3);
 });
