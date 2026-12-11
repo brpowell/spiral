@@ -56,27 +56,6 @@
   color: var(--color-text-secondary);
 }
 
-.device-detail__syncing-icon {
-  width: 1em;
-  height: 1em;
-  margin-right: 0.4em;
-  vertical-align: -0.125em;
-  color: var(--color-accent);
-  animation: device-detail-spin 1.2s linear infinite;
-}
-
-@keyframes device-detail-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .device-detail__syncing-icon {
-    animation: none;
-  }
-}
-
 .device-detail__storage {
   max-width: 28rem;
   margin-top: 1rem;

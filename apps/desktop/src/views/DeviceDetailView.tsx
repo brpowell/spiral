@@ -5,7 +5,7 @@ import { ContextMenuItem } from "@/components/ContextMenu/ContextMenu";
 import { DeviceDownloads } from "@/components/DeviceDownloads/DeviceDownloads";
 import { DeviceRender } from "@/components/DeviceRender/DeviceRender";
 import { DeviceStorageBar } from "@/components/DeviceStorageBar/DeviceStorageBar";
-import { IconRefresh, IconSettings, IconUnlink } from "@/components/icons";
+import { IconSettings, IconUnlink } from "@/components/icons";
 import { ManageDeviceDialog } from "@/components/ManageDeviceDialog/ManageDeviceDialog";
 import { MenuButton } from "@/components/MenuButton/MenuButton";
 import { UnpairDeviceDialog } from "@/components/UnpairDeviceDialog/UnpairDeviceDialog";
@@ -83,21 +83,13 @@ export function DeviceDetailView({ deviceId }: { deviceId: string }) {
                 <bdi>{device.name}</bdi>
               </h1>
               <p className="device-detail__stats">
-                {syncPercent != null ? (
-                  <>
-                    <IconRefresh
-                      className="device-detail__syncing-icon"
-                      aria-hidden
-                    />
-                    {t("library:device.syncing", { percent: syncPercent })}
-                  </>
-                ) : lastSynced != null ? (
-                  t("library:device.lastSynced", {
-                    date: lastSynced,
-                  })
-                ) : (
-                  t("library:device.neverSynced")
-                )}
+                {syncPercent != null
+                  ? t("library:device.syncing")
+                  : lastSynced != null
+                    ? t("library:device.lastSynced", {
+                        date: lastSynced,
+                      })
+                    : t("library:device.neverSynced")}
               </p>
               {storage ? (
                 <DeviceStorageBar
