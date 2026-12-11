@@ -10,12 +10,14 @@ import {
 } from "@/store/usePairedDevicesStore";
 import type { PairedDevice } from "@/types/libraryHost";
 
+const NONE: readonly PairedDevice[] = [];
+
 /**
- * The paired devices connected to the library host right now, in list
- * order. Empty while `enabled` is false: builds without Devices never ask
+ * The devices paired with this library, connected or not, in list order.
+ * Empty while `enabled` is false: builds without Devices never ask
  * the backend.
  */
-export function useActiveDevices(enabled: boolean): readonly PairedDevice[] {
+export function usePairedDevices(enabled: boolean): readonly PairedDevice[] {
   const connected = useConnectedDevicesStore((s) => s.connected);
   const paired = usePairedDevicesStore((s) => s.devices);
 
@@ -38,8 +40,5 @@ export function useActiveDevices(enabled: boolean): readonly PairedDevice[] {
     }
   }, [enabled, missing]);
 
-  return useMemo(
-    () => (enabled ? paired.filter((device) => connected.has(device.id)) : []),
-    [enabled, paired, connected],
-  );
+  return enabled ? paired : NONE;
 }

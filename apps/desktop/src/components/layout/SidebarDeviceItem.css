@@ -1,0 +1,31 @@
+.sidebar-device__icon {
+  position: relative;
+  display: flex;
+  width: 100%;
+  height: 100%;
+
+  /* The light's center, at the phone's bottom corner. */
+  --light-x: 76%;
+  --light-y: 84%;
+}
+
+/* Cut a gap around the light, so it stands out on any row background. */
+.sidebar-device__icon--connected svg {
+  mask-image: radial-gradient(
+    circle at var(--light-x) var(--light-y),
+    transparent 5px,
+    #000 5.5px
+  );
+}
+
+/* Connected now: a small light on the icon's corner. */
+.sidebar-device__light {
+  position: absolute;
+  left: var(--light-x);
+  top: var(--light-y);
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--color-alert-success);
+  transform: translate(-50%, -50%);
+}

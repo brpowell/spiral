@@ -1,4 +1,5 @@
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -6,7 +7,10 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { resetConnectedDevicesForTests } from "@/store/useConnectedDevicesStore";
+import {
+  resetConnectedDevicesForTests,
+  useConnectedDevicesStore,
+} from "@/store/useConnectedDevicesStore";
 import { resetDevicesAvailableForTests } from "@/store/useDevicesAvailableStore";
 import { useItemUpdatesStore } from "@/store/useItemUpdatesStore";
 import { useNavigationStore } from "@/store/useNavigationStore";
@@ -87,7 +91,7 @@ describe("Sidebar", () => {
     resetPairedDevicesForTests();
   });
 
-  it("lists connected devices under Devices and opens their page", async () => {
+  it("lists paired devices under Devices and opens their page", async () => {
     devices.available = true;
     devices.paired = [
       { id: "b", name: "Phone", pairedAtMs: 2, lastSeenAtMs: 2 },
@@ -104,7 +108,7 @@ describe("Sidebar", () => {
         within(section)
           .getAllByRole("button")
           .map((button) => button.textContent),
-      ).toEqual(["Laptop", "Phone"]),
+      ).toEqual(["Away iPad", "Laptop", "Phone"]),
     );
     const phone = within(section).getByRole("button", { name: /Phone/ });
     fireEvent.click(phone);
@@ -114,6 +118,27 @@ describe("Sidebar", () => {
       "aria-current",
     );
     useNavigationStore.getState().setView("library");
+  });
+
+  it("lights up the connected devices and keeps those that leave", async () => {
+    devices.available = true;
+    devices.paired = [
+      { id: "b", name: "Phone", pairedAtMs: 2, lastSeenAtMs: 2 },
+      { id: "a", name: "Away iPad", pairedAtMs: 1, lastSeenAtMs: 1 },
+    ];
+    devices.connected = ["b"];
+    setup();
+
+    const phone = await screen.findByRole("button", { name: /Phone/ });
+    expect(
+      await within(phone).findByRole("img", { name: "Connected" }),
+    ).toBeInTheDocument();
+    const away = screen.getByRole("button", { name: "Away iPad" });
+    expect(within(away).queryByRole("img", { name: "Connected" })).toBeNull();
+
+    act(() => useConnectedDevicesStore.setState({ connected: new Set() }));
+    expect(phone).toBeInTheDocument();
+    expect(within(phone).queryByRole("img", { name: "Connected" })).toBeNull();
   });
 
   it("names a connected device after the first list fails to load", async () => {
@@ -128,15 +153,12 @@ describe("Sidebar", () => {
 
     const section = await screen.findByRole("region", { name: "Devices" });
     expect(
-      await within(section).findByRole("button", { name: "Phone" }),
+      await within(section).findByRole("button", { name: /Phone/ }),
     ).toBeInTheDocument();
   });
 
-  it("hides Devices when no device is connected", async () => {
+  it("hides Devices when no device is paired", async () => {
     devices.available = true;
-    devices.paired = [
-      { id: "a", name: "Phone", pairedAtMs: 1, lastSeenAtMs: 1 },
-    ];
     setup();
     await waitFor(() =>
       expect(vi.mocked(listPairedDevices)).toHaveBeenCalled(),

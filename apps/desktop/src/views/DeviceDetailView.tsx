@@ -16,11 +16,7 @@ import { UnpairDeviceDialog } from "@/components/UnpairDeviceDialog/UnpairDevice
 import { useDeviceDownloads } from "@/hooks/useDeviceDownloads";
 import { useRelativeDate } from "@/hooks/useRelativeDate";
 import { deviceStorage } from "@/lib/devices/storage";
-import {
-  useConnectedDevicesStore,
-  useDeviceSyncPercent,
-  useIsDeviceConnected,
-} from "@/store/useConnectedDevicesStore";
+import { useDeviceSyncPercent } from "@/store/useConnectedDevicesStore";
 import { useNavigationStore } from "@/store/useNavigationStore";
 import {
   startPairedDevices,
@@ -31,8 +27,8 @@ import "./DeviceDetailView.css";
 /**
  * A paired device's page, where its relationship with this library is
  * managed: the device, how far along its sync is or when it last synced, its storage, its settings and unpairing it, then its
- * downloads, or a line saying it can't store any. Closes itself when the device disconnects or is
- * revoked.
+ * downloads, or a line saying it can't store any. Stays open while
+ * the device is disconnected, and closes itself when it is revoked.
  *
  * The device chose its name, so it is only ever rendered as text.
  */
@@ -42,9 +38,7 @@ export function DeviceDetailView({ deviceId }: { deviceId: string }) {
     s.devices.find((candidate) => candidate.id === deviceId),
   );
   const loaded = usePairedDevicesStore((s) => s.loaded);
-  const connected = useIsDeviceConnected(deviceId);
   const syncPercent = useDeviceSyncPercent(deviceId);
-  const presenceLoaded = useConnectedDevicesStore((s) => s.loaded);
   const lastSynced = useRelativeDate(device?.lastSyncedAtMs);
   const downloads = useDeviceDownloads(
     device?.supportsDownloads ? deviceId : null,
@@ -67,9 +61,8 @@ export function DeviceDetailView({ deviceId }: { deviceId: string }) {
 
   useEffect(() => {
     const revoked = loaded && device == null;
-    const disconnected = presenceLoaded && !connected;
-    if (revoked || disconnected) closeDevice();
-  }, [loaded, device, presenceLoaded, connected, closeDevice]);
+    if (revoked) closeDevice();
+  }, [loaded, device, closeDevice]);
 
   if (device == null) return null;
 
