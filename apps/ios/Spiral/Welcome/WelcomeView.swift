@@ -325,9 +325,25 @@ struct WelcomeMetrics {
             let top = safeArea.top + Self.barHeight
             return (min(400, artWidth * 0.75), CGPoint(x: artCenter.x, y: top + (size.height - Self.barHeight) * 0.42))
         }
-        return (isCompact ? min(250, contentWidth * 0.78) : 380,
+        return (introLogoSize,
                 CGPoint(x: safeArea.leading + size.width / 2,
-                        y: safeArea.top + size.height * (isCompact ? 0.27 : 0.33)))
+                        y: safeArea.top + size.height * (isCompact ? 0.30 : 0.40)))
+    }
+    private var introLogoSize: CGFloat { isCompact ? min(250, contentWidth * 0.78) : 380 }
+
+    /// Where the intro's blurb starts, under the lockup.
+    var introBlurbTop: CGFloat { blurbTop(underLogoAt: introLogo.1.y) }
+    /// Where the intro's card would like to start, set a little lower than
+    /// the hero's own spacing would put it (as if the lockup sat at
+    /// `cardAnchor`), so the hero gets room above and the card stays close
+    /// under it. It gives way to the bottom of the screen when short of room.
+    var introCardTop: CGFloat {
+        let cardAnchor = safeArea.top + size.height * (isCompact ? 0.335 : 0.44)
+        // Allowing the blurb two lines, then a gap.
+        return blurbTop(underLogoAt: cardAnchor) + (isCompact ? 50 : 58) + (isCompact ? 40 : 56)
+    }
+    private func blurbTop(underLogoAt y: CGFloat) -> CGFloat {
+        y + introLogoSize / SpiralMark.lockupAspect / 2 + (isCompact ? 26 : 34)
     }
 
     /// The lockup as the art, on the last step.
@@ -710,9 +726,8 @@ struct IntroHero: View {
 
     var body: some View {
         let (width, center) = metrics.introLogo
-        let logoHeight = width / SpiralMark.lockupAspect
         let blurbWidth: CGFloat = metrics.isCompact ? min(320, metrics.contentWidth) : 420
-        let blurbTop = center.y + logoHeight / 2 + (metrics.isCompact ? 26 : 34)
+        let blurbTop = metrics.introBlurbTop
         ZStack(alignment: .topLeading) {
             IntroOrbits(logoWidth: width, compact: metrics.isCompact, isPad: metrics.isPad)
                 .position(center)
@@ -892,9 +907,14 @@ struct IntroQuestion<Actions: View>: View {
         if metrics.isSplit {
             card.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         } else {
-            card
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                .padding(.bottom, compact ? 4 : 40)
+            // Up to the card's spot under the hero, giving way when short of room.
+            let gap = metrics.introCardTop - metrics.safeArea.top - WelcomeMetrics.barHeight
+            VStack(spacing: 0) {
+                Color.clear.frame(maxHeight: max(0, gap))
+                card
+                Spacer(minLength: compact ? 4 : 40)
+            }
+            .frame(maxWidth: .infinity)
         }
     }
 }

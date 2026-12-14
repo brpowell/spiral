@@ -215,9 +215,13 @@ final class LaunchScreenTests: XCTestCase {
         let pad = WelcomeMetrics(size: CGSize(width: 820, height: 1160), safeArea: EdgeInsets(), isPad: true)
         // scripts/make-launch-image.swift renders at these widths.
         XCTAssertEqual(phone.introLogoWidth, 280)
-        // The intro sits the lockup in the upper part, clear of the question card.
-        XCTAssertLessThan(phone.introLogo.1.y, phone.screenCenter.y * 0.75)
-        XCTAssertLessThan(pad.introLogo.1.y, pad.screenCenter.y * 0.75)
+        // The intro stacks the lockup, then the blurb, then the question card,
+        // with the lockup above the middle of the screen.
+        for metrics in [phone, pad] {
+            XCTAssertLessThan(metrics.introLogo.1.y, metrics.screenCenter.y)
+            XCTAssertGreaterThan(metrics.introBlurbTop, metrics.introLogo.1.y)
+            XCTAssertGreaterThan(metrics.introCardTop, metrics.introBlurbTop)
+        }
         XCTAssertEqual(pad.introLogoWidth, 480)
     }
 
