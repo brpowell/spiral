@@ -22,10 +22,10 @@ enum SpiralMark {
     static let noteBAccent = SVGPath.parse("M689.43 565.87C689.63 565.37 689.83 564.87 690.03 564.37C688.51 564.96 686.99 565.55 685.47 566.14C679.86 568.36 674.1 570.39 668.05 571.01C641.84 573.68 607.25 559.01 586.31 543.82C578.77 538.35 571.29 532.62 564.11 526.74C560.99 524.2 558.57 520.29 554.79 518.86C553.58 516.6 552.49 515.1 549.91 514.7C545.73 511.03 543.22 505.8 539.99 501.32C524.49 479.8 511.92 449.03 533.75 426.66C540.25 420 548.84 416.44 557.59 413.91C564.84 411.81 572.77 411.5 580.27 412.1C618.74 415.18 660.19 449.41 679.55 481.42C684.37 489.39 689.41 497.1 692.43 506.03C698.29 523.3 701.87 542.01 693.31 559.05C692.04 561.58 691.48 563.86 689.43 565.87Z")
     static let wordmark = SVGPath.parse("M597.9 519.83Q569.34 519.83 543.75 511.33Q518.16 502.83 497.4 484.51Q476.64 466.18 462.56 436.09L512.54 406.01Q529 434.19 550.27 447.61Q571.54 461.03 600.6 461.03Q627.47 461.03 641.26 449.37Q655.06 437.72 655.06 417.96Q655.06 405.94 649.08 396.9Q643.11 387.85 627.6 379.95Q612.09 372.06 583.54 365.32Q542.43 355.16 519.07 340.02Q495.72 324.89 486.34 304.59Q476.97 284.29 476.97 259.8Q476.97 230.46 491.06 208.05Q505.16 185.63 531.6 172.73Q558.05 159.83 594.31 159.83Q636.72 159.83 665.06 176.22Q693.4 192.6 711.55 220.12L661.2 254.04Q646.63 235.77 628.87 227.82Q611.11 219.88 592.24 219.88Q566.75 219.88 553.02 229.87Q539.29 239.87 539.29 258.32Q539.29 274.62 552.59 286.13Q565.9 297.64 604.83 306.91Q647.51 317.29 672.53 331.92Q697.55 346.55 708.34 367.21Q719.14 387.87 719.14 417Q719.14 446.12 704.32 469.29Q689.5 492.46 662.26 506.14Q635.02 519.83 597.9 519.83ZM889.31 517.44Q856.22 517.44 831.69 501.95Q807.16 486.46 793.48 457.42Q779.8 428.38 779.8 388Q779.8 348.13 793.63 319.1Q807.45 290.06 832.06 273.95Q856.66 257.84 889.61 257.84Q923.87 257.84 949.53 274.32Q975.19 290.8 989.56 319.98Q1003.94 349.17 1003.94 388Q1003.94 426.32 989.49 455.58Q975.04 484.84 949.23 501.14Q923.42 517.44 889.31 517.44ZM757.91 608.31V263.51H805.08L820.66 320.23H815.73V448.67H820.66V608.31ZM878.74 460.32Q905.82 460.32 922.92 440.27Q940.02 420.21 940.02 388Q940.02 355.42 922.92 335.11Q905.82 314.8 878.74 314.8Q852.02 314.8 834.78 334.93Q817.53 355.06 817.53 387.64Q817.53 420.21 834.78 440.27Q852.02 460.32 878.74 460.32ZM1106.74 511.77H1043.84V263.51H1106.74ZM1036.8 186.26Q1036.8 168.87 1047.24 158.07Q1057.68 147.27 1075.29 147.27Q1092.68 147.27 1103.22 158.07Q1113.77 168.87 1113.77 186.26Q1113.77 202.99 1103.22 213.72Q1092.68 224.44 1075.29 224.44Q1057.68 224.44 1047.24 213.72Q1036.8 202.99 1036.8 186.26ZM1208.38 263.51 1224.11 331.46V511.77H1161.36V263.51ZM1212.07 362.62 1199.58 357.03V309.47L1204.3 303.73Q1209.82 294.73 1221.04 284.02Q1232.26 273.31 1247.29 265.57Q1262.32 257.84 1278.16 257.84Q1286.07 257.84 1292.79 258.93Q1299.5 260.02 1303.2 262.56V319.34H1287.01Q1253.49 319.34 1236.34 329.83Q1219.18 340.32 1212.07 362.62ZM1399.95 518.73Q1372.02 518.73 1351.33 508.42Q1330.65 498.11 1319.5 479.13Q1308.36 460.15 1308.36 434.47Q1308.36 409.19 1320.05 390.36Q1331.75 371.52 1352.51 360.86Q1373.26 350.2 1400.25 350.2Q1436.4 350.2 1458.74 366.57Q1481.07 382.95 1489.12 412.81L1458.75 409.86V349.15Q1458.75 334.43 1448.59 322.76Q1438.44 311.1 1414.45 311.1Q1400.37 311.1 1383.06 314.48Q1365.74 317.85 1347 326.57L1328.52 280.22Q1350.09 269.62 1374.14 263.73Q1398.19 257.84 1422.34 257.84Q1455.67 257.84 1477.76 269.89Q1499.85 281.95 1510.75 302.84Q1521.65 323.73 1521.65 350.77V511.77H1472.68L1458.94 465.07L1489.12 456.12Q1480.41 486.4 1457.33 502.56Q1434.26 518.73 1399.95 518.73ZM1416.17 469.38Q1435.43 469.38 1447.24 460Q1459.04 450.61 1459.04 434.47Q1459.04 417.96 1447.24 408.75Q1435.43 399.55 1416.17 399.55Q1396.62 399.55 1384.89 408.75Q1373.16 417.96 1373.16 434.47Q1373.16 450.61 1384.89 460Q1396.62 469.38 1416.17 469.38ZM1624.45 514.31Q1608.44 514.31 1595.4 507.37Q1582.36 500.42 1574.6 486.17Q1566.84 471.91 1566.84 449.55V165.73H1628.88V427.49Q1628.88 444.72 1636.16 450.16Q1643.45 455.6 1653.91 455.6V510.41Q1648.04 512.36 1640.12 513.33Q1632.2 514.31 1624.45 514.31Z")
 
-    /// The brand pairs: Forest and Leaf Deep on light grounds, Cream and Leaf
-    /// on dark ones.
-    static let ink = Color(light: 0x202C0C, dark: 0xF6EDD6)
-    static let accent = Color(light: 0x608123, dark: 0x96C836)
+    /// The brand's pair for dark grounds, which the app always is: Cream
+    /// strokes and Leaf leaves, as the desktop draws the mark on Sprig Dark.
+    static let ink = Color(rgb: 0xF6EDD6)
+    static let accent = Color(rgb: 0x96C836)
 }
 
 /// Reads the subset of SVG path data the mark uses: absolute `M L H V C Q Z`,
@@ -133,22 +133,37 @@ enum SVGPath {
     }
 }
 
-extension Color {
-    /// A colour that follows the light or dark appearance, from 0xRRGGBB values.
-    init(light: UInt32, dark: UInt32) {
-        self.init(uiColor: UIColor { traits in
-            UIColor(rgb: traits.userInterfaceStyle == .dark ? dark : light)
-        })
-    }
+extension SpiralMark {
+    /// The glyph's own bounds, in glyph space: both notes, accents inside.
+    static let glyphBounds = noteABody.boundingRect.union(noteBBody.boundingRect)
 }
 
-private extension UIColor {
-    convenience init(rgb: UInt32) {
-        self.init(
-            red: CGFloat((rgb >> 16) & 0xFF) / 255,
-            green: CGFloat((rgb >> 8) & 0xFF) / 255,
-            blue: CGFloat(rgb & 0xFF) / 255,
-            alpha: 1
-        )
+/// The glyph alone, upright, fitted to its frame. Strokes and leaves follow
+/// the brand-glyph colours unless the view sets its own (`onTile` for the
+/// fixed Cream and Leaf on a Forest tile).
+struct SpiralGlyph: View {
+    var ink: Color = SpiralMark.ink
+    var accent: Color = SpiralMark.accent
+
+    static let onTile = SpiralGlyph(ink: Color(rgb: 0xF6EDD6),
+                                    accent: Color(rgb: 0x96C836))
+
+    var body: some View {
+        Canvas { context, size in
+            let bounds = SpiralMark.glyphBounds
+            let fit = min(size.width / bounds.width, size.height / bounds.height)
+            context.translateBy(x: (size.width - bounds.width * fit) / 2, y: (size.height - bounds.height * fit) / 2)
+            context.scaleBy(x: fit, y: fit)
+            context.translateBy(x: -bounds.minX, y: -bounds.minY)
+            for (body, leaf) in [(SpiralMark.noteABody, SpiralMark.noteAAccent),
+                                 (SpiralMark.noteBBody, SpiralMark.noteBAccent)] {
+                context.fill(body, with: .color(ink))
+                var clipped = context
+                clipped.clip(to: body)
+                clipped.fill(leaf, with: .color(accent), style: FillStyle(eoFill: true))
+            }
+        }
+        .aspectRatio(SpiralMark.glyphBounds.width / SpiralMark.glyphBounds.height, contentMode: .fit)
+        .accessibilityHidden(true)
     }
 }

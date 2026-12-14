@@ -6,8 +6,8 @@
 //   swift scripts/make-launch-image.swift
 //
 // It reads the note paths from Spiral/Welcome/SpiralMark.swift and writes
-// Spiral/Assets.xcassets/LaunchGlyph.imageset: iPhone and iPad sizes, light
-// and dark, at each screen scale. The sizes must match
+// Spiral/Assets.xcassets/LaunchGlyph.imageset: iPhone and iPad sizes at each
+// screen scale, in the mark's colours for dark grounds (the app is always dark). The sizes must match
 // `WelcomeMetrics.introLogoWidth` for each idiom.
 
 import AppKit
@@ -87,7 +87,6 @@ func color(_ hex: Int) -> CGColor {
 }
 // SpiralMark.ink and .accent.
 let palettes: [String: (ink: CGColor, accent: CGColor)] = [
-    "light": (color(0x202C0C), color(0x608123)),
     "dark": (color(0xF6EDD6), color(0x96C836)),
 ]
 
@@ -133,7 +132,7 @@ for (idiom, width) in introWidth.sorted(by: { $0.key > $1.key }) {
             try data.write(to: outDir.appendingPathComponent(name))
             entries.append(Entry(
                 filename: name, idiom: idiom, scale: "\(scale)x",
-                appearances: appearance == "dark" ? [["appearance": "luminosity", "value": "dark"]] : nil
+                appearances: nil
             ))
         }
     }

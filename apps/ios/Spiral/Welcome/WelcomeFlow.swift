@@ -3,6 +3,9 @@ import Observation
 
 /// The first-run welcome: whether to show it, and which step it's on.
 ///
+///     intro ─ Yes ─────────────────────▶ scan ─▶ verify ─▶ ready
+///       └── Not yet ─▶ getDesktop ─────▲
+///
 /// Shown until finished once. Developers can bring it back with Show Welcome
 /// Again on the Computer tab (debug builds), or by launching with
 /// `-SpiralShowWelcome` (Xcode: Edit Scheme › Run › Arguments, or
@@ -11,10 +14,14 @@ import Observation
 @Observable
 final class WelcomeFlow {
     enum Step: Hashable {
-        /// Pair with the computer: the first screen.
-        case connect
-        /// Get the desktop app, for someone who doesn't have it yet.
+        /// What Spiral is, and whether they have the desktop app.
+        case intro
+        /// Where to get the desktop app, and how far to take its setup.
         case getDesktop
+        /// Scan the computer's pairing code.
+        case scan
+        /// Check the code the computer shows, and approve there.
+        case verify
         /// Paired: on into the library.
         case ready
     }
@@ -26,9 +33,8 @@ final class WelcomeFlow {
     private(set) var isPresented: Bool
     /// Bumped on every presentation, so the views start over (the reveal too).
     private(set) var run = 0
-    private(set) var stepIndex = 0
-    /// Picked "I don't have Spiral on my computer": the download step comes first.
-    private(set) var needsDesktop = false
+    /// The steps taken, so Back retraces them. Never empty.
+    private(set) var history: [Step] = [.intro]
 
     private let defaults: UserDefaults
 
@@ -45,32 +51,47 @@ final class WelcomeFlow {
         isPresented = !defaults.bool(forKey: Self.completedKey)
     }
 
-    var steps: [Step] {
-        needsDesktop ? [.getDesktop, .connect, .ready] : [.connect, .ready]
+    var step: Step { history[history.count - 1] }
+
+    /// Back is there until pairing starts: a code shown on both screens, or
+    /// done, has nothing to go back to.
+    var canGoBack: Bool {
+        history.count > 1 && step != .verify && step != .ready
     }
 
-    var step: Step { steps[min(stepIndex, steps.count - 1)] }
-    var isFirst: Bool { stepIndex == 0 }
-    var isLast: Bool { stepIndex == steps.count - 1 }
+    /// The intro's answer: on to scanning, or to getting the desktop app.
+    func answer(hasDesktop: Bool) {
+        guard step == .intro else { return }
+        history.append(hasDesktop ? .scan : .getDesktop)
+    }
 
-    func next() {
-        stepIndex = min(stepIndex + 1, steps.count - 1)
+    /// The desktop app is open at its connect step.
+    func readyToScan() {
+        guard step == .getDesktop else { return }
+        history.append(.scan)
+    }
+
+    /// A code was read and the computer is asking to approve it.
+    func confirming() {
+        guard step == .scan else { return }
+        history.append(.verify)
+    }
+
+    /// The computer declined, or the wait ran out: scan again.
+    func confirmFailed() {
+        guard step == .verify else { return }
+        history.removeLast()
+    }
+
+    /// Paired, from scanning or verifying. Back can't undo it.
+    func paired() {
+        guard step == .scan || step == .verify else { return }
+        history = [.ready]
     }
 
     func back() {
-        stepIndex = max(stepIndex - 1, 0)
-    }
-
-    /// From the connect step: show where to get the desktop app first.
-    func showGetDesktop() {
-        needsDesktop = true
-        stepIndex = 0
-    }
-
-    /// Paired from the connect step: straight on to the last.
-    func paired() {
-        guard step == .connect else { return }
-        stepIndex = steps.firstIndex(of: .ready) ?? stepIndex
+        guard canGoBack else { return }
+        history.removeLast()
     }
 
     /// Done: remember it, and hand over to the app.
@@ -82,8 +103,7 @@ final class WelcomeFlow {
     /// Show the welcome again from the start, as on a first launch.
     func reset() {
         defaults.removeObject(forKey: Self.completedKey)
-        stepIndex = 0
-        needsDesktop = false
+        history = [.intro]
         run += 1
         isPresented = true
     }

@@ -41,6 +41,11 @@ final class PairingModel: ObservableObject {
         }
     }
 
+    /// Puts a failure away, so the next scan starts clean.
+    func clearFailure() {
+        if case .failed = phase { phase = .idle }
+    }
+
     // MARK: Codes
 
     func handle(code text: String) async {

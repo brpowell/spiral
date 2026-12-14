@@ -26,7 +26,8 @@ final class WelcomeFlowTests: XCTestCase {
     func testShowsOnFirstLaunchUntilFinished() {
         let first = flow()
         XCTAssertTrue(first.isPresented)
-        XCTAssertEqual(first.step, .connect)
+        XCTAssertEqual(first.step, .intro)
+        XCTAssertFalse(first.canGoBack)
         first.finish()
         XCTAssertFalse(first.isPresented)
         XCTAssertFalse(flow().isPresented)
@@ -45,36 +46,64 @@ final class WelcomeFlowTests: XCTestCase {
 
     func testResetStartsOverAndRestartsTheViews() {
         let welcome = flow()
-        welcome.showGetDesktop()
-        welcome.next()
+        welcome.answer(hasDesktop: true)
         welcome.finish()
         let run = welcome.run
         welcome.reset()
         XCTAssertTrue(welcome.isPresented)
-        XCTAssertEqual(welcome.steps, [.connect, .ready])
-        XCTAssertEqual(welcome.step, .connect)
+        XCTAssertEqual(welcome.history, [.intro])
         XCTAssertEqual(welcome.run, run + 1)
         XCTAssertTrue(flow().isPresented, "Not finished, so the next launch shows it too")
     }
 
-    func testGettingTheDesktopAppComesBeforeConnecting() {
+    func testWithTheDesktopAppItGoesStraightToScanning() {
         let welcome = flow()
-        welcome.showGetDesktop()
-        XCTAssertEqual(welcome.steps, [.getDesktop, .connect, .ready])
-        XCTAssertEqual(welcome.step, .getDesktop)
-        welcome.next()
-        XCTAssertEqual(welcome.step, .connect)
-        welcome.paired()
-        XCTAssertEqual(welcome.step, .ready)
-        XCTAssertTrue(welcome.isLast)
-        welcome.next()
-        XCTAssertEqual(welcome.step, .ready)
+        welcome.answer(hasDesktop: true)
+        XCTAssertEqual(welcome.step, .scan)
+        XCTAssertTrue(welcome.canGoBack)
+        welcome.back()
+        XCTAssertEqual(welcome.step, .intro)
     }
 
-    func testPairedOnlyMovesOnFromConnect() {
+    func testWithoutItGetDesktopComesFirst() {
         let welcome = flow()
-        welcome.showGetDesktop()
+        welcome.answer(hasDesktop: false)
+        XCTAssertEqual(welcome.step, .getDesktop)
+        welcome.readyToScan()
+        XCTAssertEqual(welcome.history, [.intro, .getDesktop, .scan])
+        welcome.back()
+        XCTAssertEqual(welcome.step, .getDesktop)
+    }
+
+    func testVerifyingHasNoBackAndAFailureReturnsToScanning() {
+        let welcome = flow()
+        welcome.answer(hasDesktop: true)
+        welcome.confirming()
+        XCTAssertEqual(welcome.step, .verify)
+        XCTAssertFalse(welcome.canGoBack)
+        welcome.back()
+        XCTAssertEqual(welcome.step, .verify)
+        welcome.confirmFailed()
+        XCTAssertEqual(welcome.step, .scan)
+    }
+
+    func testPairingEndsAtReadyWithNoWayBack() {
+        let welcome = flow()
+        welcome.answer(hasDesktop: true)
+        welcome.confirming()
         welcome.paired()
+        XCTAssertEqual(welcome.history, [.ready])
+        XCTAssertFalse(welcome.canGoBack)
+    }
+
+    func testStepsOnlyMoveFromWhereTheyBelong() {
+        let welcome = flow()
+        welcome.paired()
+        welcome.confirming()
+        welcome.readyToScan()
+        XCTAssertEqual(welcome.step, .intro)
+        welcome.answer(hasDesktop: false)
+        welcome.answer(hasDesktop: true)
         XCTAssertEqual(welcome.step, .getDesktop)
     }
 }
@@ -155,6 +184,10 @@ final class LogoRevealTests: XCTestCase {
 final class LaunchScreenTests: XCTestCase {
     private var bundle: Bundle { Bundle(for: AppModel.self) }
 
+    func testTheAppIsAlwaysDarkLikeSprigDark() {
+        XCTAssertEqual(bundle.object(forInfoDictionaryKey: "UIUserInterfaceStyle") as? String, "Dark")
+    }
+
     func testTheLaunchScreenUsesTheGlyphAndBackground() throws {
         let screen = try XCTUnwrap(bundle.object(forInfoDictionaryKey: "UILaunchScreen") as? [String: Any])
         let image = try XCTUnwrap(screen["UIImageName"] as? String)
@@ -165,6 +198,7 @@ final class LaunchScreenTests: XCTestCase {
 
     func testTheIntroLogoHasTheLaunchImageSizes() {
         let phone = WelcomeMetrics(size: CGSize(width: 402, height: 778), safeArea: EdgeInsets())
+        XCTAssertEqual(phone.heroLogo.0, phone.introLogoWidth, "On iPhone the lockup slides up without resizing")
         let pad = WelcomeMetrics(size: CGSize(width: 820, height: 1160), safeArea: EdgeInsets(), isPad: true)
         // scripts/make-launch-image.swift renders at these widths.
         XCTAssertEqual(phone.introLogoWidth, 280)
@@ -175,6 +209,13 @@ final class LaunchScreenTests: XCTestCase {
         let insets = EdgeInsets(top: 62, leading: 0, bottom: 34, trailing: 0)
         let metrics = WelcomeMetrics(size: CGSize(width: 402, height: 874 - 62 - 34), safeArea: insets)
         XCTAssertEqual(metrics.screenCenter, CGPoint(x: 201, y: 437))
+    }
+}
+
+final class BrandTests: XCTestCase {
+    func testTheBrandFontsRegister() {
+        Brand.registerFonts(in: Bundle(for: AppModel.self))
+        XCTAssertNotNil(UIFont(name: "Rubik-Light", size: 17), "Sprig Dark's font, Rubik")
     }
 }
 

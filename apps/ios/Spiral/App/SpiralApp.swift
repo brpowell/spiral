@@ -12,6 +12,7 @@ struct SpiralApp: App {
     var body: some Scene {
         WindowGroup {
             RootView(app: app)
+                .tint(Brand.accent)
         }
         .onChange(of: scenePhase) { _, phase in
             // At launch too: the scene becomes active once.
@@ -38,6 +39,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
+        Brand.registerFonts()
         // The session before the background session, so iOS's events find
         // the download engine waiting.
         _ = app
