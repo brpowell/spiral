@@ -18,6 +18,8 @@ struct WelcomeView: View {
     @State private var revealed = false
     /// Which way the last step change went, for the slide.
     @State private var forward = true
+    /// How far an edge swipe back has pulled the page.
+    @State private var backPull: CGFloat = 0
     /// Bumped to start the scanner afresh after a failed code.
     @State private var scanAttempt = 0
 
@@ -66,6 +68,7 @@ struct WelcomeView: View {
                 logo(metrics)
             }
             .ignoresSafeArea()
+            .simultaneousGesture(backSwipe)
         }
         .task { await playReveal() }
         .onDisappear {
@@ -127,6 +130,9 @@ struct WelcomeView: View {
             step(metrics)
                 .id(flow.step)
                 .transition(Self.stepTransition(forward: forward))
+                // Only the step follows a back swipe; the header stays put.
+                .offset(x: backPull)
+                .opacity(1 - Double(min(backPull / 400, 0.4)))
         }
         .padding(.top, metrics.safeArea.top)
         .padding(.bottom, metrics.safeArea.bottom)
@@ -144,9 +150,9 @@ struct WelcomeView: View {
                         .font(.system(size: 17, weight: .semibold))
                         .foregroundStyle(Brand.text)
                         .frame(width: 44, height: 44)
-                        .background(Brand.buttonFace, in: Circle())
-                        .overlay(Circle().strokeBorder(Brand.border))
+                        .backButtonSurface()
                 }
+                .buttonStyle(.plain)
                 .accessibilityLabel("Back")
                 .transition(.opacity)
             }
@@ -263,6 +269,43 @@ struct WelcomeView: View {
             try? await Task.sleep(for: .milliseconds(600))
             navigate { flow.paired() }
         }
+    }
+
+    // MARK: Back swipe
+
+    /// How close to the left edge a back swipe has to start, like a
+    /// navigation stack's.
+    static let backSwipeEdge: CGFloat = 28
+
+    /// Whether a swipe from the edge, let go here, goes back: far enough, or
+    /// flung.
+    static func swipeGoesBack(translation: CGFloat, predicted: CGFloat) -> Bool {
+        translation > 90 || predicted > 220
+    }
+
+    /// A swipe in from the left edge goes back, as in a navigation stack: the
+    /// page follows the finger, then pops back a step or settles in place.
+    private var backSwipe: some Gesture {
+        DragGesture(minimumDistance: 12)
+            .onChanged { value in
+                guard flow.canGoBack, value.startLocation.x < Self.backSwipeEdge,
+                      abs(value.translation.width) > abs(value.translation.height) else { return }
+                // Follows the finger, a little behind it.
+                backPull = max(0, value.translation.width) * 0.6
+            }
+            .onEnded { value in
+                guard flow.canGoBack, value.startLocation.x < Self.backSwipeEdge else { return }
+                if Self.swipeGoesBack(translation: value.translation.width,
+                                      predicted: value.predictedEndTranslation.width) {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    navigate(forward: false) {
+                        flow.back()
+                        backPull = 0
+                    }
+                } else {
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { backPull = 0 }
+                }
+            }
     }
 
     private func navigate(forward: Bool = true, _ change: () -> Void) {
@@ -930,5 +973,14 @@ struct IntroQuestion<Actions: View>: View {
             }
             .frame(maxWidth: .infinity)
         }
+    }
+}
+
+private extension View {
+    /// The welcome's back button: Liquid Glass, which lenses the page behind
+    /// and responds to touch.
+    func backButtonSurface() -> some View {
+        contentShape(Circle())
+            .glassEffect(.regular.interactive(), in: Circle())
     }
 }

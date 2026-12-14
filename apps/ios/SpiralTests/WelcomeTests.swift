@@ -196,6 +196,12 @@ final class LaunchScreenTests: XCTestCase {
         XCTAssertNotNil(UIColor(named: color, in: bundle, compatibleWith: nil))
     }
 
+    func testABackSwipeGoesBackWhenFarEnoughOrFlung() {
+        XCTAssertFalse(WelcomeView.swipeGoesBack(translation: 40, predicted: 60), "A nudge settles back")
+        XCTAssertTrue(WelcomeView.swipeGoesBack(translation: 120, predicted: 130), "Far enough")
+        XCTAssertTrue(WelcomeView.swipeGoesBack(translation: 50, predicted: 300), "A flick")
+    }
+
     func testTheIntroRingsPulseLikeTheWebsite() {
         XCTAssertEqual(IntroOrbits.pulse(at: -1).0, 0, "Hidden before its first start")
         XCTAssertEqual(IntroOrbits.pulse(at: 0.5).0, 0.45, accuracy: 0.001, "Brightest 6.25% in")

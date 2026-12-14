@@ -9,23 +9,27 @@ struct LibraryTabs: View {
     @State private var showsNowPlaying = false
 
     var body: some View {
-        // `.tabItem` rather than `Tab`, which needs iOS 18.
         TabView {
-            LibraryStack(session: session) { AlbumsView(library: session.library) }
-                .miniPlayer(session: session) { showsNowPlaying = true }
-                .tabItem { Label("Albums", systemImage: "square.stack") }
-            LibraryStack(session: session) { ArtistsView(library: session.library) }
-                .miniPlayer(session: session) { showsNowPlaying = true }
-                .tabItem { Label("Artists", systemImage: "music.mic") }
-            LibraryStack(session: session) { PlaylistsView(library: session.library) }
-                .miniPlayer(session: session) { showsNowPlaying = true }
-                .tabItem { Label("Playlists", systemImage: "music.note.list") }
-            LibraryStack(session: session) { SongsView(library: session.library) }
-                .miniPlayer(session: session) { showsNowPlaying = true }
-                .tabItem { Label("Songs", systemImage: "music.note") }
-            PairingView(model: pairing, session: session, welcome: welcome)
-                .miniPlayer(session: session) { showsNowPlaying = true }
-                .tabItem { Label("Computer", systemImage: "desktopcomputer") }
+            Tab("Albums", systemImage: "square.stack") {
+                LibraryStack(session: session) { AlbumsView(library: session.library) }
+                    .miniPlayer(session: session) { showsNowPlaying = true }
+            }
+            Tab("Artists", systemImage: "music.mic") {
+                LibraryStack(session: session) { ArtistsView(library: session.library) }
+                    .miniPlayer(session: session) { showsNowPlaying = true }
+            }
+            Tab("Playlists", systemImage: "music.note.list") {
+                LibraryStack(session: session) { PlaylistsView(library: session.library) }
+                    .miniPlayer(session: session) { showsNowPlaying = true }
+            }
+            Tab("Songs", systemImage: "music.note") {
+                LibraryStack(session: session) { SongsView(library: session.library) }
+                    .miniPlayer(session: session) { showsNowPlaying = true }
+            }
+            Tab("Computer", systemImage: "desktopcomputer") {
+                PairingView(model: pairing, session: session, welcome: welcome)
+                    .miniPlayer(session: session) { showsNowPlaying = true }
+            }
         }
         .environment(session.downloadsModel)
         .sheet(isPresented: $showsNowPlaying) {
