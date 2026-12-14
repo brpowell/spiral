@@ -53,7 +53,7 @@ struct WelcomeView: View {
                 isPad: UIDevice.current.userInterfaceIdiom == .pad
             )
             ZStack(alignment: .topLeading) {
-                WelcomeBackground(revealed: revealed)
+                WelcomeBackground()
                 if revealed && flow.step == .intro {
                     IntroHero(metrics: metrics, blurb: Self.introBlurb)
                         .transition(.asymmetric(
@@ -342,7 +342,7 @@ struct WelcomeMetrics {
 
     /// iPhone-sized, or an iPad app in a narrow split.
     var isCompact: Bool { size.width < 600 }
-    /// Text on the left, art on the right.
+    /// Art on the left, text and actions on the right.
     var isSplit: Bool { size.width >= 900 && size.width > size.height }
     var horizontalPadding: CGFloat { isCompact ? 24 : 56 }
     var contentWidth: CGFloat { size.width - 2 * horizontalPadding }
@@ -369,14 +369,14 @@ struct WelcomeMetrics {
         let top = safeArea.top + Self.barHeight
         let left = safeArea.leading + horizontalPadding
         return isSplit
-            ? CGPoint(x: left + splitTextWidth + Self.splitGap + artWidth / 2, y: top + artHeight / 2)
+            ? CGPoint(x: left + artWidth / 2, y: top + artHeight / 2)
             : CGPoint(x: left + contentWidth / 2, y: top + artHeight / 2)
     }
     /// The side of a square that sits well in the art area.
     var artSide: CGFloat { min(artWidth, artHeight - 24, isCompact ? 280 : 360) }
 
     /// The lockup on the intro: high, with the blurb under it and the orbits
-    /// around it; on the right when split.
+    /// around it; on the left when split.
     var introLogo: (CGFloat, CGPoint) {
         if isSplit {
             let top = safeArea.top + Self.barHeight
@@ -442,6 +442,7 @@ struct WelcomeStepPage<Art: View, Note: View, Actions: View>: View {
     var body: some View {
         if metrics.isSplit {
             HStack(spacing: WelcomeMetrics.splitGap) {
+                art.frame(width: metrics.artWidth, height: metrics.artHeight)
                 VStack(alignment: .leading, spacing: 32) {
                     Spacer(minLength: 0)
                     text(alignment: .leading)
@@ -449,7 +450,6 @@ struct WelcomeStepPage<Art: View, Note: View, Actions: View>: View {
                     Spacer(minLength: 0)
                 }
                 .frame(width: metrics.splitTextWidth)
-                art.frame(width: metrics.artWidth, height: metrics.artHeight)
             }
         } else {
             VStack(spacing: 0) {
@@ -523,19 +523,22 @@ struct WelcomeActions<Content: View>: View {
     }
 }
 
-/// The desktop's page fill: the surface in the top corner, easing into the
-/// page. It fades in once the reveal is over, from the plain page the launch
-/// screen shows.
+/// The welcome's page, which the launch splash shares so the two meet
+/// seamlessly: the desktop's page fill, the surface in the top corner easing
+/// into the page. The launch screen can only draw the plain page, so the fill
+/// eases in over it while the glyph sits still, before anything moves.
 struct WelcomeBackground: View {
-    var revealed = true
+    @State private var filled = false
 
     var body: some View {
         ZStack {
             Brand.background
             Rectangle()
                 .fill(Brand.pageFill)
-                .opacity(revealed ? 1 : 0)
-                .animation(.easeOut(duration: 1.2), value: revealed)
+                .opacity(filled ? 1 : 0)
+        }
+        .onAppear {
+            withAnimation(.easeOut(duration: 0.6)) { filled = true }
         }
     }
 }
@@ -930,7 +933,7 @@ struct IntroOrbits: View {
 }
 
 /// The intro's question and its answers, on a raised card: at the bottom, in
-/// reach of a thumb, or on the left when split. The buttons stack full width,
+/// reach of a thumb, or on the right when split. The buttons stack full width,
 /// so each is a big target.
 struct IntroQuestion<Actions: View>: View {
     let metrics: WelcomeMetrics
@@ -962,7 +965,7 @@ struct IntroQuestion<Actions: View>: View {
         .frame(maxWidth: metrics.isSplit ? metrics.splitTextWidth : 480)
 
         if metrics.isSplit {
-            card.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            card.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
         } else {
             // Up to the card's spot under the hero, giving way when short of room.
             let gap = metrics.introCardTop - metrics.safeArea.top - WelcomeMetrics.barHeight

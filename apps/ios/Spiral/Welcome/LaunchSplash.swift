@@ -22,7 +22,7 @@ struct LaunchSplash: View {
             )
             let width = metrics.introLogoWidth
             ZStack(alignment: .topLeading) {
-                Brand.background
+                WelcomeBackground()
                 LogoRevealView(player: player)
                     .frame(width: width, height: width / (SpiralMark.lockupFrame.width / SpiralMark.lockupFrame.height))
                     .position(metrics.screenCenter)
