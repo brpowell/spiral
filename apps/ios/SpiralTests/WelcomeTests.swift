@@ -196,12 +196,28 @@ final class LaunchScreenTests: XCTestCase {
         XCTAssertNotNil(UIColor(named: color, in: bundle, compatibleWith: nil))
     }
 
+    func testTheIntroRingsPulseLikeTheWebsite() {
+        XCTAssertEqual(IntroOrbits.pulse(at: -1).0, 0, "Hidden before its first start")
+        XCTAssertEqual(IntroOrbits.pulse(at: 0.5).0, 0.45, accuracy: 0.001, "Brightest 6.25% in")
+        XCTAssertEqual(IntroOrbits.pulse(at: 0.5).1, 0.98, accuracy: 0.001)
+        XCTAssertEqual(IntroOrbits.pulse(at: 7.999).0, 0, accuracy: 0.001, "Gone by the end")
+        XCTAssertEqual(IntroOrbits.pulse(at: 8.5).0, 0.45, accuracy: 0.001, "And round again")
+    }
+
+    func testTheIntroLightsUpTheDeviceItIsOn() {
+        XCTAssertEqual(IntroOrbits.current(isPad: false), .phone)
+        XCTAssertEqual(IntroOrbits.current(isPad: true), .tablet)
+    }
+
     func testTheIntroLogoHasTheLaunchImageSizes() {
         let phone = WelcomeMetrics(size: CGSize(width: 402, height: 778), safeArea: EdgeInsets())
         XCTAssertEqual(phone.heroLogo.0, phone.introLogoWidth, "On iPhone the lockup slides up without resizing")
         let pad = WelcomeMetrics(size: CGSize(width: 820, height: 1160), safeArea: EdgeInsets(), isPad: true)
         // scripts/make-launch-image.swift renders at these widths.
         XCTAssertEqual(phone.introLogoWidth, 280)
+        // The intro sits the lockup in the upper part, clear of the question card.
+        XCTAssertLessThan(phone.introLogo.1.y, phone.screenCenter.y * 0.75)
+        XCTAssertLessThan(pad.introLogo.1.y, pad.screenCenter.y * 0.75)
         XCTAssertEqual(pad.introLogoWidth, 480)
     }
 

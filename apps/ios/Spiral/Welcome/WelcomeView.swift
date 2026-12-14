@@ -28,6 +28,7 @@ struct WelcomeView: View {
     /// The desktop's dock curve, cubic-bezier(0.22, 1, 0.36, 1).
     static let dock = Animation.timingCurve(0.22, 1, 0.36, 1, duration: 0.8)
     static let pageChange = Animation.smooth(duration: 0.5)
+    static let introBlurb: LocalizedStringKey = "Seamlessly manage and listen to your own music from your devices."
 
     var body: some View {
         GeometryReader { geometry in
@@ -37,6 +38,10 @@ struct WelcomeView: View {
             )
             ZStack(alignment: .topLeading) {
                 WelcomeBackground(revealed: revealed)
+                if revealed && flow.step == .intro {
+                    IntroHero(metrics: metrics, blurb: Self.introBlurb)
+                        .transition(.opacity)
+                }
                 if revealed {
                     page(metrics)
                         .transition(.opacity.combined(with: .offset(y: 16)))
@@ -62,6 +67,7 @@ struct WelcomeView: View {
         let width = metrics.introLogoWidth
         let height = width / SpiralMark.lockupAspect
         let target = !revealed ? (metrics.introLogoWidth, metrics.screenCenter)
+            : flow.step == .intro ? metrics.introLogo
             : Self.isHero(flow.step) ? metrics.heroLogo : metrics.headerLogo
         return LogoRevealView(player: player)
             .frame(width: width, height: height)
@@ -137,23 +143,11 @@ struct WelcomeView: View {
     @ViewBuilder private func step(_ metrics: WelcomeMetrics) -> some View {
         switch flow.step {
         case .intro:
-            WelcomeStepPage(
-                metrics: metrics,
-                lead: "Spiral lets you seamlessly manage and listen to your own music from your devices.",
-                title: "Have you downloaded Spiral for your computer yet?"
-            ) {
-                Color.clear
-            } note: {
-                EmptyView()
-            } actions: {
-                WelcomeActions {
-                    Button("Not yet") { navigate { flow.answer(hasDesktop: false) } }
-                        .buttonStyle(.brandSecondary)
-                        .accessibilityIdentifier("welcomeNotYet")
-                    Button("Yes") { navigate { flow.answer(hasDesktop: true) } }
-                        .buttonStyle(.brandPrimary)
-                        .accessibilityIdentifier("welcomeYes")
-                }
+            IntroQuestion(metrics: metrics, title: "Have you downloaded Spiral for your computer yet?") {
+                BrandButton("Yes", kind: .primary) { navigate { flow.answer(hasDesktop: true) } }
+                    .accessibilityIdentifier("welcomeYes")
+                BrandButton("Not yet", kind: .secondary) { navigate { flow.answer(hasDesktop: false) } }
+                    .accessibilityIdentifier("welcomeNotYet")
             }
         case .getDesktop:
             WelcomeStepPage(
@@ -171,8 +165,7 @@ struct WelcomeView: View {
                         Label("Send link", systemImage: "square.and.arrow.up")
                     }
                     .buttonStyle(.brandSecondary)
-                    Button("Okay, I\u{2019}m there") { navigate { flow.readyToScan() } }
-                        .buttonStyle(.brandPrimary)
+                    BrandButton("Okay, I\u{2019}m there", kind: .primary) { navigate { flow.readyToScan() } }
                         .accessibilityIdentifier("welcomeAtSetup")
                 }
             }
@@ -191,8 +184,7 @@ struct WelcomeView: View {
             } actions: {
                 if pairing.saved != nil {
                     WelcomeActions {
-                        Button("Continue") { navigate { flow.paired() } }
-                            .buttonStyle(.brandPrimary)
+                        BrandButton("Continue", kind: .primary) { navigate { flow.paired() } }
                     }
                 }
             }
@@ -226,8 +218,7 @@ struct WelcomeView: View {
                 }
             } actions: {
                 WelcomeActions {
-                    Button("Browse your library", action: onFinish)
-                        .buttonStyle(.brandPrimary)
+                    BrandButton("Browse your library", kind: .primary, action: onFinish)
                         .accessibilityIdentifier("welcomeFinish")
                 }
             }
@@ -327,7 +318,19 @@ struct WelcomeMetrics {
     /// The side of a square that sits well in the art area.
     var artSide: CGFloat { min(artWidth, artHeight - 24, isCompact ? 280 : 360) }
 
-    /// The lockup as the art, on the intro and the last step.
+    /// The lockup on the intro: high, with the blurb under it and the orbits
+    /// around it; on the right when split.
+    var introLogo: (CGFloat, CGPoint) {
+        if isSplit {
+            let top = safeArea.top + Self.barHeight
+            return (min(400, artWidth * 0.75), CGPoint(x: artCenter.x, y: top + (size.height - Self.barHeight) * 0.42))
+        }
+        return (isCompact ? min(250, contentWidth * 0.78) : 380,
+                CGPoint(x: safeArea.leading + size.width / 2,
+                        y: safeArea.top + size.height * (isCompact ? 0.27 : 0.33)))
+    }
+
+    /// The lockup as the art, on the last step.
     var heroLogo: (CGFloat, CGPoint) {
         (min(isCompact ? 280 : 440, artWidth * 0.9), artCenter)
     }
@@ -378,24 +381,33 @@ struct WelcomeStepPage<Art: View, Note: View, Actions: View>: View {
         } else {
             VStack(spacing: 0) {
                 art.frame(width: metrics.contentWidth, height: metrics.artHeight)
-                ScrollView {
-                    VStack(spacing: 32) {
-                        text(alignment: .center)
-                        // On iPad the buttons follow the text; on iPhone they
-                        // sit at the bottom, in reach of a thumb.
-                        if !metrics.isCompact { actions }
-                    }
-                    .frame(maxWidth: 520)
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, metrics.isCompact ? 8 : 24)
+                // Scrolls only when the text can't fit (large Dynamic Type): a
+                // scroll view holds touches back while it decides whether one is
+                // a scroll, which made the buttons in it slow to press.
+                ViewThatFits(in: .vertical) {
+                    column
+                    ScrollView { column }
+                        .scrollBounceBehavior(.basedOnSize)
                 }
-                .scrollBounceBehavior(.basedOnSize)
+                .frame(maxHeight: .infinity, alignment: .top)
                 if metrics.isCompact {
                     actions
                         .padding(.vertical, 16)
                 }
             }
         }
+    }
+
+    /// The stacked layout's text, with the buttons following it on iPad; on
+    /// iPhone they sit at the bottom instead, in reach of a thumb.
+    private var column: some View {
+        VStack(spacing: 32) {
+            text(alignment: .center)
+            if !metrics.isCompact { actions }
+        }
+        .frame(maxWidth: 520)
+        .frame(maxWidth: .infinity)
+        .padding(.top, metrics.isCompact ? 8 : 24)
     }
 
     private func text(alignment: HorizontalAlignment) -> some View {
@@ -553,8 +565,7 @@ private struct ScanArt: View {
                         .foregroundStyle(Brand.accent)
                     Text(text)
                         .font(Brand.font(15, relativeTo: .subheadline))
-                    Button("Scan again", action: retry)
-                        .buttonStyle(BrandButtonStyle(kind: .primary))
+                    BrandButton("Scan again", action: retry)
                         .fixedSize()
                         .padding(.top, 4)
                 }
@@ -601,11 +612,10 @@ private struct ScanNote: View {
 
     var body: some View {
         VStack(spacing: 14) {
-            Text(Brand.strong(
+            Brand.strong(
                 AttributedString(localized: "Past setup? On your computer, click **File** in the menu bar, then **Connect a Device\u{2026}**"),
                 size: 15, relativeTo: .subheadline
-            ))
-                .font(Brand.font(15, relativeTo: .subheadline))
+            )
                 .foregroundStyle(Brand.textSecondary)
             if pairing.saved == nil {
                 // Uses the code without showing it: it holds the pairing secret.
@@ -686,5 +696,205 @@ private struct WelcomePreview: View {
     var body: some View {
         WelcomeView(flow: flow, pairing: pairing) { flow.reset() }
             .id(flow.run)
+    }
+}
+
+// MARK: - Intro
+
+/// The intro's hero, drawn around the lockup (which the welcome positions
+/// itself): the website's pulsing rings, a soft glow, and the blurb as the
+/// lockup's tagline. In screen coordinates, like the lockup.
+struct IntroHero: View {
+    let metrics: WelcomeMetrics
+    let blurb: LocalizedStringKey
+
+    var body: some View {
+        let (width, center) = metrics.introLogo
+        let logoHeight = width / SpiralMark.lockupAspect
+        let blurbWidth: CGFloat = metrics.isCompact ? min(320, metrics.contentWidth) : 420
+        let blurbTop = center.y + logoHeight / 2 + (metrics.isCompact ? 26 : 34)
+        ZStack(alignment: .topLeading) {
+            IntroOrbits(logoWidth: width, compact: metrics.isCompact, isPad: metrics.isPad)
+                .position(center)
+            Text(blurb)
+                .font(Brand.font(metrics.isCompact ? 17 : 20, relativeTo: .body))
+                .lineSpacing(3)
+                .multilineTextAlignment(.center)
+                .foregroundStyle(Brand.textSecondary)
+                .frame(width: blurbWidth, height: 160, alignment: .top)
+                .position(x: center.x, y: blurbTop + 80)
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+/// The website hero's rings around the lockup (spiral-powered,
+/// `LandingPage/Hero/hero.css`): eight accent rings, each swelling outward and
+/// fading over 8 s, started 0.85 s apart so they ripple out from the centre.
+/// Above the lockup sit the devices your music reaches, a phone, the computer
+/// and a tablet, with the one you're holding lit up.
+struct IntroOrbits: View {
+    let logoWidth: CGFloat
+    let compact: Bool
+    var isPad = false
+
+    enum Device: CaseIterable {
+        case phone, computer, tablet
+
+        var symbol: String {
+            switch self {
+            case .phone: "iphone"
+            case .computer: "laptopcomputer"
+            case .tablet: "ipad.landscape"
+            }
+        }
+
+        /// Where it sits on its arc, in degrees (0 is right, 270 straight up).
+        var angle: Double {
+            switch self {
+            case .phone: 215
+            case .computer: 270
+            case .tablet: 325
+            }
+        }
+    }
+
+    /// The device the app is running on.
+    static func current(isPad: Bool) -> Device { isPad ? .tablet : .phone }
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var start = Date.now
+    @State private var shown = false
+    @State private var floating = false
+
+    /// The site's ring diameters, in rem (16 pt), scaled down for the screen.
+    private static let diameters: [CGFloat] = [9, 16, 25, 36, 50, 66, 84, 104]
+    private var remScale: CGFloat { compact ? 16 * 0.62 : 16 * 0.85 }
+    private static let period: TimeInterval = 8
+    private static let stagger: TimeInterval = 0.85
+    /// `ring-pulse`: (progress, opacity, scale).
+    private static let keyframes: [(Double, Double, Double)] = [
+        (0, 0, 0.92), (0.0625, 0.45, 0.98), (0.25, 0.36, 1.076), (0.4375, 0.26, 1.148),
+        (0.625, 0.16, 1.196), (0.8125, 0.07, 1.22), (1, 0, 1.244),
+    ]
+
+    var body: some View {
+        let side = (Self.diameters.last ?? 0) * remScale * 1.25
+        ZStack {
+            RadialGradient(colors: [Brand.accent.opacity(0.13), .clear],
+                           center: .center, startRadius: 0, endRadius: logoWidth * 0.9)
+                .frame(width: logoWidth * 1.8, height: logoWidth * 1.8)
+            TimelineView(.animation(paused: reduceMotion)) { context in
+                Canvas { canvas, size in
+                    let center = CGPoint(x: size.width / 2, y: size.height / 2)
+                    let elapsed = context.date.timeIntervalSince(start)
+                    for (index, diameter) in Self.diameters.enumerated() {
+                        let (opacity, scale) = reduceMotion
+                            ? (0.18, 1.0)
+                            : Self.pulse(at: elapsed - Self.stagger * Double(index))
+                        guard opacity > 0 else { continue }
+                        let radius = diameter * remScale / 2 * scale
+                        let ring = Path(ellipseIn: CGRect(x: center.x - radius, y: center.y - radius,
+                                                          width: radius * 2, height: radius * 2))
+                        // The site's border: the accent at 42%.
+                        canvas.stroke(ring, with: .color(Brand.accent.opacity(0.42 * opacity)), lineWidth: 1.5)
+                    }
+                }
+            }
+            .frame(width: side, height: side)
+            devices(radius: 0.62 * logoWidth)
+        }
+        .frame(width: side, height: side)
+        .onAppear {
+            start = .now
+            shown = true
+            guard !reduceMotion else { return }
+            withAnimation(.easeInOut(duration: 3.2).repeatForever(autoreverses: true)) { floating = true }
+        }
+    }
+
+    private func devices(radius: CGFloat) -> some View {
+        let current = Self.current(isPad: isPad)
+        return ZStack {
+            ForEach(Array(Device.allCases.enumerated()), id: \.offset) { index, device in
+                let radians = device.angle * .pi / 180
+                bubble(device, lit: device == current)
+                    .offset(x: cos(radians) * radius, y: sin(radians) * radius)
+                    .offset(y: floating ? (index == 1 ? -3 : 3) : 0)
+                    .scaleEffect(shown ? 1 : 0.6)
+                    .opacity(shown ? 1 : 0)
+                    .animation(.spring(response: 0.5, dampingFraction: 0.7).delay(0.35 + 0.1 * Double(index)),
+                               value: shown)
+            }
+        }
+    }
+
+    private func bubble(_ device: Device, lit: Bool) -> some View {
+        // The same size as the others; only its colour sets it apart.
+        let side: CGFloat = compact ? 40 : 48
+        return Image(systemName: device.symbol)
+            .font(.system(size: side * 0.42, weight: .medium))
+            .foregroundStyle(lit ? Brand.accent.opacity(0.9) : Brand.textSecondary)
+            .frame(width: side, height: side)
+            .background(lit ? Brand.accent.opacity(0.09) : Brand.surfaceRaised, in: Circle())
+            .overlay(Circle().strokeBorder(lit ? Brand.accent.opacity(0.32) : Brand.border))
+            .background(Circle().fill(Brand.background).padding(-4))
+            // A faint glow, just enough to catch the eye.
+            .shadow(color: lit ? Brand.accent.opacity(0.18) : .clear, radius: 8)
+            .accessibilityHidden(true)
+    }
+
+    /// A ring's opacity and scale `time` seconds into its loop; hidden before
+    /// its first start, like the site's delayed animation.
+    static func pulse(at time: TimeInterval) -> (Double, Double) {
+        guard time >= 0 else { return (0, 1) }
+        let progress = time.truncatingRemainder(dividingBy: period) / period
+        for (from, to) in zip(keyframes, keyframes.dropFirst()) where progress <= to.0 {
+            let t = (progress - from.0) / (to.0 - from.0)
+            return (from.1 + (to.1 - from.1) * t, from.2 + (to.2 - from.2) * t)
+        }
+        return (0, keyframes.last!.2)
+    }
+}
+
+/// The intro's question and its answers, on a raised card: at the bottom, in
+/// reach of a thumb, or on the left when split. The buttons stack full width,
+/// so each is a big target.
+struct IntroQuestion<Actions: View>: View {
+    let metrics: WelcomeMetrics
+    let title: LocalizedStringKey
+    @ViewBuilder let actions: Actions
+
+    var body: some View {
+        let compact = metrics.isCompact
+        let size: CGFloat = compact ? 24 : 28
+        let shape = RoundedRectangle(cornerRadius: compact ? 26 : 30, style: .continuous)
+        let card = VStack(spacing: compact ? 20 : 26) {
+            Text(title)
+                .font(Brand.font(size, weight: 700, relativeTo: .title2))
+                .tracking(-0.015 * size)
+                .multilineTextAlignment(.center)
+                .foregroundStyle(Brand.text)
+                .fixedSize(horizontal: false, vertical: true)
+            VStack(spacing: 12) { actions }
+        }
+        .padding(.horizontal, compact ? 18 : 28)
+        .padding(.top, compact ? 24 : 32)
+        .padding(.bottom, compact ? 18 : 28)
+        .background {
+            shape.fill(Brand.surface)
+            shape.fill(LinearGradient(colors: [.white.opacity(0.04), .clear], startPoint: .top, endPoint: .center))
+        }
+        .overlay(shape.strokeBorder(Brand.border))
+        .shadow(color: .black.opacity(0.35), radius: 30, y: 10)
+        .frame(maxWidth: metrics.isSplit ? metrics.splitTextWidth : 480)
+
+        if metrics.isSplit {
+            card.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        } else {
+            card
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                .padding(.bottom, compact ? 4 : 40)
+        }
     }
 }
