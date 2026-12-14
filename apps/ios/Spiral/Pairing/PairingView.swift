@@ -6,6 +6,8 @@ struct PairingView: View {
     @ObservedObject var model: PairingModel
     /// The paired host's library, once there is one.
     var session: LibrarySession?
+    /// For the developer section's Show Welcome Again.
+    var welcome: WelcomeFlow?
     @State private var pasted = ""
     @State private var scanning = false
 
@@ -61,6 +63,21 @@ struct PairingView: View {
                             .disabled(model.isBusy)
                     }
                 }
+
+                #if DEBUG
+                if let welcome {
+                    Section {
+                        Button("Show Welcome Again") {
+                            withAnimation(.smooth(duration: 0.5)) { welcome.reset() }
+                        }
+                        .accessibilityIdentifier("showWelcome")
+                    } header: {
+                        Text(verbatim: "Developer")
+                    } footer: {
+                        Text(verbatim: "Plays the first-run welcome from the start. Keeps the pairing. Launch with -SpiralShowWelcome to show it on launch.")
+                    }
+                }
+                #endif
 
                 Section("Log") {
                     ForEach(Array(model.log.enumerated().reversed()), id: \.offset) { _, line in

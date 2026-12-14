@@ -5,6 +5,7 @@ import SwiftUI
 struct LibraryTabs: View {
     let session: LibrarySession
     @ObservedObject var pairing: PairingModel
+    let welcome: WelcomeFlow
     @State private var showsNowPlaying = false
 
     var body: some View {
@@ -22,7 +23,7 @@ struct LibraryTabs: View {
             LibraryStack(session: session) { SongsView(library: session.library) }
                 .miniPlayer(session: session) { showsNowPlaying = true }
                 .tabItem { Label("Songs", systemImage: "music.note") }
-            PairingView(model: pairing, session: session)
+            PairingView(model: pairing, session: session, welcome: welcome)
                 .miniPlayer(session: session) { showsNowPlaying = true }
                 .tabItem { Label("Computer", systemImage: "desktopcomputer") }
         }

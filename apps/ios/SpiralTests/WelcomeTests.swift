@@ -1,0 +1,150 @@
+import AVFoundation
+import SwiftUI
+import XCTest
+@testable import Spiral
+
+@MainActor
+final class WelcomeFlowTests: XCTestCase {
+    private var defaults: UserDefaults!
+    private let suite = "welcome-tests"
+
+    override func setUp() {
+        super.setUp()
+        UserDefaults().removePersistentDomain(forName: suite)
+        defaults = UserDefaults(suiteName: suite)
+    }
+
+    override func tearDown() {
+        UserDefaults().removePersistentDomain(forName: suite)
+        super.tearDown()
+    }
+
+    private func flow(arguments: [String] = [], isPaired: Bool = false) -> WelcomeFlow {
+        WelcomeFlow(defaults: defaults, arguments: arguments, isPaired: isPaired)
+    }
+
+    func testShowsOnFirstLaunchUntilFinished() {
+        let first = flow()
+        XCTAssertTrue(first.isPresented)
+        XCTAssertEqual(first.step, .connect)
+        first.finish()
+        XCTAssertFalse(first.isPresented)
+        XCTAssertFalse(flow().isPresented)
+    }
+
+    func testAnInstallPairedBeforeTheWelcomeSkipsIt() {
+        XCTAssertFalse(flow(isPaired: true).isPresented)
+        XCTAssertFalse(flow().isPresented)
+    }
+
+    func testTheLaunchArgumentShowsItAgain() {
+        flow().finish()
+        let again = flow(arguments: [WelcomeFlow.showArgument], isPaired: true)
+        XCTAssertTrue(again.isPresented)
+    }
+
+    func testResetStartsOverAndRestartsTheViews() {
+        let welcome = flow()
+        welcome.showGetDesktop()
+        welcome.next()
+        welcome.finish()
+        let run = welcome.run
+        welcome.reset()
+        XCTAssertTrue(welcome.isPresented)
+        XCTAssertEqual(welcome.steps, [.connect, .ready])
+        XCTAssertEqual(welcome.step, .connect)
+        XCTAssertEqual(welcome.run, run + 1)
+        XCTAssertTrue(flow().isPresented, "Not finished, so the next launch shows it too")
+    }
+
+    func testGettingTheDesktopAppComesBeforeConnecting() {
+        let welcome = flow()
+        welcome.showGetDesktop()
+        XCTAssertEqual(welcome.steps, [.getDesktop, .connect, .ready])
+        XCTAssertEqual(welcome.step, .getDesktop)
+        welcome.next()
+        XCTAssertEqual(welcome.step, .connect)
+        welcome.paired()
+        XCTAssertEqual(welcome.step, .ready)
+        XCTAssertTrue(welcome.isLast)
+        welcome.next()
+        XCTAssertEqual(welcome.step, .ready)
+    }
+
+    func testPairedOnlyMovesOnFromConnect() {
+        let welcome = flow()
+        welcome.showGetDesktop()
+        welcome.paired()
+        XCTAssertEqual(welcome.step, .getDesktop)
+    }
+}
+
+@MainActor
+final class LogoRevealTests: XCTestCase {
+    func testStartsCentredAndLandsOnTheLockup() {
+        let start = RevealChoreography.pose(at: 0)
+        XCTAssertEqual(start.x, RevealChoreography.startX)
+        XCTAssertEqual(start.rotation, 0)
+        XCTAssertEqual(start.word, 0)
+
+        let end = RevealChoreography.pose(at: RevealChoreography.end)
+        XCTAssertEqual(end.x, 0, accuracy: 1e-9)
+        // Half a turn: the glyph looks the same as at rest.
+        XCTAssertEqual(end.rotation, 180, accuracy: 1e-9)
+        XCTAssertEqual(end.scale, 1, accuracy: 1e-9)
+        XCTAssertEqual(end.spread, 0, accuracy: 1e-9)
+        XCTAssertEqual(end.word, 1, accuracy: 1e-9)
+        XCTAssertEqual(end.hopA, 0)
+        XCTAssertEqual(end.rotationA.truncatingRemainder(dividingBy: 360), 0, accuracy: 1e-9)
+    }
+
+    func testMatchesTheDesktopsTiming() {
+        // 8.3 beats at 150 bpm.
+        XCTAssertEqual(RevealChoreography.end, 8.3, accuracy: 1e-9)
+        XCTAssertEqual(RevealChoreography.duration, 3.32, accuracy: 1e-9)
+    }
+
+    func testPlayerCallsEachCueOnceThenFinishes() {
+        let player = RevealPlayer()
+        var cues: [RevealChoreography.Cue] = []
+        var finished = 0
+        player.onCue = { cues.append($0) }
+        player.onFinish = { finished += 1 }
+        player.advance(to: 1)
+        player.advance(to: 2.6)
+        player.advance(to: 100)
+        player.advance(to: 200)
+        XCTAssertEqual(cues, [.click, .chime(0), .chime(1), .chime(2), .chime(3), .swish, .toss])
+        XCTAssertEqual(finished, 1)
+        XCTAssertEqual(player.beat, RevealChoreography.end)
+        XCTAssertTrue(player.isFinished)
+    }
+
+    func testFinishNowLandsWithoutCuesForReducedMotion() {
+        let player = RevealPlayer()
+        var cueCount = 0
+        player.onCue = { _ in cueCount += 1 }
+        player.finishNow()
+        XCTAssertTrue(player.isFinished)
+        XCTAssertEqual(player.beat, RevealChoreography.end)
+        XCTAssertEqual(cueCount, 0)
+    }
+
+    func testTheMarksPathsParse() {
+        let glyph = SpiralMark.noteABody.boundingRect.union(SpiralMark.noteBBody.boundingRect)
+        XCTAssertEqual(glyph.midX, SpiralMark.center.x, accuracy: 20)
+        XCTAssertEqual(glyph.midY, SpiralMark.center.y, accuracy: 20)
+        let word = SpiralMark.wordmark.boundingRect.offsetBy(
+            dx: SpiralMark.wordOffset.width, dy: SpiralMark.wordOffset.height)
+        XCTAssertEqual(word.maxX, SpiralMark.wordRight, accuracy: 1)
+        XCTAssertTrue(SpiralMark.lockupFrame.contains(word))
+    }
+
+    func testTheAppShipsTheJingleAndItCoversTheReveal() throws {
+        let url = try XCTUnwrap(Bundle(for: AppModel.self).url(forResource: "RevealJingle", withExtension: "m4a"))
+        let player = try AVAudioPlayer(contentsOf: url)
+        // Beat 0 to the landing, then the ring and reverb.
+        XCTAssertGreaterThan(player.duration, RevealChoreography.duration)
+        XCTAssertLessThan(player.duration, 10)
+    }
+}

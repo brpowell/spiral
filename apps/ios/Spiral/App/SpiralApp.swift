@@ -60,19 +60,39 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     }
 }
 
-/// Pairing until a host is saved (or after it removed this device), then the library.
+/// The welcome on first launch; under it, pairing until a host is saved (or
+/// after it removed this device), then the library.
 struct RootView: View {
     let app: AppModel
 
     var body: some View {
+        let welcoming = app.welcome.isPresented
+        ZStack {
+            content
+                // Settles into place as the welcome lifts off it.
+                .scaleEffect(welcoming ? 0.94 : 1)
+                .opacity(welcoming ? 0 : 1)
+                .allowsHitTesting(!welcoming)
+            if welcoming {
+                WelcomeView(flow: app.welcome, pairing: app.pairing) {
+                    withAnimation(.smooth(duration: 0.8)) { app.welcome.finish() }
+                }
+                .id(app.welcome.run)
+                .transition(.asymmetric(insertion: .identity, removal: .opacity.combined(with: .scale(scale: 1.06))))
+                .zIndex(1)
+            }
+        }
+    }
+
+    @ViewBuilder private var content: some View {
         if let session = app.session, !app.removed {
-            LibraryTabs(session: session, pairing: app.pairing)
+            LibraryTabs(session: session, pairing: app.pairing, welcome: app.welcome)
                 .environment(\.artworkStore, session.artwork)
                 .environment(\.play, PlayAction { tracks, start, shuffled in
                     session.player.play(tracks, startingAt: start, shuffled: shuffled)
                 })
         } else {
-            PairingView(model: app.pairing, session: app.session)
+            PairingView(model: app.pairing, session: app.session, welcome: app.welcome)
                 .alert(
                     "Couldn't Open the Library",
                     isPresented: Binding(get: { app.openError != nil }, set: { if !$0 { app.dismissOpenError() } })
