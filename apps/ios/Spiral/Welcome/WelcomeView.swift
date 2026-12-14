@@ -27,7 +27,21 @@ struct WelcomeView: View {
     static let hold: Duration = .milliseconds(800)
     /// The desktop's dock curve, cubic-bezier(0.22, 1, 0.36, 1).
     static let dock = Animation.timingCurve(0.22, 1, 0.36, 1, duration: 0.8)
-    static let pageChange = Animation.smooth(duration: 0.5)
+    /// Moving between steps: a quick, snappy spring (it also carries the
+    /// lockup between the hero and the header).
+    static let pageChange = Animation.spring(response: 0.34, dampingFraction: 0.84)
+    /// A step crossfades with a pop: the old one snaps out, the new one fades
+    /// up fast from a touch smaller, with a nudge in the direction of travel.
+    static func stepTransition(forward: Bool) -> AnyTransition {
+        .asymmetric(
+            insertion: .opacity.animation(.easeOut(duration: 0.2).delay(0.05))
+                .combined(with: .scale(scale: 0.97))
+                .combined(with: .offset(x: forward ? 12 : -12)),
+            removal: .opacity.animation(.easeIn(duration: 0.1))
+                .combined(with: .scale(scale: 1.02))
+                .combined(with: .offset(x: forward ? -12 : 12))
+        )
+    }
     static let introBlurb: LocalizedStringKey = "Seamlessly manage and listen to your own music from your devices."
 
     var body: some View {
@@ -40,7 +54,10 @@ struct WelcomeView: View {
                 WelcomeBackground(revealed: revealed)
                 if revealed && flow.step == .intro {
                     IntroHero(metrics: metrics, blurb: Self.introBlurb)
-                        .transition(.opacity)
+                        .transition(.asymmetric(
+                            insertion: .opacity.animation(.easeOut(duration: 0.2).delay(0.05)),
+                            removal: .opacity.animation(.easeIn(duration: 0.1))
+                        ))
                 }
                 if revealed {
                     page(metrics)
@@ -109,10 +126,7 @@ struct WelcomeView: View {
                 .frame(height: WelcomeMetrics.barHeight)
             step(metrics)
                 .id(flow.step)
-                .transition(.asymmetric(
-                    insertion: .opacity.combined(with: .offset(x: forward ? 28 : -28)),
-                    removal: .opacity.combined(with: .offset(x: forward ? -28 : 28))
-                ))
+                .transition(Self.stepTransition(forward: forward))
         }
         .padding(.top, metrics.safeArea.top)
         .padding(.bottom, metrics.safeArea.bottom)
