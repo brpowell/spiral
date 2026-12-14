@@ -177,3 +177,15 @@ final class LaunchScreenTests: XCTestCase {
         XCTAssertEqual(metrics.screenCenter, CGPoint(x: 201, y: 437))
     }
 }
+
+final class RevealHapticsTests: XCTestCase {
+    @MainActor func testEveryCueHasAValidPattern() throws {
+        XCTAssertEqual(RevealHaptics.allCues.count, RevealChoreography.cues.count)
+        for cue in RevealHaptics.allCues {
+            let pattern = try RevealHaptics.pattern(for: cue)
+            XCTAssertGreaterThan(pattern.duration, 0, "\(cue)")
+            // Each cue's buzz is over before the next could come.
+            XCTAssertLessThan(pattern.duration, 0.6, "\(cue)")
+        }
+    }
+}

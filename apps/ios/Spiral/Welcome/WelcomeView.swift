@@ -13,6 +13,7 @@ struct WelcomeView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var player = RevealPlayer()
     @State private var jingle = RevealJingle()
+    @State private var haptics = RevealHaptics()
     @State private var docked = false
     /// The first panel waits for the logo to dock; later steps appear at once.
     @State private var navigated = false
@@ -49,7 +50,10 @@ struct WelcomeView: View {
             .ignoresSafeArea()
         }
         .task { await playReveal() }
-        .onDisappear { jingle.stop() }
+        .onDisappear {
+            jingle.stop()
+            haptics.stop()
+        }
         .onChange(of: pairing.saved != nil) { _, isPaired in
             guard isPaired, flow.step == .connect else { return }
             Task {
@@ -80,7 +84,7 @@ struct WelcomeView: View {
     private static let lockupAspect = SpiralMark.lockupFrame.width / SpiralMark.lockupFrame.height
 
     private func playReveal() async {
-        let haptics = RevealHaptics()
+        let haptics = haptics
         player.onCue = { haptics.play($0) }
         if reduceMotion {
             player.finishNow()
@@ -422,28 +426,6 @@ struct WelcomeBackground: View {
             .opacity(shown ? 1 : 0)
         }
         .onAppear { withAnimation(.easeOut(duration: 1)) { shown = true } }
-    }
-}
-
-/// Taps under the jingle's sounds, felt with the switch on silent too.
-@MainActor
-private struct RevealHaptics {
-    private let rigid = UIImpactFeedbackGenerator(style: .rigid)
-    private let soft = UIImpactFeedbackGenerator(style: .soft)
-    private let medium = UIImpactFeedbackGenerator(style: .medium)
-
-    init() {
-        rigid.prepare()
-        soft.prepare()
-    }
-
-    func play(_ cue: RevealChoreography.Cue) {
-        switch cue {
-        case .click: rigid.impactOccurred(intensity: 0.8)
-        case .chime(let i): soft.impactOccurred(intensity: 0.4 + 0.15 * Double(i))
-        case .swish: soft.impactOccurred(intensity: 0.3)
-        case .toss: medium.impactOccurred(intensity: 0.7)
-        }
     }
 }
 
