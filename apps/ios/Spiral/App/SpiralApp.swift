@@ -60,22 +60,41 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     }
 }
 
-/// The welcome on first launch; under it, pairing until a host is saved (or
-/// after it removed this device), then the library.
+/// The welcome on first launch, or else a splash carrying on from the launch
+/// screen; under them, pairing until a host is saved (or after it removed
+/// this device), then the library.
 struct RootView: View {
     let app: AppModel
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var splashing = true
+
     var body: some View {
         let welcoming = app.welcome.isPresented
+        let covered = welcoming || splashing
         ZStack {
             content
-                // Settles into place as the welcome lifts off it.
-                .scaleEffect(welcoming ? 0.94 : 1)
-                .opacity(welcoming ? 0 : 1)
-                .allowsHitTesting(!welcoming)
+                // Settles into place as the welcome or splash lifts off it.
+                .scaleEffect(covered && !reduceMotion ? 0.94 : 1)
+                .opacity(covered ? 0 : 1)
+                .allowsHitTesting(!covered)
+            if splashing && !welcoming {
+                LaunchSplash {
+                    withAnimation(.smooth(duration: 0.6)) { splashing = false }
+                }
+                .transition(.asymmetric(
+                    insertion: .identity,
+                    removal: reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 1.06))
+                ))
+                .zIndex(2)
+            }
             if welcoming {
                 WelcomeView(flow: app.welcome, pairing: app.pairing) {
-                    withAnimation(.smooth(duration: 0.8)) { app.welcome.finish() }
+                    withAnimation(.smooth(duration: 0.8)) {
+                        app.welcome.finish()
+                        // The welcome stood in for it.
+                        splashing = false
+                    }
                 }
                 .id(app.welcome.run)
                 .transition(.asymmetric(insertion: .identity, removal: .opacity.combined(with: .scale(scale: 1.06))))

@@ -27,7 +27,10 @@ struct WelcomeView: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let metrics = WelcomeMetrics(size: geometry.size, safeArea: geometry.safeAreaInsets)
+            let metrics = WelcomeMetrics(
+                size: geometry.size, safeArea: geometry.safeAreaInsets,
+                isPad: UIDevice.current.userInterfaceIdiom == .pad
+            )
             ZStack(alignment: .topLeading) {
                 WelcomeBackground()
                 if docked {
@@ -66,7 +69,7 @@ struct WelcomeView: View {
         let center = docked
             ? CGPoint(x: metrics.dockedLogoOrigin.x + metrics.dockedLogoWidth / 2,
                       y: metrics.dockedLogoOrigin.y + height * scale / 2)
-            : CGPoint(x: metrics.size.width / 2, y: metrics.size.height / 2)
+            : metrics.screenCenter
         return LogoRevealView(player: player)
             .frame(width: width, height: height)
             .scaleEffect(scale)
@@ -192,13 +195,24 @@ struct WelcomeView: View {
 struct WelcomeMetrics {
     let size: CGSize
     let safeArea: EdgeInsets
+    var isPad = false
 
     /// iPhone-sized, or an iPad app in a narrow split.
     var isCompact: Bool { size.width < 600 }
     /// Text on the left, controls on the right.
     var isSplit: Bool { size.width >= 900 && size.width > size.height }
 
-    var introLogoWidth: CGFloat { min(480, size.width * 0.72) }
+    /// The intro lockup's width. The launch screen draws the reveal's first
+    /// frame at these sizes (scripts/make-launch-image.swift), so keep them
+    /// in step.
+    var introLogoWidth: CGFloat { min(isPad ? 480 : 280, size.width * 0.9) }
+    /// The middle of the whole screen, where the launch screen centres its
+    /// image. `size` is the safe area; positions count from the screen's
+    /// top-left corner.
+    var screenCenter: CGPoint {
+        CGPoint(x: (safeArea.leading + size.width + safeArea.trailing) / 2,
+                y: (safeArea.top + size.height + safeArea.bottom) / 2)
+    }
     var dockedLogoWidth: CGFloat { isCompact ? 104 : 120 }
     var horizontalPadding: CGFloat { isCompact ? 24 : 56 }
     var dockedLogoOrigin: CGPoint {
@@ -389,17 +403,25 @@ private struct WelcomeCard<Content: View>: View {
 }
 
 /// Like the desktop's page fill: the surface colour in the top corner, easing
-/// into the background.
-private struct WelcomeBackground: View {
+/// into the background. It fades in over the plain background the launch
+/// screen shows.
+struct WelcomeBackground: View {
+    @State private var shown = false
+
     var body: some View {
-        LinearGradient(
-            stops: [
-                .init(color: Color(.secondarySystemBackground), location: 0),
-                .init(color: Color(.systemBackground), location: 0.38),
-            ],
-            startPoint: .topLeading,
-            endPoint: .bottomTrailing
-        )
+        ZStack {
+            Color(.systemBackground)
+            LinearGradient(
+                stops: [
+                    .init(color: Color(.secondarySystemBackground), location: 0),
+                    .init(color: Color(.systemBackground), location: 0.38),
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            .opacity(shown ? 1 : 0)
+        }
+        .onAppear { withAnimation(.easeOut(duration: 1)) { shown = true } }
     }
 }
 

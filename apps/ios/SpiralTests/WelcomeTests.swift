@@ -148,3 +148,32 @@ final class LogoRevealTests: XCTestCase {
         XCTAssertLessThan(player.duration, 10)
     }
 }
+
+/// The launch screen draws the reveal's first frame; these keep the app's
+/// side of the hand-over in step with it.
+@MainActor
+final class LaunchScreenTests: XCTestCase {
+    private var bundle: Bundle { Bundle(for: AppModel.self) }
+
+    func testTheLaunchScreenUsesTheGlyphAndBackground() throws {
+        let screen = try XCTUnwrap(bundle.object(forInfoDictionaryKey: "UILaunchScreen") as? [String: Any])
+        let image = try XCTUnwrap(screen["UIImageName"] as? String)
+        let color = try XCTUnwrap(screen["UIColorName"] as? String)
+        XCTAssertNotNil(UIImage(named: image, in: bundle, compatibleWith: nil))
+        XCTAssertNotNil(UIColor(named: color, in: bundle, compatibleWith: nil))
+    }
+
+    func testTheIntroLogoHasTheLaunchImageSizes() {
+        let phone = WelcomeMetrics(size: CGSize(width: 402, height: 778), safeArea: EdgeInsets())
+        let pad = WelcomeMetrics(size: CGSize(width: 820, height: 1160), safeArea: EdgeInsets(), isPad: true)
+        // scripts/make-launch-image.swift renders at these widths.
+        XCTAssertEqual(phone.introLogoWidth, 280)
+        XCTAssertEqual(pad.introLogoWidth, 480)
+    }
+
+    func testTheIntroLogoSitsMidScreenNotMidSafeArea() {
+        let insets = EdgeInsets(top: 62, leading: 0, bottom: 34, trailing: 0)
+        let metrics = WelcomeMetrics(size: CGSize(width: 402, height: 874 - 62 - 34), safeArea: insets)
+        XCTAssertEqual(metrics.screenCenter, CGPoint(x: 201, y: 437))
+    }
+}
