@@ -176,10 +176,10 @@ struct WelcomeView: View {
         case .getDesktop:
             WelcomeStepPage(
                 metrics: metrics,
-                title: "Get Spiral for your computer",
-                message: "Go to [spiralpowered.com](https://spiralpowered.com/downloads) and download the desktop app for free, then continue through setup until you reach \u{201C}Connect your device\u{201D}."
+                title: "Get the desktop app",
+                message: "Download it free from [spiralpowered.com](https://spiralpowered.com/downloads), then follow setup to \u{201C}Connect your device\u{201D}."
             ) {
-                DesktopArt(side: metrics.artSide)
+                DesktopArt(side: metrics.artSide, scale: metrics.isCompact ? 0.9 : 1.06)
             } note: {
                 EmptyView()
             } actions: {
@@ -204,7 +204,7 @@ struct WelcomeView: View {
                     scanAttempt += 1
                 }
             } note: {
-                ScanNote()
+                ScanNote(metrics: metrics)
             } actions: {
                 if pairing.saved != nil {
                     WelcomeActions {
@@ -389,6 +389,8 @@ struct WelcomeMetrics {
     }
     /// The intro's hero keeps the whole width beside its card.
     private var introArtWidth: CGFloat { isSplit ? contentWidth - splitTextWidth - Self.splitGap : contentWidth }
+    /// Between a step's graphic and its heading when stacked.
+    var graphicGap: CGFloat { isCompact ? 36 : 48 }
     /// The side of a square that sits well in the art area.
     var artSide: CGFloat { min(artWidth, artHeight - 24, isCompact ? 280 : 360) }
 
@@ -423,7 +425,11 @@ struct WelcomeMetrics {
 
     /// The lockup as the art, on the last step.
     var heroLogo: (CGFloat, CGPoint) {
-        (min(isCompact ? 280 : 440, artWidth * 0.9), artCenter)
+        let width = min(isCompact ? 280 : 440, artWidth * 0.9)
+        guard !isSplit else { return (width, artCenter) }
+        // On the art area's floor when stacked, like every step's graphic.
+        let floor = safeArea.top + Self.barHeight + artHeight
+        return (width, CGPoint(x: artCenter.x, y: floor - width / SpiralMark.lockupAspect / 2))
     }
     /// The lockup in the header, between.
     var headerLogo: (CGFloat, CGPoint) {
@@ -441,6 +447,8 @@ struct WelcomeStepPage<Art: View, Note: View, Actions: View>: View {
     @ViewBuilder let art: Art
     @ViewBuilder var note: Note
     @ViewBuilder var actions: Actions
+    /// How far a graphic falls short of the square slot made for it.
+    @State private var artShortfall: CGFloat = 0
 
     init(
         metrics: WelcomeMetrics, lead: LocalizedStringKey? = nil,
@@ -472,34 +480,46 @@ struct WelcomeStepPage<Art: View, Note: View, Actions: View>: View {
             .frame(maxWidth: .infinity)
         } else {
             VStack(spacing: 0) {
-                art.frame(width: metrics.contentWidth, height: metrics.artHeight)
-                // Scrolls only when the text can't fit (large Dynamic Type): a
-                // scroll view holds touches back while it decides whether one is
-                // a scroll, which made the buttons in it slow to press.
-                ViewThatFits(in: .vertical) {
-                    column
-                    ScrollView { column }
-                        .scrollBounceBehavior(.basedOnSize)
+                VStack(spacing: 0) {
+                    // Every graphic sits just above the heading, the same gap
+                    // under each.
+                    art
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                            var instantly = Transaction()
+                            instantly.disablesAnimations = true
+                            withTransaction(instantly) {
+                                artShortfall = max(0, metrics.artSide - height)
+                            }
+                        }
+                        .frame(width: metrics.contentWidth, height: metrics.artHeight, alignment: .bottom)
+                    // Scrolls only when the text can't fit (large Dynamic Type): a
+                    // scroll view holds touches back while it decides whether one is
+                    // a scroll, which made the buttons in it slow to press.
+                    ViewThatFits(in: .vertical) {
+                        column
+                        ScrollView { column }
+                            .scrollBounceBehavior(.basedOnSize)
+                    }
+                    .frame(maxHeight: .infinity, alignment: .top)
                 }
-                .frame(maxHeight: .infinity, alignment: .top)
-                if metrics.isCompact {
-                    actions
-                        .padding(.vertical, 16)
-                }
+                // A graphic shorter than its slot (the laptop, the code) would
+                // leave the page bottom-heavy, so the whole group rises by half
+                // the difference, keeping it about the screen's optical centre.
+                .offset(y: -artShortfall / 2)
             }
         }
     }
 
-    /// The stacked layout's text, with the buttons following it on iPad; on
-    /// iPhone they sit at the bottom instead, in reach of a thumb.
+    /// The stacked layout's text, with the buttons following it, the same gap
+    /// down as the text is from the graphic.
     private var column: some View {
-        VStack(spacing: 32) {
+        VStack(spacing: metrics.graphicGap) {
             text(alignment: .center)
-            if !metrics.isCompact { actions }
+            actions
         }
         .frame(maxWidth: 520)
         .frame(maxWidth: .infinity)
-        .padding(.top, metrics.isCompact ? 8 : 24)
+        .padding(.top, metrics.graphicGap)
     }
 
     private func text(alignment: HorizontalAlignment) -> some View {
@@ -571,6 +591,8 @@ private struct DesktopArt: View {
     static let downloads = URL(string: "https://spiralpowered.com/downloads")!
 
     let side: CGFloat
+    /// The laptop's width against `side`.
+    var scale: CGFloat = 1.06
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// One moment of the loop.
@@ -593,12 +615,9 @@ private struct DesktopArt: View {
     static let screenColor = Color(rgb: 0x121409)
 
     var body: some View {
+        // As tall as the laptop, so it sits on the art area's floor; the glow
+        // round it takes no room.
         ZStack {
-            Circle()
-                .fill(RadialGradient(
-                    colors: [Brand.accent.opacity(0.12), .clear],
-                    center: .center, startRadius: 0, endRadius: side * 0.5
-                ))
             if reduceMotion {
                 laptop(Self.still)
             } else {
@@ -669,12 +688,21 @@ private struct DesktopArt: View {
                 }
             }
         }
-        .frame(width: side, height: side)
+        .frame(width: side * scale * 1.22)
+        .background {
+            Circle()
+                .fill(RadialGradient(
+                    colors: [Brand.accent.opacity(0.12), .clear],
+                    center: .center, startRadius: 0, endRadius: side * 0.5
+                ))
+                .frame(width: side, height: side)
+                .allowsHitTesting(false)
+        }
         .accessibilityHidden(true)
     }
 
     private func laptop(_ beat: Beat) -> some View {
-        let width = side * 0.78
+        let width = side * scale
         let height = width * 0.64
         let line = max(2, side * 0.01)
         let lidRadius = width * 0.055
@@ -748,7 +776,6 @@ private struct DesktopArt: View {
                     .offset(y: deck * 0.7)
             }
         }
-        .offset(y: -side * 0.02)
     }
 }
 
@@ -929,6 +956,8 @@ private struct TactileBezel<Window: View>: View {
                 .padding(.top, (bezel - max(6, bezel * 0.48)) / 2)
         }
         .frame(width: side, height: side)
+        // Its depth counts, so its bottom edge is what sits on the floor.
+        .padding(.bottom, depth)
         .compositingGroup()
         .shadow(color: Color.black.opacity(0.35), radius: 22, y: 10)
     }
@@ -1038,6 +1067,8 @@ private struct ViewfinderCorners: Shape {
 
 /// Where to find the code, past setup, and a paste for no camera.
 private struct ScanNote: View {
+    let metrics: WelcomeMetrics
+
     var body: some View {
         HelpTip {
             Brand.strong(
@@ -1045,8 +1076,9 @@ private struct ScanNote: View {
                 size: 15, relativeTo: .subheadline
             )
         }
-        // Set apart from the message: an aside, not more of it.
-        .padding(.top, 14)
+        // Set apart from the message as far as the message is from the
+        // graphic when stacked (the text column already leaves 20).
+        .padding(.top, metrics.isSplit ? 14 : metrics.graphicGap - 20)
     }
 }
 
@@ -1090,9 +1122,9 @@ private struct CodeArt: View {
         HStack(spacing: compact ? 10 : 14) {
             ForEach(Array(code.enumerated()), id: \.offset) { index, digit in
                 Text(String(digit))
-                    .font(Brand.font(compact ? 44 : 56, weight: 700, relativeTo: .largeTitle))
+                    .font(Brand.font(compact ? 52 : 64, weight: 700, relativeTo: .largeTitle))
                     .foregroundStyle(Brand.text)
-                    .frame(width: compact ? 64 : 84, height: compact ? 84 : 108)
+                    .frame(width: compact ? 74 : 96, height: compact ? 98 : 124)
                     .background(Brand.surfaceRaised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Brand.border))
                     .shadow(color: Color.black.opacity(0.35).opacity(0.5), radius: 12, y: 6)
