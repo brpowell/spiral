@@ -102,7 +102,7 @@ final class PairingModel: ObservableObject {
             note("Pairing answered 403, reason \(reason).")
             switch reason {
             case .declined:
-                fail("The computer declined this phone. Scan a new code to try again.")
+                fail("The computer declined this device.")
             case .timedOut:
                 fail("No one confirmed on the computer within a minute. Scan a new code to try again.")
             case .windowClosed:
@@ -127,7 +127,8 @@ final class PairingModel: ObservableObject {
             }
             return
         } catch HostError.unreachable(let error) {
-            fail("Lost the computer while waiting for it: \(error.localizedDescription)")
+            note("Lost the computer while waiting: \(error.localizedDescription)")
+            fail("Lost connection to the computer.")
             return
         } catch {
             fail("The computer's answer wasn't readable: \(error.localizedDescription)")

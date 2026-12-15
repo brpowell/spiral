@@ -542,8 +542,10 @@ struct WelcomeStepPage<Art: View, Note: View, Actions: View>: View {
                     .foregroundStyle(Brand.textSecondary)
                     .tint(Brand.accent)
             }
+            // Stacked, a note sits as far below the message as the message's
+            // heading is from the graphic, like the buttons.
             note
-                .padding(.top, 6)
+                .padding(.top, metrics.isSplit ? 6 : metrics.graphicGap - 14)
         }
         .multilineTextAlignment(textAlignment)
         .fixedSize(horizontal: false, vertical: true)
@@ -851,9 +853,17 @@ private struct ScanArt: View {
     @State private var live = false
 
     var body: some View {
-        TactileBezel(side: side, onLive: { withAnimation(.easeOut(duration: 0.18)) { live = true } }) {
+        TactileBezel(side: side, warning: failed,
+                     onLive: { withAnimation(.easeOut(duration: 0.18)) { live = true } }) {
             window(side: $0)
         }
+    }
+
+    /// Whether the scan went wrong and the panel is asking for another.
+    private var failed: Bool {
+        if pairing.saved != nil, !pairing.isBusy { return false }
+        if case .failed = pairing.phase { return true }
+        return false
     }
 
     /// The camera and anything covering it.
@@ -894,11 +904,10 @@ private struct ScanArt: View {
                 coverPanel {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.system(size: 34))
-                        .foregroundStyle(Brand.accent)
+                        .foregroundStyle(Brand.warning)
                     Text(text)
                         .font(Brand.font(15, relativeTo: .subheadline))
-                    BrandButton("Scan again", action: retry)
-                        .fixedSize()
+                    BrandButton("Scan again", size: .small, action: retry)
                         .padding(.top, 4)
                 }
             default:
@@ -925,6 +934,8 @@ private struct ScanArt: View {
 /// buttons' depth, small leaf-green corners inside, and a camera light.
 private struct TactileBezel<Window: View>: View {
     let side: CGFloat
+    /// Something went wrong: the light turns amber and the corners step aside.
+    var warning = false
     /// Called as the camera light comes on for good.
     var onLive: () -> Void = {}
     @ViewBuilder let window: (CGFloat) -> Window
@@ -944,6 +955,8 @@ private struct TactileBezel<Window: View>: View {
                 window(inner)
                 ViewfinderCorners(inset: inner * 0.07, length: inner * 0.11, radius: 10)
                     .stroke(Brand.accent, style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                    .opacity(warning ? 0 : 1)
+                    .animation(.easeOut(duration: 0.2), value: warning)
                 // Set into the bezel: shadowed along its top edge.
                 RoundedRectangle(cornerRadius: inner * 0.08, style: .continuous)
                     .strokeBorder(LinearGradient(colors: [.black.opacity(0.55), .black.opacity(0.1)],
@@ -951,7 +964,7 @@ private struct TactileBezel<Window: View>: View {
                     .allowsHitTesting(false)
             }
             .frame(width: inner, height: inner)
-            CameraLight(size: max(6, bezel * 0.48), onLive: onLive)
+            CameraLight(size: max(6, bezel * 0.48), warning: warning, onLive: onLive)
                 .frame(maxHeight: .infinity, alignment: .top)
                 .padding(.top, (bezel - max(6, bezel * 0.48)) / 2)
         }
@@ -963,13 +976,24 @@ private struct TactileBezel<Window: View>: View {
     }
 }
 
-/// A small green LED set into the bezel. It blinks twice as the step
-/// appears, waits a moment, then stays on.
+/// A small LED set into the bezel. It blinks twice as the step appears,
+/// waits a moment, then stays on, green. On a warning it turns amber, flashes
+/// a few times, then holds; green again once the warning clears.
 private struct CameraLight: View {
     let size: CGFloat
+    var warning = false
     var onLive: () -> Void = {}
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var on: CGFloat = 0
+    @State private var powered = false
+
+    /// The lit lens from its hot centre out, and the glow.
+    private var lit: [Color] {
+        warning
+            ? [Color(rgb: 0xFFF6DC), Color(rgb: 0xF4D08A), Brand.warning, Color(rgb: 0x8A6420)]
+            : [Color(rgb: 0xF4FFD8), Color(rgb: 0xB8E85A), Brand.accent, Color(rgb: 0x5A7A1C)]
+    }
+    private var glow: Color { warning ? Brand.warning : Brand.accent }
 
     var body: some View {
         ZStack {
@@ -985,8 +1009,7 @@ private struct CameraLight: View {
                                      center: .init(x: 0.5, y: 0.4), startRadius: 0, endRadius: size * 0.6))
                 .frame(width: size, height: size)
             Circle()
-                .fill(RadialGradient(colors: [Color(rgb: 0xF4FFD8), Color(rgb: 0xB8E85A), Brand.accent, Color(rgb: 0x5A7A1C)],
-                                     center: .center, startRadius: 0, endRadius: size * 0.55))
+                .fill(RadialGradient(colors: lit, center: .center, startRadius: 0, endRadius: size * 0.55))
                 .frame(width: size, height: size)
                 .opacity(on)
             // A glint on the lens, lit or not.
@@ -1001,16 +1024,16 @@ private struct CameraLight: View {
         .overlay {
             ZStack {
                 Ellipse()
-                    .fill(RadialGradient(colors: [Brand.accent.opacity(0.28), .clear],
+                    .fill(RadialGradient(colors: [glow.opacity(0.28), .clear],
                                          center: .center, startRadius: 0, endRadius: size * 2.4))
                     .frame(width: size * 5, height: size * 2.6)
                 Circle()
-                    .fill(Brand.accent)
+                    .fill(glow)
                     .frame(width: size, height: size)
                     .blur(radius: size * 0.6)
                     .opacity(0.9)
                 Circle()
-                    .fill(Brand.accent.opacity(0.5))
+                    .fill(glow.opacity(0.5))
                     .frame(width: size * 2.2, height: size * 2.2)
                     .blur(radius: size * 1.1)
                     .opacity(0.6)
@@ -1020,7 +1043,44 @@ private struct CameraLight: View {
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
-        .task { await power() }
+        .task(id: warning) {
+            if !powered {
+                // Already in trouble as it appears (sent back here from the
+                // code check): no power-on blinks, straight to the warning.
+                if !warning {
+                    await power()
+                    guard !Task.isCancelled else { return }
+                } else {
+                    onLive()
+                }
+                powered = true
+            }
+            if warning {
+                await alarm()
+            } else {
+                withAnimation(.easeOut(duration: 0.18)) { on = 1 }
+            }
+        }
+    }
+
+    /// Six even flashes, then a steady amber.
+    private func alarm() async {
+        guard !reduceMotion else {
+            on = 1
+            return
+        }
+        withAnimation(.easeIn(duration: 0.05)) { on = 0 }
+        try? await Task.sleep(for: .milliseconds(180))
+        for _ in 0..<6 {
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.04)) { on = 1 }
+            try? await Task.sleep(for: .milliseconds(240))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeIn(duration: 0.08)) { on = 0 }
+            try? await Task.sleep(for: .milliseconds(240))
+        }
+        guard !Task.isCancelled else { return }
+        withAnimation(.easeOut(duration: 0.18)) { on = 1 }
     }
 
     /// Blink, blink, a beat, on.
@@ -1076,9 +1136,9 @@ private struct ScanNote: View {
                 size: 15, relativeTo: .subheadline
             )
         }
-        // Set apart from the message as far as the message is from the
-        // graphic when stacked (the text column already leaves 20).
-        .padding(.top, metrics.isSplit ? 14 : metrics.graphicGap - 20)
+        // Beside the art, set a little further apart than other notes: an
+        // aside, not more of the message.
+        .padding(.top, metrics.isSplit ? 14 : 0)
     }
 }
 
@@ -1117,10 +1177,16 @@ private struct CodeArt: View {
     let code: String
     let compact: Bool
     @State private var shown = false
+    /// The last code shown. The pairing lets go of it the moment the
+    /// computer answers, while this page is still fading out; it keeps
+    /// showing it until it's gone.
+    @State private var held = ""
+
+    private var digits: String { code.isEmpty ? held : code }
 
     var body: some View {
         HStack(spacing: compact ? 10 : 14) {
-            ForEach(Array(code.enumerated()), id: \.offset) { index, digit in
+            ForEach(Array(digits.enumerated()), id: \.offset) { index, digit in
                 Text(String(digit))
                     .font(Brand.font(compact ? 52 : 64, weight: 700, relativeTo: .largeTitle))
                     .foregroundStyle(Brand.text)
@@ -1134,8 +1200,11 @@ private struct CodeArt: View {
             }
         }
         .onAppear { shown = true }
+        .onChange(of: code, initial: true) { _, code in
+            if !code.isEmpty { held = code }
+        }
         .accessibilityElement()
-        .accessibilityLabel("Code: \(code.map(String.init).joined(separator: " "))")
+        .accessibilityLabel("Code: \(digits.map(String.init).joined(separator: " "))")
     }
 }
 

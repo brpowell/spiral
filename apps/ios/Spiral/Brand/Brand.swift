@@ -16,6 +16,8 @@ enum Brand {
     static let text = Color(rgb: 0xEEE8D4)
     /// `color-accent`: primary buttons, selection, links.
     static let accent = Color(rgb: 0x96C836)
+    /// `color-alert-warning`.
+    static let warning = Color(rgb: 0xE0B060)
     /// `color-danger`.
     static let danger = Color(rgb: 0xE07868)
     /// `color-alert-info`: tips and notes.
@@ -104,17 +106,21 @@ extension Color {
 /// a black label; secondary is a raised face with secondary text.
 struct BrandButtonStyle: ButtonStyle {
     enum Kind { case primary, secondary }
+    /// Regular fills a row; small sits inside something, like a panel.
+    enum Size { case regular, small }
     var kind: Kind = .primary
+    var size: Size = .regular
 
     /// How far the face stands above its base, and how far a press travels.
     static let depth: CGFloat = 3
 
     func makeBody(configuration: Configuration) -> some View {
-        Pressable(kind: kind, configuration: configuration)
+        Pressable(kind: kind, size: size, configuration: configuration)
     }
 
     private struct Pressable: View {
         let kind: Kind
+        let size: Size
         let configuration: Configuration
         @Environment(\.isEnabled) private var isEnabled
         /// The press as drawn: held down for a beat after a quick tap, so the
@@ -125,7 +131,8 @@ struct BrandButtonStyle: ButtonStyle {
         private static let minimumPress: TimeInterval = 0.09
 
         var body: some View {
-            let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+            let small = size == .small
+            let shape = RoundedRectangle(cornerRadius: small ? 10 : 12, style: .continuous)
             let primary = kind == .primary
             let pressed = shownPressed && isEnabled
             let depth = BrandButtonStyle.depth
@@ -133,12 +140,12 @@ struct BrandButtonStyle: ButtonStyle {
             let motion: Animation = pressed ? .easeOut(duration: 0.07) : .spring(response: 0.26, dampingFraction: 0.68)
 
             configuration.label
-                .font(Brand.font(17, weight: 500, relativeTo: .headline))
+                .font(Brand.font(small ? 15 : 17, weight: 500, relativeTo: small ? .subheadline : .headline))
                 .lineLimit(1)
                 .foregroundStyle(primary ? Brand.onAccent : (pressed ? Brand.text : Brand.textSecondary))
-                .padding(.vertical, 17)
-                .padding(.horizontal, 22)
-                .frame(maxWidth: .infinity)
+                .padding(.vertical, small ? 10 : 17)
+                .padding(.horizontal, small ? 18 : 22)
+                .frame(maxWidth: small ? nil : .infinity)
                 .background {
                     shape.fill(primary ? Brand.accent : Brand.buttonFace)
                     // The sheen, which flattens as the face goes down.
@@ -198,17 +205,19 @@ extension ButtonStyle where Self == BrandButtonStyle {
 /// A button in the brand style: `BrandButton("Yes") { … }`.
 struct BrandButton<Label: View>: View {
     var kind: BrandButtonStyle.Kind = .primary
+    var size: BrandButtonStyle.Size = .regular
     let action: () -> Void
     @ViewBuilder let label: () -> Label
 
     var body: some View {
         Button(action: action, label: label)
-            .buttonStyle(BrandButtonStyle(kind: kind))
+            .buttonStyle(BrandButtonStyle(kind: kind, size: size))
     }
 }
 
 extension BrandButton where Label == Text {
-    init(_ title: LocalizedStringKey, kind: BrandButtonStyle.Kind = .primary, action: @escaping () -> Void) {
-        self.init(kind: kind, action: action) { Text(title) }
+    init(_ title: LocalizedStringKey, kind: BrandButtonStyle.Kind = .primary,
+         size: BrandButtonStyle.Size = .regular, action: @escaping () -> Void) {
+        self.init(kind: kind, size: size, action: action) { Text(title) }
     }
 }
