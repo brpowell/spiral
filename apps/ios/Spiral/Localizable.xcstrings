@@ -154,6 +154,9 @@
     "Browse your library" : {
 
     },
+    "Camera access is off. Turn it on for Spiral in Settings." : {
+
+    },
     "Can't reach %@" : {
 
     },
@@ -279,6 +282,9 @@
     "If not, new songs will still automatically download later." : {
 
     },
+    "If you skipped this during desktop setup, click **File** in the menu bar, then **Connect a Device…**" : {
+
+    },
     "Library" : {
 
     },
@@ -330,10 +336,10 @@
     "Out of date" : {
 
     },
-    "Paired with %@." : {
+    "Pair your computer" : {
 
     },
-    "Past setup? On your computer, click **File** in the menu bar, then **Connect a Device…**" : {
+    "Paired with %@." : {
 
     },
     "Pause" : {
@@ -352,9 +358,6 @@
 
     },
     "Playlists" : {
-
-    },
-    "Point the camera at the QR code to pair with your library." : {
 
     },
     "Position" : {
@@ -378,7 +381,7 @@
     "Scan the code from Settings › Devices on your computer." : {
 
     },
-    "Scan the code on your computer" : {
+    "Scan the QR code in the desktop app to link your library to this device." : {
 
     },
     "Seamlessly manage and listen to your own music from your devices." : {
@@ -454,6 +457,9 @@
 
     },
     "There are no saved addresses for this computer." : {
+
+    },
+    "There’s no camera on this device." : {
 
     },
     "This artist is no longer in the library." : {

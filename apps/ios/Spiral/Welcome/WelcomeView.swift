@@ -192,15 +192,15 @@ struct WelcomeView: View {
         case .scan:
             WelcomeStepPage(
                 metrics: metrics,
-                title: "Scan the code on your computer",
-                message: "Point the camera at the QR code to pair with your library."
+                title: "Pair your computer",
+                message: "Scan the QR code in the desktop app to link your library to this device."
             ) {
                 ScanArt(pairing: pairing, attempt: scanAttempt, side: metrics.artSide) {
                     pairing.clearFailure()
                     scanAttempt += 1
                 }
             } note: {
-                ScanNote(pairing: pairing)
+                ScanNote()
             } actions: {
                 if pairing.saved != nil {
                     WelcomeActions {
@@ -884,26 +884,12 @@ private struct ViewfinderCorners: Shape {
 
 /// Where to find the code, past setup, and a paste for no camera.
 private struct ScanNote: View {
-    @ObservedObject var pairing: PairingModel
-
     var body: some View {
-        VStack(spacing: 14) {
-            Brand.strong(
-                AttributedString(localized: "Past setup? On your computer, click **File** in the menu bar, then **Connect a Device\u{2026}**"),
-                size: 15, relativeTo: .subheadline
-            )
-                .foregroundStyle(Brand.textSecondary)
-            if pairing.saved == nil {
-                // Uses the code without showing it: it holds the pairing secret.
-                PasteButton(payloadType: String.self) { strings in
-                    if let code = strings.first { Task { @MainActor in await pairing.handle(code: code) } }
-                }
-                .buttonBorderShape(.capsule)
-                .tint(Brand.buttonFace)
-                .foregroundStyle(Brand.text)
-                .disabled(pairing.isBusy)
-            }
-        }
+        Brand.strong(
+            AttributedString(localized: "If you skipped this during desktop setup, click **File** in the menu bar, then **Connect a Device\u{2026}**"),
+            size: 15, relativeTo: .subheadline
+        )
+            .foregroundStyle(Brand.textSecondary)
     }
 }
 

@@ -19,6 +19,11 @@ final class ScannerController: UIViewController, AVCaptureMetadataOutputObjectsD
     private let session = AVCaptureSession()
     private let message = UILabel()
     private var done = false
+    private var preview: AVCaptureVideoPreviewLayer?
+    /// Keeps the preview upright as the device turns, which the preview
+    /// doesn't do by itself (an iPad in landscape shows it on its side).
+    private var rotation: AVCaptureDevice.RotationCoordinator?
+    private var rotationObservation: NSKeyValueObservation?
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -35,7 +40,7 @@ final class ScannerController: UIViewController, AVCaptureMetadataOutputObjectsD
         ])
         AVCaptureDevice.requestAccess(for: .video) { granted in
             DispatchQueue.main.async {
-                granted ? self.configure() : self.show("Camera access is off. Turn it on in Settings, or paste the code instead.")
+                granted ? self.configure() : self.show(String(localized: "Camera access is off. Turn it on for Spiral in Settings."))
             }
         }
     }
@@ -45,7 +50,7 @@ final class ScannerController: UIViewController, AVCaptureMetadataOutputObjectsD
               let input = try? AVCaptureDeviceInput(device: camera),
               session.canAddInput(input)
         else {
-            show("No camera here. Paste the code instead.")
+            show(String(localized: "There\u{2019}s no camera on this device."))
             return
         }
         session.addInput(input)
@@ -59,14 +64,32 @@ final class ScannerController: UIViewController, AVCaptureMetadataOutputObjectsD
         preview.videoGravity = .resizeAspectFill
         preview.frame = view.bounds
         view.layer.insertSublayer(preview, at: 0)
+        self.preview = preview
+        keepUpright(camera, preview)
         // `startRunning` blocks, so off the main thread. The session is thread-safe.
         let session = SendableCaptureSession(session)
         DispatchQueue.global(qos: .userInitiated).async { session.value.startRunning() }
     }
 
+    private func keepUpright(_ camera: AVCaptureDevice, _ preview: AVCaptureVideoPreviewLayer) {
+        let coordinator = AVCaptureDevice.RotationCoordinator(device: camera, previewLayer: preview)
+        rotation = coordinator
+        rotationObservation = coordinator.observe(
+            \.videoRotationAngleForHorizonLevelPreview, options: [.initial, .new]
+        ) { [weak self] coordinator, _ in
+            let angle = coordinator.videoRotationAngleForHorizonLevelPreview
+            Task { @MainActor in self?.rotatePreview(to: angle) }
+        }
+    }
+
+    private func rotatePreview(to angle: CGFloat) {
+        guard let connection = preview?.connection, connection.isVideoRotationAngleSupported(angle) else { return }
+        connection.videoRotationAngle = angle
+    }
+
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        view.layer.sublayers?.compactMap { $0 as? AVCaptureVideoPreviewLayer }.forEach { $0.frame = view.bounds }
+        preview?.frame = view.bounds
     }
 
     override func viewWillDisappear(_ animated: Bool) {
