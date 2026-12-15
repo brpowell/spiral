@@ -555,7 +555,7 @@ private struct DesktopArt: View {
                 ForEach(0..<3, id: \.self) { _ in
                     Circle().fill(Brand.border).frame(width: 9, height: 9)
                 }
-                Text("spiralpowered.com")
+                Text(verbatim: "spiralpowered.com")
                     .font(Brand.font(13, weight: 500, relativeTo: .caption1))
                     .foregroundStyle(Brand.textSecondary)
                     .padding(.vertical, 5)
