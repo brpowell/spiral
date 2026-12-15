@@ -851,17 +851,30 @@ private struct ScanArt: View {
 
     /// Whether the camera light has come on, and the camera with it.
     @State private var live = false
+    /// Why the camera can't scan, if it can't.
+    @State private var problem: ScannerProblem?
 
     var body: some View {
-        TactileBezel(side: side, warning: failed,
+        TactileBezel(side: side, warning: warning, corners: live && !covered,
                      onLive: { withAnimation(.easeOut(duration: 0.18)) { live = true } }) {
             window(side: $0)
         }
     }
 
-    /// Whether the scan went wrong and the panel is asking for another.
-    private var failed: Bool {
+    /// Whether a panel covers the camera, saying something.
+    private var covered: Bool {
+        if pairing.saved != nil, !pairing.isBusy { return true }
+        if problem != nil { return true }
+        switch pairing.phase {
+        case .busy, .failed: return true
+        default: return false
+        }
+    }
+
+    /// Whether something's wrong: the scan failed, or the camera's unusable.
+    private var warning: Bool {
         if pairing.saved != nil, !pairing.isBusy { return false }
+        if problem != nil { return true }
         if case .failed = pairing.phase { return true }
         return false
     }
@@ -872,7 +885,11 @@ private struct ScanArt: View {
             if pairing.saved == nil {
                 // Running from the start, so it's warm, but shown only once
                 // the light is on.
-                ScannerView { code in
+                // Nothing gets through while a panel is up, such as a failed
+                // scan's, until Scan again clears it.
+                ScannerView(paused: covered, onProblem: { found in
+                    withAnimation(.easeOut(duration: 0.2)) { problem = found }
+                }) { code in
                     Task { await pairing.handle(code: code) }
                 }
                 .id(attempt)
@@ -893,6 +910,24 @@ private struct ScanArt: View {
                     .foregroundStyle(Brand.accent)
                 Text("Connected to \(saved.hostName)")
             }
+        } else if let problem, !pairing.isBusy {
+            coverPanel {
+                warningIcon
+                switch problem {
+                case .accessDenied:
+                    Text("Enable camera access for Spiral in Settings.")
+                        .font(Brand.font(15, relativeTo: .subheadline))
+                    BrandButton("Open Settings", size: .small) {
+                        if let url = URL(string: UIApplication.openSettingsURLString) {
+                            UIApplication.shared.open(url)
+                        }
+                    }
+                    .padding(.top, 4)
+                case .noCamera:
+                    Text("There\u{2019}s no camera on this device.")
+                        .font(Brand.font(15, relativeTo: .subheadline))
+                }
+            }
         } else {
             switch pairing.phase {
             case .busy(let text):
@@ -902,9 +937,7 @@ private struct ScanArt: View {
                 }
             case .failed(let text):
                 coverPanel {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 34))
-                        .foregroundStyle(Brand.warning)
+                    warningIcon
                     Text(text)
                         .font(Brand.font(15, relativeTo: .subheadline))
                     BrandButton("Scan again", size: .small, action: retry)
@@ -914,6 +947,12 @@ private struct ScanArt: View {
                 EmptyView()
             }
         }
+    }
+
+    private var warningIcon: some View {
+        Image(systemName: "exclamationmark.triangle.fill")
+            .font(.system(size: 34))
+            .foregroundStyle(Brand.warning)
     }
 
     private func coverPanel(@ViewBuilder _ content: () -> some View) -> some View {
@@ -934,8 +973,10 @@ private struct ScanArt: View {
 /// buttons' depth, small leaf-green corners inside, and a camera light.
 private struct TactileBezel<Window: View>: View {
     let side: CGFloat
-    /// Something went wrong: the light turns amber and the corners step aside.
+    /// Something went wrong: the light turns amber.
     var warning = false
+    /// Whether the viewfinder corners show; not over a panel of text.
+    var corners = true
     /// Called as the camera light comes on for good.
     var onLive: () -> Void = {}
     @ViewBuilder let window: (CGFloat) -> Window
@@ -953,10 +994,21 @@ private struct TactileBezel<Window: View>: View {
             outer.strokeBorder(LinearGradient(colors: [.white.opacity(0.22), .clear], startPoint: .top, endPoint: .center))
             ZStack {
                 window(inner)
-                ViewfinderCorners(inset: inner * 0.07, length: inner * 0.11, radius: 10)
-                    .stroke(Brand.accent, style: StrokeStyle(lineWidth: 4, lineCap: .round))
-                    .opacity(warning ? 0 : 1)
-                    .animation(.easeOut(duration: 0.2), value: warning)
+                // Fine and nearly square, in the accent darkened (the primary
+                // button's edge), so they frame the camera without crowding it.
+                // On the screen, not the bezel: they slide in from past the
+                // window's corners as the camera goes live, and back out past
+                // them when a panel covers it, cut off at the window's edge.
+                ViewfinderCorners(inset: inner * (corners ? 0.07 : -0.12), length: inner * 0.11, radius: 3)
+                    .stroke(Color(rgb: 0x759C2A), style: StrokeStyle(lineWidth: 2.5, lineCap: .butt))
+                    .opacity(corners ? 1 : 0)
+                    // Leaving waits a beat: a found code usually connects and
+                    // moves on before then, so they go with the page whole
+                    // rather than half way out.
+                    .animation(corners ? .spring(response: 0.45, dampingFraction: 0.78)
+                                       : .easeIn(duration: 0.22).delay(0.8),
+                               value: corners)
+                    .clipShape(RoundedRectangle(cornerRadius: inner * 0.08, style: .continuous))
                 // Set into the bezel: shadowed along its top edge.
                 RoundedRectangle(cornerRadius: inner * 0.08, style: .continuous)
                     .strokeBorder(LinearGradient(colors: [.black.opacity(0.55), .black.opacity(0.1)],
@@ -1109,6 +1161,11 @@ private struct ViewfinderCorners: Shape {
     var inset: CGFloat = 18
     var length: CGFloat?
     var radius: CGFloat = 14
+
+    var animatableData: CGFloat {
+        get { inset }
+        set { inset = newValue }
+    }
 
     func path(in rect: CGRect) -> Path {
         let length = length ?? min(rect.width, rect.height) * 0.14

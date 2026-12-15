@@ -1,21 +1,39 @@
 import AVFoundation
 import SwiftUI
 
+/// Why the scanner can't scan.
+enum ScannerProblem: Equatable {
+    /// The person turned camera access off for Spiral.
+    case accessDenied
+    case noCamera
+}
+
 /// A full-screen QR scanner. Calls `onCode` once with the first code it reads.
+/// Without a way to scan it says why, in its own words, unless `onProblem` is
+/// given, which takes that over.
 struct ScannerView: UIViewControllerRepresentable {
+    /// While paused it reads nothing, and takes the first code after.
+    var paused = false
+    var onProblem: ((ScannerProblem) -> Void)?
     let onCode: (String) -> Void
 
     func makeUIViewController(context: Context) -> ScannerController {
         let controller = ScannerController()
         controller.onCode = onCode
+        controller.onProblem = onProblem
+        controller.paused = paused
         return controller
     }
 
-    func updateUIViewController(_ controller: ScannerController, context: Context) {}
+    func updateUIViewController(_ controller: ScannerController, context: Context) {
+        controller.paused = paused
+    }
 }
 
 final class ScannerController: UIViewController, AVCaptureMetadataOutputObjectsDelegate {
     var onCode: ((String) -> Void)?
+    var onProblem: ((ScannerProblem) -> Void)?
+    var paused = false
     private let session = AVCaptureSession()
     private let message = UILabel()
     private var done = false
@@ -40,7 +58,7 @@ final class ScannerController: UIViewController, AVCaptureMetadataOutputObjectsD
         ])
         AVCaptureDevice.requestAccess(for: .video) { granted in
             DispatchQueue.main.async {
-                granted ? self.configure() : self.show(String(localized: "Camera access is off. Turn it on for Spiral in Settings."))
+                granted ? self.configure() : self.report(.accessDenied)
             }
         }
     }
@@ -50,7 +68,7 @@ final class ScannerController: UIViewController, AVCaptureMetadataOutputObjectsD
               let input = try? AVCaptureDeviceInput(device: camera),
               session.canAddInput(input)
         else {
-            show(String(localized: "There\u{2019}s no camera on this device."))
+            report(.noCamera)
             return
         }
         session.addInput(input)
@@ -98,8 +116,15 @@ final class ScannerController: UIViewController, AVCaptureMetadataOutputObjectsD
         DispatchQueue.global(qos: .userInitiated).async { session.value.stopRunning() }
     }
 
-    private func show(_ text: String) {
-        message.text = text
+    private func report(_ problem: ScannerProblem) {
+        if let onProblem {
+            onProblem(problem)
+            return
+        }
+        message.text = switch problem {
+        case .accessDenied: String(localized: "Camera access is off. Turn it on for Spiral in Settings.")
+        case .noCamera: String(localized: "There\u{2019}s no camera on this device.")
+        }
     }
 
     /// AVFoundation calls this on the queue `configure` gave it, the main one.
@@ -114,7 +139,7 @@ final class ScannerController: UIViewController, AVCaptureMetadataOutputObjectsD
     }
 
     private func found(_ code: String) {
-        guard !done else { return }
+        guard !done, !paused else { return }
         done = true
         onCode?(code)
     }

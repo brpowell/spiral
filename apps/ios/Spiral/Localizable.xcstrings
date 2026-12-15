@@ -264,6 +264,9 @@
     "Downloads go on when more than 1 GB is free." : {
 
     },
+    "Enable camera access for Spiral in Settings." : {
+
+    },
     "Forget host" : {
 
     },
@@ -328,6 +331,9 @@
 
     },
     "Okay, I’m there" : {
+
+    },
+    "Open Settings" : {
 
     },
     "Or paste spiral://…" : {

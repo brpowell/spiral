@@ -88,7 +88,7 @@ final class PairingModel: ObservableObject {
         let nonce = PairingCheck.newNonce()
         let response: PairResponse
         do {
-            phase = .busy("Asking the computer…")
+            phase = .busy("Connecting…")
             let claim = try await client.claim(
                 base, secret: secret, deviceName: name, nonce: nonce, installId: identity.id())
             // Only now is there a code: it takes the host's nonce too.
@@ -266,7 +266,7 @@ final class PairingModel: ObservableObject {
     private func reach(_ addresses: HostAddresses, client: HostClient, token: String?) async -> Reach {
         for host in addresses.hosts {
             let base = HostClient.baseURL(host: host, port: addresses.port)
-            phase = .busy("Connecting to \(host)…")
+            phase = .busy("Connecting…")
             do {
                 let status = try await client.probe(base, token: token)
                 if token == nil || status == 200 {
