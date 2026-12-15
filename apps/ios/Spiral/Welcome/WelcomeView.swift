@@ -812,7 +812,7 @@ private struct DownloadBadge: View {
     }
 }
 
-/// The camera, in a rounded viewfinder with leaf corners. It covers itself
+/// The camera, set into a raised bezel. It covers itself
 /// while the computer answers, and when a code fails.
 private struct ScanArt: View {
     @ObservedObject var pairing: PairingModel
@@ -820,22 +820,32 @@ private struct ScanArt: View {
     let side: CGFloat
     let retry: () -> Void
 
+    /// Whether the camera light has come on, and the camera with it.
+    @State private var live = false
+
     var body: some View {
+        TactileBezel(side: side, onLive: { withAnimation(.easeOut(duration: 0.18)) { live = true } }) {
+            window(side: $0)
+        }
+    }
+
+    /// The camera and anything covering it.
+    private func window(side: CGFloat) -> some View {
         ZStack {
             if pairing.saved == nil {
+                // Running from the start, so it's warm, but shown only once
+                // the light is on.
                 ScannerView { code in
                     Task { await pairing.handle(code: code) }
                 }
                 .id(attempt)
+                .opacity(live ? 1 : 0)
             }
             cover
         }
         .frame(width: side, height: side)
         .background(Color(rgb: 0x131A07))
-        .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
-        .overlay { ViewfinderCorners().stroke(Brand.accent, style: StrokeStyle(lineWidth: 5, lineCap: .round)) }
-        .compositingGroup()
-        .shadow(color: Color.black.opacity(0.35), radius: 22, y: 8)
+        .clipShape(RoundedRectangle(cornerRadius: side * 0.08, style: .continuous))
     }
 
     @ViewBuilder private var cover: some View {
@@ -884,10 +894,135 @@ private struct ScanArt: View {
     }
 }
 
+/// The scanner as a device: the camera set into a raised bezel with the
+/// buttons' depth, small leaf-green corners inside, and a camera light.
+private struct TactileBezel<Window: View>: View {
+    let side: CGFloat
+    /// Called as the camera light comes on for good.
+    var onLive: () -> Void = {}
+    @ViewBuilder let window: (CGFloat) -> Window
+
+    var body: some View {
+        let bezel = max(12, side * 0.045)
+        let depth: CGFloat = 6
+        let outer = RoundedRectangle(cornerRadius: side * 0.08 + bezel, style: .continuous)
+        let inner = side - bezel * 2
+        ZStack {
+            outer.fill(Color(rgb: 0x26281D)).offset(y: depth)
+            outer.fill(Brand.buttonFace)
+            outer.fill(LinearGradient(colors: [.white.opacity(0.06), .clear], startPoint: .top, endPoint: .center))
+            outer.strokeBorder(Brand.buttonEdge)
+            outer.strokeBorder(LinearGradient(colors: [.white.opacity(0.22), .clear], startPoint: .top, endPoint: .center))
+            ZStack {
+                window(inner)
+                ViewfinderCorners(inset: inner * 0.07, length: inner * 0.11, radius: 10)
+                    .stroke(Brand.accent, style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                // Set into the bezel: shadowed along its top edge.
+                RoundedRectangle(cornerRadius: inner * 0.08, style: .continuous)
+                    .strokeBorder(LinearGradient(colors: [.black.opacity(0.55), .black.opacity(0.1)],
+                                                 startPoint: .top, endPoint: .bottom), lineWidth: 2)
+                    .allowsHitTesting(false)
+            }
+            .frame(width: inner, height: inner)
+            CameraLight(size: max(6, bezel * 0.48), onLive: onLive)
+                .frame(maxHeight: .infinity, alignment: .top)
+                .padding(.top, (bezel - max(6, bezel * 0.48)) / 2)
+        }
+        .frame(width: side, height: side)
+        .compositingGroup()
+        .shadow(color: Color.black.opacity(0.35), radius: 22, y: 10)
+    }
+}
+
+/// A small green LED set into the bezel. It blinks twice as the step
+/// appears, waits a moment, then stays on.
+private struct CameraLight: View {
+    let size: CGFloat
+    var onLive: () -> Void = {}
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var on: CGFloat = 0
+
+    var body: some View {
+        ZStack {
+            // The recess the LED sits in.
+            Circle()
+                .fill(Color(rgb: 0x1B1C15))
+                .frame(width: size + 3, height: size + 3)
+                .overlay(Circle().strokeBorder(LinearGradient(colors: [.black.opacity(0.6), .white.opacity(0.12)],
+                                                              startPoint: .top, endPoint: .bottom), lineWidth: 1))
+            // The lens: dark green when off, a hot centre fading to leaf when on.
+            Circle()
+                .fill(RadialGradient(colors: [Color(rgb: 0x2A3A12), Color(rgb: 0x18200B)],
+                                     center: .init(x: 0.5, y: 0.4), startRadius: 0, endRadius: size * 0.6))
+                .frame(width: size, height: size)
+            Circle()
+                .fill(RadialGradient(colors: [Color(rgb: 0xF4FFD8), Color(rgb: 0xB8E85A), Brand.accent, Color(rgb: 0x5A7A1C)],
+                                     center: .center, startRadius: 0, endRadius: size * 0.55))
+                .frame(width: size, height: size)
+                .opacity(on)
+            // A glint on the lens, lit or not.
+            Ellipse()
+                .fill(.white.opacity(0.55))
+                .frame(width: size * 0.38, height: size * 0.24)
+                .offset(x: -size * 0.14, y: -size * 0.2)
+        }
+        .frame(width: size + 3, height: size + 3)
+        // The bloom and the light spilling onto the bezel, which take no
+        // room, so the LED stays centred in the bezel.
+        .overlay {
+            ZStack {
+                Ellipse()
+                    .fill(RadialGradient(colors: [Brand.accent.opacity(0.28), .clear],
+                                         center: .center, startRadius: 0, endRadius: size * 2.4))
+                    .frame(width: size * 5, height: size * 2.6)
+                Circle()
+                    .fill(Brand.accent)
+                    .frame(width: size, height: size)
+                    .blur(radius: size * 0.6)
+                    .opacity(0.9)
+                Circle()
+                    .fill(Brand.accent.opacity(0.5))
+                    .frame(width: size * 2.2, height: size * 2.2)
+                    .blur(radius: size * 1.1)
+                    .opacity(0.6)
+            }
+            .opacity(on)
+            .blendMode(.plusLighter)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+        .task { await power() }
+    }
+
+    /// Blink, blink, a beat, on.
+    private func power() async {
+        guard !reduceMotion else {
+            on = 1
+            onLive()
+            return
+        }
+        try? await Task.sleep(for: .milliseconds(450))
+        for _ in 0..<2 {
+            withAnimation(.easeOut(duration: 0.03)) { on = 1 }
+            try? await Task.sleep(for: .milliseconds(70))
+            withAnimation(.easeIn(duration: 0.05)) { on = 0 }
+            try? await Task.sleep(for: .milliseconds(90))
+        }
+        try? await Task.sleep(for: .milliseconds(320))
+        guard !Task.isCancelled else { return }
+        withAnimation(.easeOut(duration: 0.18)) { on = 1 }
+        onLive()
+    }
+}
+
 /// Four rounded corner brackets, inset from the frame.
 private struct ViewfinderCorners: Shape {
+    var inset: CGFloat = 18
+    var length: CGFloat?
+    var radius: CGFloat = 14
+
     func path(in rect: CGRect) -> Path {
-        let inset: CGFloat = 18, length = min(rect.width, rect.height) * 0.14, radius: CGFloat = 14
+        let length = length ?? min(rect.width, rect.height) * 0.14
         let r = rect.insetBy(dx: inset, dy: inset)
         var path = Path()
         for (corner, dx, dy) in [(CGPoint(x: r.minX, y: r.minY), 1.0, 1.0), (CGPoint(x: r.maxX, y: r.minY), -1.0, 1.0),
@@ -904,11 +1039,44 @@ private struct ViewfinderCorners: Shape {
 /// Where to find the code, past setup, and a paste for no camera.
 private struct ScanNote: View {
     var body: some View {
-        Brand.strong(
-            AttributedString(localized: "If you skipped this during desktop setup, click **File** in the menu bar, then **Connect a Device\u{2026}**"),
-            size: 15, relativeTo: .subheadline
-        )
-            .foregroundStyle(Brand.textSecondary)
+        HelpTip {
+            Brand.strong(
+                AttributedString(localized: "If you skipped this during desktop setup, click **File** in the menu bar, then **Connect a Device\u{2026}**"),
+                size: 15, relativeTo: .subheadline
+            )
+        }
+        // Set apart from the message: an aside, not more of it.
+        .padding(.top, 14)
+    }
+}
+
+/// A tip, like the desktop's info alert: a tinted box with a bar down its
+/// leading edge, an icon, and its text in the info colour.
+struct HelpTip<Content: View>: View {
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Image(systemName: "info.circle.fill")
+                .font(.system(size: 15, weight: .semibold))
+                .accessibilityHidden(true)
+            content
+                .lineSpacing(2)
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .foregroundStyle(Brand.info)
+        .padding(.vertical, 12)
+        .padding(.leading, 16)
+        .padding(.trailing, 14)
+        .background(Brand.infoBackground, in: shape)
+        .overlay(alignment: .leading) {
+            Rectangle().fill(Brand.info).frame(width: 3)
+        }
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(Brand.infoBorder))
+        .accessibilityElement(children: .combine)
     }
 }
 

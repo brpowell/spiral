@@ -18,6 +18,8 @@ enum Brand {
     static let accent = Color(rgb: 0x96C836)
     /// `color-danger`.
     static let danger = Color(rgb: 0xE07868)
+    /// `color-alert-info`: tips and notes.
+    static let info = Color(rgb: 0x8EB8BC)
 
     // MARK: Colour (derived, as the desktop mixes them)
 
@@ -36,6 +38,9 @@ enum Brand {
     /// The secondary button's face (white 14% over surface) and edge.
     static let buttonFace = Color(rgb: 0x3E4036)
     static let buttonEdge = Color(rgb: 0x2E2F25)
+    /// The info alert's wash (info at 18% over surface) and border (40%).
+    static let infoBackground = Color(rgb: 0x374038)
+    static let infoBorder = Color(rgb: 0x4E605B)
 
     /// `--fill-page`: the surface in the top corner, easing into the page.
     static let pageFill = LinearGradient(
