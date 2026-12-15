@@ -173,9 +173,9 @@ struct WelcomeView: View {
             WelcomeStepPage(
                 metrics: metrics,
                 title: "Get Spiral for your computer",
-                message: "Go to [spiralpowered.com](https://spiralpowered.com/downloads) and download the desktop app for free.\n\nContinue through setup until you reach \u{201C}Connect your device\u{201D}."
+                message: "Go to [spiralpowered.com](https://spiralpowered.com/downloads) and download the desktop app for free, then continue through setup until you reach \u{201C}Connect your device\u{201D}."
             ) {
-                DesktopArt()
+                DesktopArt(side: metrics.artSide)
             } note: {
                 EmptyView()
             } actions: {
@@ -545,51 +545,251 @@ struct WelcomeBackground: View {
 
 // MARK: - Art
 
-/// A browser window on spiralpowered.com: where to get the desktop app.
+/// A computer with a download button on its screen: get the desktop app.
+/// On a loop the button is pressed, its ring fills as if the app were
+/// downloading, and the screen fills with the brand mark from the button out.
 private struct DesktopArt: View {
     static let downloads = URL(string: "https://spiralpowered.com/downloads")!
 
+    let side: CGFloat
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// One moment of the loop.
+    struct Beat {
+        var press: CGFloat = 0
+        var scale: CGFloat = 1
+        var progress: CGFloat = 0
+        var ring: CGFloat = 0
+        /// The button leaving for the brand screen.
+        var away: CGFloat = 0
+        /// How far the brand fill has spread from the button.
+        var reveal: CGFloat = 0
+        var screen: CGFloat = 1
+        var mark: CGFloat = 0
+    }
+
+    /// A still frame for Reduce Motion: partway through a download.
+    static let still = Beat(progress: 0.65, ring: 1)
+
+    static let screenColor = Color(rgb: 0x121409)
+
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 6) {
-                ForEach(0..<3, id: \.self) { _ in
-                    Circle().fill(Brand.border).frame(width: 9, height: 9)
+        ZStack {
+            Circle()
+                .fill(RadialGradient(
+                    colors: [Brand.accent.opacity(0.12), .clear],
+                    center: .center, startRadius: 0, endRadius: side * 0.5
+                ))
+            if reduceMotion {
+                laptop(Self.still)
+            } else {
+                KeyframeAnimator(initialValue: Beat(), repeating: true) { beat in
+                    laptop(beat)
+                } keyframes: { _ in
+                    // A calm loop of 10 s: a long rest before the click, a
+                    // steady download, and a long look at the mark.
+                    KeyframeTrack(\.press) {
+                        LinearKeyframe(0, duration: 1.2)
+                        CubicKeyframe(1, duration: 0.14)
+                        SpringKeyframe(0, duration: 0.45, spring: .bouncy(duration: 0.35, extraBounce: 0.15))
+                        LinearKeyframe(0, duration: 8.21)
+                    }
+                    KeyframeTrack(\.scale) {
+                        LinearKeyframe(1, duration: 1.2)
+                        CubicKeyframe(0.96, duration: 0.14)
+                        SpringKeyframe(1, duration: 0.45, spring: .bouncy(duration: 0.4, extraBounce: 0.2))
+                        LinearKeyframe(1, duration: 8.21)
+                    }
+                    KeyframeTrack(\.ring) {
+                        LinearKeyframe(0, duration: 1.4)
+                        CubicKeyframe(1, duration: 0.3)
+                        LinearKeyframe(1, duration: 6.7)
+                        LinearKeyframe(0, duration: 0.02)
+                        LinearKeyframe(0, duration: 1.58)
+                    }
+                    KeyframeTrack(\.progress) {
+                        LinearKeyframe(0, duration: 1.6)
+                        CubicKeyframe(0.35, duration: 0.8)
+                        CubicKeyframe(0.62, duration: 0.7)
+                        CubicKeyframe(1, duration: 0.9)
+                        LinearKeyframe(1, duration: 4.4)
+                        LinearKeyframe(0, duration: 0.02)
+                        LinearKeyframe(0, duration: 1.58)
+                    }
+                    // As the ring closes, the button gives way to the mark.
+                    KeyframeTrack(\.away) {
+                        LinearKeyframe(0, duration: 3.9)
+                        CubicKeyframe(1, duration: 0.45)
+                        LinearKeyframe(1, duration: 4.05)
+                        SpringKeyframe(0, duration: 0.5, spring: .smooth(duration: 0.45))
+                        LinearKeyframe(0, duration: 1.1)
+                    }
+                    KeyframeTrack(\.reveal) {
+                        LinearKeyframe(0, duration: 3.9)
+                        CubicKeyframe(1, duration: 0.85)
+                        LinearKeyframe(1, duration: 3.65)
+                        LinearKeyframe(0, duration: 0.02)
+                        LinearKeyframe(0, duration: 1.58)
+                    }
+                    // Back on only once the fill has shrunk away, or the two
+                    // overlap for a frame and the brand flashes.
+                    KeyframeTrack(\.screen) {
+                        LinearKeyframe(1, duration: 7.9)
+                        CubicKeyframe(0, duration: 0.5)
+                        LinearKeyframe(0, duration: 0.2)
+                        LinearKeyframe(1, duration: 0.01)
+                        LinearKeyframe(1, duration: 1.39)
+                    }
+                    KeyframeTrack(\.mark) {
+                        LinearKeyframe(0, duration: 4.15)
+                        SpringKeyframe(1, duration: 0.7, spring: .bouncy(duration: 0.6, extraBounce: 0.1))
+                        LinearKeyframe(1, duration: 3.05)
+                        CubicKeyframe(0, duration: 0.5)
+                        LinearKeyframe(0, duration: 1.6)
+                    }
                 }
-                Text(verbatim: "spiralpowered.com")
-                    .font(Brand.font(13, weight: 500, relativeTo: .caption1))
-                    .foregroundStyle(Brand.textSecondary)
-                    .padding(.vertical, 5)
-                    .padding(.horizontal, 14)
-                    .background(Brand.background, in: Capsule())
-                    .frame(maxWidth: .infinity)
-                Color.clear.frame(width: 39, height: 9)
             }
-            .padding(12)
-            Divider().overlay(Brand.border)
-            VStack(spacing: 14) {
-                RoundedRectangle(cornerRadius: 64 * 0.21, style: .continuous)
-                    .fill(Color(rgb: 0x202C0C))
-                    .frame(width: 64, height: 64)
-                    .overlay { SpiralGlyph.onTile.padding(14) }
-                Text("Spiral for your computer")
-                    .font(Brand.font(17, weight: 500, relativeTo: .headline))
-                    .foregroundStyle(Brand.text)
-                Label("Download", systemImage: "arrow.down")
-                    .font(Brand.font(14, weight: 600, relativeTo: .subheadline))
-                    .foregroundStyle(Brand.onAccent)
-                    .padding(.vertical, 8)
-                    .padding(.horizontal, 18)
-                    .background(Brand.accent, in: Capsule())
-            }
-            .padding(.vertical, 24)
-            .frame(maxWidth: .infinity)
         }
-        .frame(maxWidth: 300)
-        .background(Brand.surfaceRaised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Brand.border))
-        .compositingGroup()
-        .shadow(color: Color.black.opacity(0.35), radius: 22, y: 8)
+        .frame(width: side, height: side)
         .accessibilityHidden(true)
+    }
+
+    private func laptop(_ beat: Beat) -> some View {
+        let width = side * 0.66
+        let height = width * 0.64
+        let line = max(2, side * 0.01)
+        let lidRadius = width * 0.055
+        let lid = RoundedRectangle(cornerRadius: lidRadius, style: .continuous)
+        // A black-glass bezel round the display, a little deeper at the top
+        // for the camera.
+        let bezel = width * 0.032
+        let topBezel = bezel * 1.5
+        let displayWidth = width - bezel * 2
+        let displayHeight = height - bezel - topBezel
+        let display = RoundedRectangle(cornerRadius: max(2, lidRadius - bezel), style: .continuous)
+        let reach = hypot(displayWidth, displayHeight)
+        let deck = max(line * 2.6, width * 0.04)
+        return VStack(spacing: 0) {
+            ZStack(alignment: .top) {
+                lid.fill(Color(rgb: 0x0B0C07))
+                Circle()
+                    .fill(Color(rgb: 0x34362B))
+                    .frame(width: max(2.5, bezel * 0.38))
+                    .padding(.top, (topBezel - max(2.5, bezel * 0.38)) / 2)
+                ZStack {
+                    display.fill(Self.screenColor)
+                    // The brand fill spreads from the button to the display's corners.
+                    ZStack {
+                        Color(rgb: 0x202C0C)
+                        RadialGradient(colors: [Brand.accent.opacity(0.22), .clear],
+                                       center: .center, startRadius: 0, endRadius: displayWidth * 0.5)
+                        SpiralGlyph.onTile
+                            .frame(height: displayHeight * 0.5)
+                            .scaleEffect(0.6 + beat.mark * 0.4)
+                            .rotationEffect(.degrees(-24 * (1 - beat.mark)))
+                            .opacity(beat.mark)
+                    }
+                    .mask {
+                        Circle().frame(width: reach * beat.reveal, height: reach * beat.reveal)
+                    }
+                    .opacity(beat.screen)
+                    // A faint sheen across the glass.
+                    LinearGradient(colors: [.white.opacity(0.05), .clear],
+                                   startPoint: .topLeading, endPoint: UnitPoint(x: 0.55, y: 0.6))
+                    DownloadBadge(size: displayHeight * 0.36, beat: beat)
+                        .scaleEffect(1 - beat.away * 0.3)
+                        .opacity(1 - beat.away)
+                }
+                .frame(width: displayWidth, height: displayHeight)
+                .clipShape(display)
+                .padding(.top, topBezel)
+            }
+            .frame(width: width, height: height)
+            .overlay(lid.inset(by: -line / 2).stroke(Brand.text, lineWidth: line))
+            // The base: a deck wider than the lid, with the notch for
+            // opening it and a soft shadow under it.
+            ZStack(alignment: .top) {
+                UnevenRoundedRectangle(topLeadingRadius: deck * 0.2, bottomLeadingRadius: deck * 0.9,
+                                       bottomTrailingRadius: deck * 0.9, topTrailingRadius: deck * 0.2,
+                                       style: .continuous)
+                    .fill(LinearGradient(colors: [Brand.text, Color(rgb: 0xBDB7A2)],
+                                         startPoint: .top, endPoint: .bottom))
+                UnevenRoundedRectangle(bottomLeadingRadius: deck * 0.35, bottomTrailingRadius: deck * 0.35,
+                                       style: .continuous)
+                    .fill(Color(rgb: 0xA49F8B))
+                    .frame(width: width * 0.15, height: deck * 0.38)
+            }
+            .frame(width: width * 1.2, height: deck)
+            .padding(.top, line * 0.5)
+            .background(alignment: .bottom) {
+                Ellipse()
+                    .fill(Color.black.opacity(0.45))
+                    .frame(width: width * 1.1, height: deck * 1.2)
+                    .blur(radius: deck * 0.7)
+                    .offset(y: deck * 0.7)
+            }
+        }
+        .offset(y: -side * 0.02)
+    }
+}
+
+/// The badge: a leaf-green button with depth, like the primary buttons, in a
+/// ring that fills with the download.
+private struct DownloadBadge: View {
+    let size: CGFloat
+    let beat: DesktopArt.Beat
+
+    var body: some View {
+        let depth = size * 0.06
+        let ringWidth = max(2.5, size * 0.055)
+        let gap = size * 0.09
+        let ringSize = size + (gap + ringWidth) * 2
+        ZStack {
+            Circle()
+                .stroke(Brand.border, lineWidth: ringWidth)
+                .frame(width: ringSize - ringWidth, height: ringSize - ringWidth)
+                .opacity(beat.ring)
+            Circle()
+                .trim(from: 0, to: beat.progress)
+                .stroke(Brand.accent, style: StrokeStyle(lineWidth: ringWidth, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+                .frame(width: ringSize - ringWidth, height: ringSize - ringWidth)
+                // A round cap draws a dot even at zero, so it fades in.
+                .opacity(beat.ring * min(1, beat.progress * 40))
+                .shadow(color: Brand.accent.opacity(0.35 * beat.progress), radius: 6)
+            ZStack {
+                Circle()
+                    .fill(Color(rgb: 0x5A7A1C))
+                    .offset(y: depth)
+                face
+                    .offset(y: beat.press * (depth - 1))
+            }
+            .frame(width: size, height: size)
+            .scaleEffect(beat.scale)
+        }
+    }
+
+    private var face: some View {
+        ZStack {
+            Circle().fill(Brand.accent)
+            Circle().fill(LinearGradient(
+                colors: [.white.opacity(0.2 * (1 - beat.press * 0.7)), .clear],
+                startPoint: .top, endPoint: .center
+            ))
+            Circle().fill(LinearGradient(
+                colors: [.black.opacity(0.16 * beat.press), .clear],
+                startPoint: .top, endPoint: .center
+            ))
+            Circle().strokeBorder(Color(rgb: 0x759C2A))
+            Circle().strokeBorder(LinearGradient(
+                colors: [.white.opacity(0.4 * (1 - beat.press * 0.75)), .clear],
+                startPoint: .top, endPoint: .center
+            ))
+            Image(systemName: "arrow.down")
+                .font(.system(size: size * 0.4, weight: .bold))
+                .offset(y: beat.press * size * 0.03)
+        }
+        .foregroundStyle(Brand.onAccent)
     }
 }
 

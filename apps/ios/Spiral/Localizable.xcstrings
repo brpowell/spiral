@@ -267,7 +267,7 @@
     "Get Spiral for your computer" : {
 
     },
-    "Go to [spiralpowered.com](https://spiralpowered.com/downloads) and download the desktop app for free.\n\nContinue through setup until you reach “Connect your device”." : {
+    "Go to [spiralpowered.com](https://spiralpowered.com/downloads) and download the desktop app for free, then continue through setup until you reach “Connect your device”." : {
 
     },
     "Have you downloaded Spiral for your computer yet?" : {
@@ -406,9 +406,6 @@
 
     },
     "Spiral" : {
-
-    },
-    "Spiral for your computer" : {
 
     },
     "Status" : {
