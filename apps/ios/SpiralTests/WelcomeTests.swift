@@ -184,6 +184,15 @@ final class LogoRevealTests: XCTestCase {
 final class LaunchScreenTests: XCTestCase {
     private var bundle: Bundle { Bundle(for: AppModel.self) }
 
+    func testTheBackButtonSitsWhereANavigationBarPutsItsOwn() {
+        let phone = WelcomeMetrics(size: CGSize(width: 402, height: 778), safeArea: EdgeInsets())
+        let pad = WelcomeMetrics(size: CGSize(width: 1180, height: 796), safeArea: EdgeInsets(), isPad: true)
+        XCTAssertEqual(phone.backButtonInset, 16)
+        XCTAssertEqual(pad.backButtonInset, 10)
+        XCTAssertLessThan(pad.backButtonInset, pad.horizontalPadding, "Out in the margin, not in line with the page")
+        XCTAssertEqual(phone.headerLogo.1.y, WelcomeMetrics.barControlsCenter, "Level with the back button")
+    }
+
     func testTheAppIsAlwaysDarkLikeSprigDark() {
         XCTAssertEqual(bundle.object(forInfoDictionaryKey: "UIUserInterfaceStyle") as? String, "Dark")
     }

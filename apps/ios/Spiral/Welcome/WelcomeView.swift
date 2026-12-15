@@ -125,7 +125,7 @@ struct WelcomeView: View {
 
     private func page(_ metrics: WelcomeMetrics) -> some View {
         VStack(spacing: 0) {
-            topBar
+            topBar(metrics)
                 .frame(height: WelcomeMetrics.barHeight)
             step(metrics)
                 .id(flow.step)
@@ -140,7 +140,7 @@ struct WelcomeView: View {
         .padding(.trailing, metrics.safeArea.trailing + metrics.horizontalPadding)
     }
 
-    private var topBar: some View {
+    private func topBar(_ metrics: WelcomeMetrics) -> some View {
         HStack {
             if flow.canGoBack {
                 Button {
@@ -154,6 +154,10 @@ struct WelcomeView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Back")
+                // Out of the page's margin to where a navigation bar puts its
+                // back button.
+                .offset(x: metrics.backButtonInset - metrics.horizontalPadding,
+                        y: WelcomeMetrics.barControlsCenter - WelcomeMetrics.barHeight / 2)
                 .transition(.opacity)
             }
             Spacer()
@@ -338,6 +342,9 @@ struct WelcomeMetrics {
     var isPad = false
 
     static let barHeight: CGFloat = 56
+    /// How far under the status bar a navigation bar centres its controls
+    /// (measured on iOS 26), a little above the middle of the header.
+    static let barControlsCenter: CGFloat = 22
     static let splitGap: CGFloat = 64
 
     /// iPhone-sized, or an iPad app in a narrow split.
@@ -345,6 +352,9 @@ struct WelcomeMetrics {
     /// Art on the left, text and actions on the right.
     var isSplit: Bool { size.width >= 900 && size.width > size.height }
     var horizontalPadding: CGFloat { isCompact ? 24 : 56 }
+    /// A navigation bar's back button inset from the screen's edge, measured
+    /// on iOS 26: closer to the edge on iPad than on iPhone.
+    var backButtonInset: CGFloat { isPad ? 10 : 16 }
     var contentWidth: CGFloat { size.width - 2 * horizontalPadding }
 
     /// The intro lockup's width. The launch screen draws the reveal's first
@@ -364,14 +374,21 @@ struct WelcomeMetrics {
         isSplit ? size.height - Self.barHeight : min(size.height * (isCompact ? 0.38 : 0.42), 480)
     }
     var splitTextWidth: CGFloat { min(440, contentWidth * 0.45) }
-    var artWidth: CGFloat { isSplit ? contentWidth - splitTextWidth - Self.splitGap : contentWidth }
+    /// When split, the art gets a column as wide as the text's, and the two
+    /// sit centred together, so neither half outweighs the other.
+    var artWidth: CGFloat { isSplit ? splitTextWidth : contentWidth }
+    /// Where the split pair starts, centring it on the screen.
+    private var splitLeft: CGFloat {
+        safeArea.leading + horizontalPadding + (contentWidth - (artWidth + Self.splitGap + splitTextWidth)) / 2
+    }
     var artCenter: CGPoint {
         let top = safeArea.top + Self.barHeight
-        let left = safeArea.leading + horizontalPadding
         return isSplit
-            ? CGPoint(x: left + artWidth / 2, y: top + artHeight / 2)
-            : CGPoint(x: left + contentWidth / 2, y: top + artHeight / 2)
+            ? CGPoint(x: splitLeft + artWidth / 2, y: top + artHeight / 2)
+            : CGPoint(x: safeArea.leading + horizontalPadding + contentWidth / 2, y: top + artHeight / 2)
     }
+    /// The intro's hero keeps the whole width beside its card.
+    private var introArtWidth: CGFloat { isSplit ? contentWidth - splitTextWidth - Self.splitGap : contentWidth }
     /// The side of a square that sits well in the art area.
     var artSide: CGFloat { min(artWidth, artHeight - 24, isCompact ? 280 : 360) }
 
@@ -380,7 +397,8 @@ struct WelcomeMetrics {
     var introLogo: (CGFloat, CGPoint) {
         if isSplit {
             let top = safeArea.top + Self.barHeight
-            return (min(400, artWidth * 0.75), CGPoint(x: artCenter.x, y: top + (size.height - Self.barHeight) * 0.42))
+            let x = safeArea.leading + horizontalPadding + introArtWidth / 2
+            return (min(400, introArtWidth * 0.75), CGPoint(x: x, y: top + (size.height - Self.barHeight) * 0.42))
         }
         return (introLogoSize,
                 CGPoint(x: safeArea.leading + size.width / 2,
@@ -410,7 +428,7 @@ struct WelcomeMetrics {
     /// The lockup in the header, between.
     var headerLogo: (CGFloat, CGPoint) {
         (isCompact ? 104 : 120,
-         CGPoint(x: safeArea.leading + size.width / 2, y: safeArea.top + Self.barHeight / 2))
+         CGPoint(x: safeArea.leading + size.width / 2, y: safeArea.top + Self.barControlsCenter))
     }
 }
 
@@ -451,6 +469,7 @@ struct WelcomeStepPage<Art: View, Note: View, Actions: View>: View {
                 }
                 .frame(width: metrics.splitTextWidth)
             }
+            .frame(maxWidth: .infinity)
         } else {
             VStack(spacing: 0) {
                 art.frame(width: metrics.contentWidth, height: metrics.artHeight)
@@ -655,7 +674,7 @@ private struct DesktopArt: View {
     }
 
     private func laptop(_ beat: Beat) -> some View {
-        let width = side * 0.66
+        let width = side * 0.78
         let height = width * 0.64
         let line = max(2, side * 0.01)
         let lidRadius = width * 0.055
