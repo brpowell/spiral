@@ -293,10 +293,11 @@ struct WelcomeView: View {
                 title: "You\u{2019}re all set",
                 message: "Stream your library at home, and download what you want to take on the go."
             ) {
-                // Holds the lockup's place; the lockup itself is drawn over
-                // the whole welcome, at `heroLogo`.
+                // Holds the brandmark's place, at its own height so the gap to
+                // the title matches the other steps; the mark itself is drawn
+                // over the whole welcome, at `heroLogo`.
                 Color.clear
-                    .frame(height: metrics.isSplit ? nil : metrics.heroLogo.0 / SpiralMark.lockupAspect)
+                    .frame(height: metrics.isSplit ? nil : metrics.heroGlyphHeight)
             } note: {
                 if let host = pairing.saved?.hostName {
                     ConnectedChip(hostName: host)
@@ -498,15 +499,23 @@ struct WelcomeMetrics {
 
     /// The lockup as the art, on the last step.
     var heroLogo: (CGFloat, CGPoint) {
-        let width = min(isCompact ? 280 : 440, artWidth * 0.9)
+        let width = heroLogoWidth
         guard !isSplit else { return (width, artCenter) }
         // On the art area's floor when stacked, like every step's graphic,
         // and lifted with the page as a short graphic is (see
         // `WelcomeStepPage`): the lockup is far shorter than its slot.
         let floor = safeArea.top + Self.barHeight + artHeight
-        let height = width / SpiralMark.lockupAspect
+        let height = heroGlyphHeight
         let lift = max(0, artSide - height) / 2
         return (width, CGPoint(x: artCenter.x, y: floor - height / 2 - lift))
+    }
+
+    private var heroLogoWidth: CGFloat { min(isCompact ? 280 : 440, artWidth * 0.9) }
+
+    /// How tall the brandmark stands on the last step: the glyph alone is
+    /// shorter than the lockup's frame.
+    var heroGlyphHeight: CGFloat {
+        heroLogoWidth / SpiralMark.lockupAspect * SpiralMark.glyphBounds.height / SpiralMark.lockupFrame.height
     }
     /// The lockup in the header, between.
     var headerLogo: (CGFloat, CGPoint) {

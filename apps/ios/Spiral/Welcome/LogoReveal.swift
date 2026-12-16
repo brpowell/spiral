@@ -239,10 +239,22 @@ struct LogoRevealView: View, @MainActor Animatable {
 
     var body: some View {
         let markOnly = markOnly, standBeat = standBeat
-        return Canvas { context, size in
-            LogoRevealView.draw(beat: player.beat, markOnly: markOnly, standBeat: standBeat, in: &context, size: size)
-        }
-        .aspectRatio(SpiralMark.lockupFrame.width / SpiralMark.lockupFrame.height, contentMode: .fit)
+        // The canvas reaches a frame's height past the lockup on every side, so
+        // the notes aren't clipped as they spin, flip and hop out of its frame.
+        return Color.clear
+            .aspectRatio(SpiralMark.lockupFrame.width / SpiralMark.lockupFrame.height, contentMode: .fit)
+            .overlay {
+                GeometryReader { geometry in
+                    let lockup = geometry.size, margin = lockup.height
+                    Canvas { context, _ in
+                        context.translateBy(x: margin, y: margin)
+                        LogoRevealView.draw(beat: player.beat, markOnly: markOnly, standBeat: standBeat,
+                                            in: &context, size: lockup)
+                    }
+                    .frame(width: lockup.width + 2 * margin, height: lockup.height + 2 * margin)
+                    .offset(x: -margin, y: -margin)
+                }
+            }
         .accessibilityElement()
         .accessibilityLabel("Spiral")
         .accessibilityAddTraits(.isImage)
