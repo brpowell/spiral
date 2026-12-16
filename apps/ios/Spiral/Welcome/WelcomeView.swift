@@ -27,11 +27,23 @@ struct WelcomeView: View {
     @State private var standStart: Date?
     /// Bumped by a tap on the brandmark to play the dance again.
     @State private var standEncores = 0
+    /// The brandmark's turns on the intro, in degrees, and when each began
+    /// (each sends a ripple out through the rings).
+    @State private var introSpin = 0.0
+    @State private var spinTimes: [Date] = []
 
     /// How long the glyph sits still before the reveal plays.
     static let startDelay: Duration = .seconds(1)
     /// How long the finished lockup holds before it moves.
     static let hold: Duration = .milliseconds(800)
+    /// How long the brandmark rests on the intro before its first turn, and
+    /// between turns.
+    static let firstSpin: Duration = .seconds(0.8)
+    static let spinEvery: Duration = .seconds(8)
+    /// Two full turns, easing in and out (see `IntroOrbits.spin`).
+    static let spinCurve = Animation.timingCurve(
+        IntroOrbits.spin.x1, IntroOrbits.spin.y1, IntroOrbits.spin.x2, IntroOrbits.spin.y2,
+        duration: IntroOrbits.spin.duration)
     /// How long the brandmark rests on the last step before it dances.
     static let standDelay: Duration = .milliseconds(700)
     /// The desktop's dock curve, cubic-bezier(0.22, 1, 0.36, 1).
@@ -62,7 +74,7 @@ struct WelcomeView: View {
             ZStack(alignment: .topLeading) {
                 WelcomeBackground()
                 if revealed && flow.step == .intro {
-                    IntroHero(metrics: metrics, blurb: Self.introBlurb)
+                    IntroHero(metrics: metrics, blurb: Self.introBlurb, spins: spinTimes)
                         .transition(.asymmetric(
                             insertion: .opacity.animation(.easeOut(duration: 0.2).delay(0.05)),
                             removal: .opacity.animation(.easeIn(duration: 0.1))
@@ -108,7 +120,8 @@ struct WelcomeView: View {
         // On the last step only the brandmark comes down, in the middle, and
         // once it has landed it dances.
         return TimelineView(.animation(paused: standStart == nil)) { timeline in
-            LogoRevealView(player: player, markOnly: ready ? 1 : 0, standBeat: standBeat(at: timeline.date))
+            LogoRevealView(player: player, markOnly: ready ? 1 : 0, standBeat: standBeat(at: timeline.date),
+                           spin: introSpin)
         }
         .frame(width: width, height: height)
         // A tap on the brandmark, once it's still, plays the dance again.
@@ -129,6 +142,21 @@ struct WelcomeView: View {
         .position(x: glyphAt.x - glyph, y: glyphAt.y)
         .allowsHitTesting(ready)
         .task(id: ready ? standEncores : -1) { await playStandUp(again: standEncores > 0) }
+        .task(id: revealed && flow.step == .intro) { await spinOnIntro() }
+    }
+
+    /// Turns the brandmark every so often while the intro is up, each turn
+    /// sending a ripple out through the rings.
+    private func spinOnIntro() async {
+        guard revealed, flow.step == .intro, !reduceMotion else { return }
+        var wait = Self.firstSpin
+        while true {
+            try? await Task.sleep(for: wait)
+            guard !Task.isCancelled else { return }
+            spinTimes = spinTimes.suffix(2) + [.now]
+            withAnimation(Self.spinCurve) { introSpin += IntroOrbits.spin.degrees }
+            wait = Self.spinEvery
+        }
     }
 
     /// The dance's beat at `date`, or nil when it isn't playing.
@@ -495,7 +523,7 @@ struct WelcomeMetrics {
         }
         return (introLogoSize,
                 CGPoint(x: safeArea.leading + size.width / 2,
-                        y: safeArea.top + size.height * (isCompact ? 0.30 : 0.34)))
+                        y: safeArea.top + size.height * (isCompact ? 0.26 : 0.31)))
     }
     private var introLogoSize: CGFloat { isCompact ? min(250, contentWidth * 0.78) : 380 }
 
@@ -506,7 +534,7 @@ struct WelcomeMetrics {
     /// `cardAnchor`), so the hero gets room above and the card stays close
     /// under it. It gives way to the bottom of the screen when short of room.
     var introCardTop: CGFloat {
-        let cardAnchor = safeArea.top + size.height * (isCompact ? 0.335 : 0.38)
+        let cardAnchor = safeArea.top + size.height * (isCompact ? 0.295 : 0.35)
         // Allowing the blurb two lines, then a gap.
         return blurbTop(underLogoAt: cardAnchor) + (isCompact ? 50 : 58) + (isCompact ? 40 : 56)
     }
@@ -1415,13 +1443,15 @@ private struct WelcomePreview: View {
 struct IntroHero: View {
     let metrics: WelcomeMetrics
     let blurb: LocalizedStringKey
+    /// When the brandmark began each recent turn.
+    var spins: [Date] = []
 
     var body: some View {
         let (width, center) = metrics.introLogo
         let blurbWidth: CGFloat = metrics.isCompact ? min(320, metrics.contentWidth) : 420
         let blurbTop = metrics.introBlurbTop
         ZStack(alignment: .topLeading) {
-            IntroOrbits(logoWidth: width, compact: metrics.isCompact, isPad: metrics.isPad)
+            IntroOrbits(logoWidth: width, compact: metrics.isCompact, spins: spins)
                 .position(center)
             Text(blurb)
                 .font(Brand.font(metrics.isCompact ? 17 : 20, relativeTo: .body))
@@ -1435,132 +1465,108 @@ struct IntroHero: View {
     }
 }
 
-/// The website hero's rings around the lockup (spiral-powered,
-/// `LandingPage/Hero/hero.css`): eight accent rings, each swelling outward and
-/// fading over 8 s, started 0.85 s apart so they ripple out from the centre.
-/// Above the lockup sit the devices your music reaches, a phone, the computer
-/// and a tablet, with the one you're holding lit up.
+/// Rings around the lockup, after the website hero's (spiral-powered,
+/// `LandingPage/Hero/hero.css`). Each time the brandmark turns it sends a
+/// ripple out: eight accent rings, coming faster as the spin speeds up,
+/// swelling from the mark and fading as they go. With Reduce Motion they rest, faint and still.
 struct IntroOrbits: View {
     let logoWidth: CGFloat
     let compact: Bool
-    var isPad = false
-
-    enum Device: CaseIterable {
-        case phone, computer, tablet
-
-        var symbol: String {
-            switch self {
-            case .phone: "iphone"
-            case .computer: "laptopcomputer"
-            case .tablet: "ipad.landscape"
-            }
-        }
-
-        /// Where it sits on its arc, in degrees (0 is right, 270 straight up).
-        var angle: Double {
-            switch self {
-            case .phone: 215
-            case .computer: 270
-            case .tablet: 325
-            }
-        }
-    }
-
-    /// The device the app is running on.
-    static func current(isPad: Bool) -> Device { isPad ? .tablet : .phone }
+    /// When the brandmark began each recent turn.
+    var spins: [Date] = []
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var start = Date.now
-    @State private var shown = false
-    @State private var floating = false
 
     /// The site's ring diameters, in rem (16 pt), scaled down for the screen.
     private static let diameters: [CGFloat] = [9, 16, 25, 36, 50, 66, 84, 104]
     private var remScale: CGFloat { compact ? 16 * 0.62 : 16 * 0.85 }
-    private static let period: TimeInterval = 8
-    private static let stagger: TimeInterval = 0.85
-    /// `ring-pulse`: (progress, opacity, scale).
-    private static let keyframes: [(Double, Double, Double)] = [
-        (0, 0, 0.92), (0.0625, 0.45, 0.98), (0.25, 0.36, 1.076), (0.4375, 0.26, 1.148),
-        (0.625, 0.16, 1.196), (0.8125, 0.07, 1.22), (1, 0, 1.244),
-    ]
+    /// The brandmark's spin: its timing curve's control points, length and
+    /// angle (two full turns, so it flips over four times).
+    static let spin = (x1: 0.65, y1: 0.0, x2: 0.35, y2: 1.0, duration: 3.0, degrees: 720.0)
+    /// Rings per spin.
+    static let ringCount = 8
+    /// How long each ring travels.
+    static let ringLife: TimeInterval = 7
+
+    /// When, into the spin, each ring sets off. They follow the speed more than
+    /// in step: spaced by the square of how fast the mark turns, so the slow
+    /// start and end send none, and they come closer and closer together as it
+    /// reaches full speed.
+    static let ringTimes: [TimeInterval] = {
+        func curve(_ a: Double, _ b: Double, _ t: Double) -> Double {
+            let u = 1 - t
+            return 3 * u * u * t * a + 3 * u * t * t * b + t * t * t
+        }
+        // Walk the timing curve, adding up speed² over time.
+        let steps = 2000
+        var times = [0.0], build = [0.0]
+        var last = (time: 0.0, angle: 0.0)
+        for step in 1...steps {
+            let t = Double(step) / Double(steps)
+            let now = (time: curve(spin.x1, spin.x2, t) * spin.duration, angle: curve(spin.y1, spin.y2, t))
+            let elapsed = now.time - last.time
+            let speed = elapsed > 0 ? (now.angle - last.angle) / elapsed : 0
+            times.append(now.time)
+            build.append(build[step - 1] + speed * speed * elapsed)
+            last = now
+        }
+        let total = build[steps]
+        return (0..<ringCount).map { ring in
+            let target = (Double(ring) + 0.5) / Double(ringCount) * total
+            return times[build.firstIndex { $0 >= target } ?? steps]
+        }
+    }()
 
     var body: some View {
         let side = (Self.diameters.last ?? 0) * remScale * 1.25
+        // The glyph sits left of the lockup's middle: the ripple starts there.
+        let glyphOffset = -CGFloat(RevealChoreography.startX) * logoWidth / SpiralMark.lockupFrame.width
+        let glyphRadius = 377 * logoWidth / SpiralMark.lockupFrame.width
+        let outer = (Self.diameters.last ?? 0) * remScale / 2
         ZStack {
             RadialGradient(colors: [Brand.accent.opacity(0.13), .clear],
                            center: .center, startRadius: 0, endRadius: logoWidth * 0.9)
                 .frame(width: logoWidth * 1.8, height: logoWidth * 1.8)
-            TimelineView(.animation(paused: reduceMotion)) { context in
+            TimelineView(.animation(paused: reduceMotion || spins.isEmpty)) { context in
                 Canvas { canvas, size in
-                    let center = CGPoint(x: size.width / 2, y: size.height / 2)
-                    let elapsed = context.date.timeIntervalSince(start)
-                    for (index, diameter) in Self.diameters.enumerated() {
-                        let (opacity, scale) = reduceMotion
-                            ? (0.18, 1.0)
-                            : Self.pulse(at: elapsed - Self.stagger * Double(index))
-                        guard opacity > 0 else { continue }
-                        let radius = diameter * remScale / 2 * scale
-                        let ring = Path(ellipseIn: CGRect(x: center.x - radius, y: center.y - radius,
+                    let mid = CGPoint(x: size.width / 2, y: size.height / 2)
+                    func ring(_ center: CGPoint, _ radius: CGFloat, _ opacity: Double) {
+                        let path = Path(ellipseIn: CGRect(x: center.x - radius, y: center.y - radius,
                                                           width: radius * 2, height: radius * 2))
                         // The site's border: the accent at 42%.
-                        canvas.stroke(ring, with: .color(Brand.accent.opacity(0.42 * opacity)), lineWidth: 1.5)
+                        canvas.stroke(path, with: .color(Brand.accent.opacity(0.42 * opacity)), lineWidth: 1.5)
+                    }
+                    if reduceMotion {
+                        for diameter in Self.diameters { ring(mid, diameter * remScale / 2, 0.18) }
+                        return
+                    }
+                    let origin = CGPoint(x: mid.x + glyphOffset, y: mid.y)
+                    for spin in spins {
+                        for (index, time) in Self.ringTimes.enumerated() {
+                            let age = context.date.timeIntervalSince(spin) - time
+                            guard let (grow, opacity) = Self.ripple(at: age) else { continue }
+                            let fade = 1 - 0.06 * Double(index)
+                            ring(origin, glyphRadius + (outer - glyphRadius) * grow, opacity * fade)
+                        }
                     }
                 }
             }
             .frame(width: side, height: side)
-            devices(radius: 0.62 * logoWidth)
         }
         .frame(width: side, height: side)
-        .onAppear {
-            start = .now
-            shown = true
-            guard !reduceMotion else { return }
-            withAnimation(.easeInOut(duration: 3.2).repeatForever(autoreverses: true)) { floating = true }
-        }
+        .accessibilityHidden(true)
     }
 
-    private func devices(radius: CGFloat) -> some View {
-        let current = Self.current(isPad: isPad)
-        return ZStack {
-            ForEach(Array(Device.allCases.enumerated()), id: \.offset) { index, device in
-                let radians = device.angle * .pi / 180
-                bubble(device, lit: device == current)
-                    .offset(x: cos(radians) * radius, y: sin(radians) * radius)
-                    .offset(y: floating ? (index == 1 ? -3 : 3) : 0)
-                    .scaleEffect(shown ? 1 : 0.6)
-                    .opacity(shown ? 1 : 0)
-                    .animation(.spring(response: 0.5, dampingFraction: 0.7).delay(0.35 + 0.1 * Double(index)),
-                               value: shown)
-            }
-        }
-    }
-
-    private func bubble(_ device: Device, lit: Bool) -> some View {
-        // The same size as the others; only its colour sets it apart.
-        let side: CGFloat = compact ? 40 : 48
-        return Image(systemName: device.symbol)
-            .font(.system(size: side * 0.42, weight: .medium))
-            .foregroundStyle(lit ? Brand.accent.opacity(0.9) : Brand.textSecondary)
-            .frame(width: side, height: side)
-            .background(lit ? Brand.accent.opacity(0.09) : Brand.surfaceRaised, in: Circle())
-            .overlay(Circle().strokeBorder(lit ? Brand.accent.opacity(0.32) : Brand.border))
-            .background(Circle().fill(Brand.background).padding(-4))
-            // A faint glow, just enough to catch the eye.
-            .shadow(color: lit ? Brand.accent.opacity(0.18) : .clear, radius: 8)
-            .accessibilityHidden(true)
-    }
-
-    /// A ring's opacity and scale `time` seconds into its loop; hidden before
-    /// its first start, like the site's delayed animation.
-    static func pulse(at time: TimeInterval) -> (Double, Double) {
-        guard time >= 0 else { return (0, 1) }
-        let progress = time.truncatingRemainder(dividingBy: period) / period
-        for (from, to) in zip(keyframes, keyframes.dropFirst()) where progress <= to.0 {
-            let t = (progress - from.0) / (to.0 - from.0)
-            return (from.1 + (to.1 - from.1) * t, from.2 + (to.2 - from.2) * t)
-        }
-        return (0, keyframes.last!.2)
+    /// A ring `age` seconds after it set off: how far it has grown (0 at the
+    /// mark, 1 at the outermost ring) and its opacity; nil before or after.
+    static func ripple(at age: TimeInterval) -> (Double, Double)? {
+        guard age >= 0, age <= ringLife else { return nil }
+        let t = age / ringLife
+        // Slowing as it spreads, so it settles round the mark for a while.
+        let grow = 1 - pow(1 - t, 2.2)
+        // Up quickly, holding most of its strength, then fading late.
+        let opacity = min(1, t / 0.04) * (1 - pow(t, 2.4))
+        return (grow, opacity)
     }
 }
 

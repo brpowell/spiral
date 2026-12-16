@@ -211,17 +211,23 @@ final class LaunchScreenTests: XCTestCase {
         XCTAssertTrue(WelcomeView.swipeGoesBack(translation: 50, predicted: 300), "A flick")
     }
 
-    func testTheIntroRingsPulseLikeTheWebsite() {
-        XCTAssertEqual(IntroOrbits.pulse(at: -1).0, 0, "Hidden before its first start")
-        XCTAssertEqual(IntroOrbits.pulse(at: 0.5).0, 0.45, accuracy: 0.001, "Brightest 6.25% in")
-        XCTAssertEqual(IntroOrbits.pulse(at: 0.5).1, 0.98, accuracy: 0.001)
-        XCTAssertEqual(IntroOrbits.pulse(at: 7.999).0, 0, accuracy: 0.001, "Gone by the end")
-        XCTAssertEqual(IntroOrbits.pulse(at: 8.5).0, 0.45, accuracy: 0.001, "And round again")
-    }
-
-    func testTheIntroLightsUpTheDeviceItIsOn() {
-        XCTAssertEqual(IntroOrbits.current(isPad: false), .phone)
-        XCTAssertEqual(IntroOrbits.current(isPad: true), .tablet)
+    func testARippleSpreadsAndFadesAfterATurn() {
+        XCTAssertNil(IntroOrbits.ripple(at: -0.1), "Not before it sets off")
+        XCTAssertNil(IntroOrbits.ripple(at: IntroOrbits.ringLife + 0.1), "Gone once spread")
+        let early = IntroOrbits.ripple(at: 0.3)!, late = IntroOrbits.ripple(at: 2.5)!
+        XCTAssertLessThan(early.0, late.0, "It grows outward")
+        XCTAssertGreaterThan(early.1, late.1, "And fades as it goes")
+        XCTAssertEqual(IntroOrbits.ripple(at: IntroOrbits.ringLife)!.1, 0, accuracy: 1e-9)
+        XCTAssertGreaterThan(IntroOrbits.ripple(at: IntroOrbits.ringLife / 2)!.1, 0.5, "It lingers before fading")
+        let times = IntroOrbits.ringTimes
+        XCTAssertEqual(times.count, 8)
+        XCTAssertEqual(times.first! + times.last!, IntroOrbits.spin.duration, accuracy: 0.01,
+                       "Spread evenly either side of halfway")
+        XCTAssertLessThan(times.last!, IntroOrbits.spin.duration, "Every ring sets off while it turns")
+        let gaps = zip(times, times.dropFirst()).map { $1 - $0 }
+        XCTAssertGreaterThan(gaps.min()!, 0.06, "Rings come a beat apart, not all at once")
+        XCTAssertGreaterThan(gaps.first!, 2 * gaps[gaps.count / 2], "Sparse at the start, dense at full speed")
+        XCTAssertGreaterThan(times.first!, IntroOrbits.spin.duration * 0.25, "None while it eases off")
     }
 
     func testTheIntroLogoHasTheLaunchImageSizes() {

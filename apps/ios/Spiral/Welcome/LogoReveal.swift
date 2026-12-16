@@ -231,14 +231,17 @@ struct LogoRevealView: View, @MainActor Animatable {
     var markOnly: Double = 0
     /// The beat of the Stand-up dance to show, for the mark alone; nil for none.
     var standBeat: Double?
+    /// Extra turn for the glyph, in degrees; a multiple of 180 looks at rest.
+    /// The glyph passes behind the word as it turns.
+    var spin: Double = 0
 
-    var animatableData: Double {
-        get { markOnly }
-        set { markOnly = newValue }
+    var animatableData: AnimatablePair<Double, Double> {
+        get { AnimatablePair(markOnly, spin) }
+        set { (markOnly, spin) = (newValue.first, newValue.second) }
     }
 
     var body: some View {
-        let markOnly = markOnly, standBeat = standBeat
+        let markOnly = markOnly, standBeat = standBeat, spin = spin
         // The canvas reaches a frame's height past the lockup on every side, so
         // the notes aren't clipped as they spin, flip and hop out of its frame.
         return Color.clear
@@ -249,7 +252,7 @@ struct LogoRevealView: View, @MainActor Animatable {
                     Canvas { context, _ in
                         context.translateBy(x: margin, y: margin)
                         LogoRevealView.draw(beat: player.beat, markOnly: markOnly, standBeat: standBeat,
-                                            in: &context, size: lockup)
+                                            spin: spin, in: &context, size: lockup)
                     }
                     .frame(width: lockup.width + 2 * margin, height: lockup.height + 2 * margin)
                     .offset(x: -margin, y: -margin)
@@ -260,7 +263,7 @@ struct LogoRevealView: View, @MainActor Animatable {
         .accessibilityAddTraits(.isImage)
     }
 
-    static func draw(beat: Double, markOnly: Double = 0, standBeat: Double? = nil,
+    static func draw(beat: Double, markOnly: Double = 0, standBeat: Double? = nil, spin: Double = 0,
                      in context: inout GraphicsContext, size: CGSize) {
         let frame = SpiralMark.lockupFrame
         let fit = min(size.width / frame.width, size.height / frame.height)
@@ -288,6 +291,8 @@ struct LogoRevealView: View, @MainActor Animatable {
         let c = SpiralMark.center
         let radians = pose.rotation * .pi / 180
 
+        let turn = standBeat == nil ? spin : 0
+
         // The wordmark, shown only right of the gliding glyph's edge.
         var word = context
         word.opacity = 1 - markOnly
@@ -296,14 +301,13 @@ struct LogoRevealView: View, @MainActor Animatable {
         word.clip(to: Path(CGRect(x: edge, y: -2000, width: 8000, height: 8000)))
         let wordShift = -(SpiralMark.wordRight - (c.x + 190)) * (1 - pose.word)
         word.translateBy(x: SpiralMark.wordOffset.width + wordShift, y: SpiralMark.wordOffset.height)
-        word.fill(SpiralMark.wordmark, with: ink)
 
         var slide = context
         slide.translateBy(x: pose.x + stand.x, y: stand.y)
 
         var whole = slide
         whole.translateBy(x: c.x, y: c.y)
-        whole.rotate(by: .degrees(pose.rotation))
+        whole.rotate(by: .degrees(pose.rotation + turn))
         whole.scaleBy(x: pose.scale, y: pose.scale)
         whole.translateBy(x: -c.x, y: -c.y)
 
@@ -328,6 +332,9 @@ struct LogoRevealView: View, @MainActor Animatable {
              rotation: pose.rotationA, head: SpiralMark.headA)
         note(SpiralMark.noteBBody, SpiralMark.noteBAccent, dir: CGVector(dx: -dirA.dx, dy: -dirA.dy),
              hop: pose.hopB, sway: stand.swayB, rotation: pose.rotationB, head: SpiralMark.headB)
+
+        // The word goes over the glyph, so a turning glyph passes behind it.
+        word.fill(SpiralMark.wordmark, with: ink)
 
         // The split's pop: a faint glow, a thin ring and six sparks.
         if let x = RevealChoreography.popProgress(at: beat) {
