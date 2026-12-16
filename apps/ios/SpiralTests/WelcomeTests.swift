@@ -265,3 +265,36 @@ final class RevealHapticsTests: XCTestCase {
         }
     }
 }
+
+final class StandUpTests: XCTestCase {
+    func testStartsAndEndsAtRest() {
+        XCTAssertEqual(StandUpChoreography.pose(at: 0), .rest)
+        let end = StandUpChoreography.pose(at: StandUpChoreography.end)
+        for value in [end.x, end.y, end.swayA, end.hopA, end.rotationA, end.swayB, end.hopB, end.rotationB] {
+            XCTAssertEqual(value, 0, accuracy: 1e-6)
+        }
+        XCTAssertEqual(end.scale, 1, accuracy: 1e-9)
+    }
+
+    func testBothNotesStandUprightBeforeTheJumps() {
+        let pose = StandUpChoreography.pose(at: StandUpChoreography.hopsFrom - 0.2)
+        XCTAssertEqual(pose.rotationA, 360 + StandUpChoreography.standA, accuracy: 1e-6)
+        XCTAssertEqual(pose.rotationB, StandUpChoreography.standB, accuracy: 1e-6)
+        XCTAssertEqual(pose.scale, StandUpChoreography.standingScale, accuracy: 1e-9)
+    }
+
+    func testJumpsLeftLeaningBackThenRightLeaningForward() {
+        let h = StandUpChoreography.hopsFrom, jump = StandUpChoreography.jump
+        let left = StandUpChoreography.pose(at: h + 0.75)
+        XCTAssertEqual(left.swayB, -jump, accuracy: 1e-6)
+        XCTAssertLessThan(left.rotationB, StandUpChoreography.standB)
+        let right = StandUpChoreography.pose(at: h + 2.25)
+        XCTAssertEqual(right.swayB, jump, accuracy: 1e-6)
+        XCTAssertGreaterThan(right.rotationB, StandUpChoreography.standB)
+    }
+
+    func testLastsSevenAndAHalfBeats() {
+        XCTAssertEqual(StandUpChoreography.end, 7.4, accuracy: 1e-9)
+        XCTAssertEqual(StandUpChoreography.duration, 2.96, accuracy: 1e-9)
+    }
+}

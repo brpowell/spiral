@@ -22,11 +22,18 @@ struct WelcomeView: View {
     @State private var backPull: CGFloat = 0
     /// Bumped to start the scanner afresh after a failed code.
     @State private var scanAttempt = 0
+    /// When the brandmark's Stand-up dance started on the last step; nil when
+    /// it isn't playing.
+    @State private var standStart: Date?
+    /// Bumped by a tap on the brandmark to play the dance again.
+    @State private var standEncores = 0
 
     /// How long the glyph sits still before the reveal plays.
     static let startDelay: Duration = .seconds(1)
     /// How long the finished lockup holds before it moves.
     static let hold: Duration = .milliseconds(800)
+    /// How long the brandmark rests on the last step before it dances.
+    static let standDelay: Duration = .milliseconds(700)
     /// The desktop's dock curve, cubic-bezier(0.22, 1, 0.36, 1).
     static let dock = Animation.timingCurve(0.22, 1, 0.36, 1, duration: 0.8)
     /// Moving between steps: a quick, snappy spring (it also carries the
@@ -86,14 +93,65 @@ struct WelcomeView: View {
     private func logo(_ metrics: WelcomeMetrics) -> some View {
         let width = metrics.introLogoWidth
         let height = width / SpiralMark.lockupAspect
+        let ready = revealed && flow.step == .ready
         let target = !revealed ? (metrics.introLogoWidth, metrics.screenCenter)
             : flow.step == .intro ? metrics.introLogo
             : Self.isHero(flow.step) ? metrics.heroLogo : metrics.headerLogo
-        return LogoRevealView(player: player)
-            .frame(width: width, height: height)
-            .scaleEffect(target.0 / width)
-            .position(target.1)
-            .allowsHitTesting(false)
+        // The glyph leads: the logo scales about the glyph and is placed by
+        // where the glyph should be, so it glides in a straight line between
+        // spots while the word comes and goes beside it. On the last step the
+        // glyph alone sits in the middle.
+        let glyph = CGFloat(-RevealChoreography.startX) * width / SpiralMark.lockupFrame.width
+        let scale = target.0 / width
+        let glyphAt = ready ? target.1 : CGPoint(x: target.1.x + glyph * scale, y: target.1.y)
+        let anchor = UnitPoint(x: 0.5 + glyph / width, y: 0.5)
+        // On the last step only the brandmark comes down, in the middle, and
+        // once it has landed it dances.
+        return TimelineView(.animation(paused: standStart == nil)) { timeline in
+            LogoRevealView(player: player, markOnly: ready ? 1 : 0, standBeat: standBeat(at: timeline.date))
+        }
+        .frame(width: width, height: height)
+        // A tap on the brandmark, once it's still, plays the dance again.
+        .overlay {
+            if ready && !reduceMotion {
+                Color.clear
+                    .frame(width: height * 1.6, height: height * 1.6)
+                    .contentShape(Circle())
+                    .offset(x: glyph)
+                    .onTapGesture { if standStart == nil { standEncores += 1 } }
+                    #if DEBUG
+                    // Debug builds: a long press replays the move here from scanning.
+                    .onLongPressGesture { replayArrival() }
+                    #endif
+            }
+        }
+        .scaleEffect(scale, anchor: anchor)
+        .position(x: glyphAt.x - glyph, y: glyphAt.y)
+        .allowsHitTesting(ready)
+        .task(id: ready ? standEncores : -1) { await playStandUp(again: standEncores > 0) }
+    }
+
+    /// The dance's beat at `date`, or nil when it isn't playing.
+    private func standBeat(at date: Date) -> Double? {
+        guard let standStart else { return nil }
+        let beat = date.timeIntervalSince(standStart) / RevealChoreography.secondsPerBeat
+        return min(max(0, beat), StandUpChoreography.end)
+    }
+
+    /// Plays Stand-up once, after the mark has landed on the last step, and
+    /// again straight away on a tap.
+    private func playStandUp(again: Bool) async {
+        standStart = nil
+        guard revealed, flow.step == .ready, !reduceMotion else {
+            standEncores = 0
+            return
+        }
+        if !again { try? await Task.sleep(for: Self.standDelay) }
+        guard !Task.isCancelled else { return }
+        standStart = .now
+        try? await Task.sleep(for: .seconds(StandUpChoreography.duration))
+        guard !Task.isCancelled else { return }
+        standStart = nil
     }
 
     /// Steps where the lockup is the art.
@@ -235,7 +293,10 @@ struct WelcomeView: View {
                 title: "You\u{2019}re all set",
                 message: "Stream your library at home, and download what you want to take on the go."
             ) {
+                // Holds the lockup's place; the lockup itself is drawn over
+                // the whole welcome, at `heroLogo`.
                 Color.clear
+                    .frame(height: metrics.isSplit ? nil : metrics.heroLogo.0 / SpiralMark.lockupAspect)
             } note: {
                 if let host = pairing.saved?.hostName {
                     ConnectedChip(hostName: host)
@@ -274,6 +335,18 @@ struct WelcomeView: View {
             navigate { flow.paired() }
         }
     }
+
+    #if DEBUG
+    /// Debug only: back to scanning, then on to the last step again, as when
+    /// pairing finishes.
+    private func replayArrival() {
+        navigate(forward: false) { flow.replayFromScan() }
+        Task {
+            try? await Task.sleep(for: .seconds(1.2))
+            navigate { flow.paired() }
+        }
+    }
+    #endif
 
     // MARK: Back swipe
 
@@ -427,9 +500,13 @@ struct WelcomeMetrics {
     var heroLogo: (CGFloat, CGPoint) {
         let width = min(isCompact ? 280 : 440, artWidth * 0.9)
         guard !isSplit else { return (width, artCenter) }
-        // On the art area's floor when stacked, like every step's graphic.
+        // On the art area's floor when stacked, like every step's graphic,
+        // and lifted with the page as a short graphic is (see
+        // `WelcomeStepPage`): the lockup is far shorter than its slot.
         let floor = safeArea.top + Self.barHeight + artHeight
-        return (width, CGPoint(x: artCenter.x, y: floor - width / SpiralMark.lockupAspect / 2))
+        let height = width / SpiralMark.lockupAspect
+        let lift = max(0, artSide - height) / 2
+        return (width, CGPoint(x: artCenter.x, y: floor - height / 2 - lift))
     }
     /// The lockup in the header, between.
     var headerLogo: (CGFloat, CGPoint) {

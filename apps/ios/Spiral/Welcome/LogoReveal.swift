@@ -224,12 +224,23 @@ private final class DisplayLinkTarget: NSObject {
 }
 
 /// Draws the reveal at the player's beat, fitted to the lockup's frame.
-struct LogoRevealView: View {
+/// `markOnly` takes the word back: at 1 it has tucked away behind the glyph
+/// and faded out, and the glyph stays in its place.
+struct LogoRevealView: View, @MainActor Animatable {
     let player: RevealPlayer
+    var markOnly: Double = 0
+    /// The beat of the Stand-up dance to show, for the mark alone; nil for none.
+    var standBeat: Double?
+
+    var animatableData: Double {
+        get { markOnly }
+        set { markOnly = newValue }
+    }
 
     var body: some View {
-        Canvas { context, size in
-            LogoRevealView.draw(beat: player.beat, in: &context, size: size)
+        let markOnly = markOnly, standBeat = standBeat
+        return Canvas { context, size in
+            LogoRevealView.draw(beat: player.beat, markOnly: markOnly, standBeat: standBeat, in: &context, size: size)
         }
         .aspectRatio(SpiralMark.lockupFrame.width / SpiralMark.lockupFrame.height, contentMode: .fit)
         .accessibilityElement()
@@ -237,14 +248,29 @@ struct LogoRevealView: View {
         .accessibilityAddTraits(.isImage)
     }
 
-    static func draw(beat: Double, in context: inout GraphicsContext, size: CGSize) {
+    static func draw(beat: Double, markOnly: Double = 0, standBeat: Double? = nil,
+                     in context: inout GraphicsContext, size: CGSize) {
         let frame = SpiralMark.lockupFrame
         let fit = min(size.width / frame.width, size.height / frame.height)
         context.translateBy(x: (size.width - frame.width * fit) / 2, y: (size.height - frame.height * fit) / 2)
         context.scaleBy(x: fit, y: fit)
         context.translateBy(x: -frame.minX, y: -frame.minY)
 
-        let pose = RevealChoreography.pose(at: beat)
+        var pose = RevealChoreography.pose(at: beat)
+        pose.word *= 1 - markOnly
+        // Stand-up takes over the glyph once the reveal's done: upright, which
+        // looks the same as the reveal's half turn, as each note is the other
+        // turned half way round.
+        let stand = standBeat.map(StandUpChoreography.pose(at:)) ?? .rest
+        if standBeat != nil {
+            pose.rotation = 0
+            pose.scale = stand.scale
+            pose.spread = 0
+            pose.hopA = stand.hopA
+            pose.hopB = stand.hopB
+            pose.rotationA = stand.rotationA
+            pose.rotationB = stand.rotationB
+        }
         let ink = GraphicsContext.Shading.color(SpiralMark.ink)
         let accent = GraphicsContext.Shading.color(SpiralMark.accent)
         let c = SpiralMark.center
@@ -252,6 +278,7 @@ struct LogoRevealView: View {
 
         // The wordmark, shown only right of the gliding glyph's edge.
         var word = context
+        word.opacity = 1 - markOnly
         let half = (190 * abs(cos(radians)) + 95 * abs(sin(radians))) * pose.scale
         let edge = pose.x + c.x + half + RevealChoreography.wordTuck
         word.clip(to: Path(CGRect(x: edge, y: -2000, width: 8000, height: 8000)))
@@ -260,7 +287,7 @@ struct LogoRevealView: View {
         word.fill(SpiralMark.wordmark, with: ink)
 
         var slide = context
-        slide.translateBy(x: pose.x, y: 0)
+        slide.translateBy(x: pose.x + stand.x, y: stand.y)
 
         var whole = slide
         whole.translateBy(x: c.x, y: c.y)
@@ -273,9 +300,11 @@ struct LogoRevealView: View {
         let axis = CGVector(dx: SpiralMark.headA.x - c.x, dy: SpiralMark.headA.y - c.y)
         let length = hypot(axis.dx, axis.dy)
         let dirA = CGVector(dx: axis.dx / length, dy: axis.dy / length)
-        func note(_ body: Path, _ accentPath: Path, dir: CGVector, hop: Double, rotation: Double, head: CGPoint) {
+        func note(_ body: Path, _ accentPath: Path, dir: CGVector, hop: Double, sway: Double = 0,
+                  rotation: Double, head: CGPoint) {
             var g = whole
-            g.translateBy(x: dir.dx * pose.spread + hop * sin(radians), y: dir.dy * pose.spread + hop * cos(radians))
+            g.translateBy(x: dir.dx * pose.spread + sway * cos(radians) + hop * sin(radians),
+                          y: dir.dy * pose.spread - sway * sin(radians) + hop * cos(radians))
             g.translateBy(x: head.x, y: head.y)
             g.rotate(by: .degrees(rotation))
             g.translateBy(x: -head.x, y: -head.y)
@@ -283,10 +312,10 @@ struct LogoRevealView: View {
             g.clip(to: body)
             g.fill(accentPath, with: accent, style: FillStyle(eoFill: true))
         }
-        note(SpiralMark.noteABody, SpiralMark.noteAAccent, dir: dirA, hop: pose.hopA,
+        note(SpiralMark.noteABody, SpiralMark.noteAAccent, dir: dirA, hop: pose.hopA, sway: stand.swayA,
              rotation: pose.rotationA, head: SpiralMark.headA)
         note(SpiralMark.noteBBody, SpiralMark.noteBAccent, dir: CGVector(dx: -dirA.dx, dy: -dirA.dy),
-             hop: pose.hopB, rotation: pose.rotationB, head: SpiralMark.headB)
+             hop: pose.hopB, sway: stand.swayB, rotation: pose.rotationB, head: SpiralMark.headB)
 
         // The split's pop: a faint glow, a thin ring and six sparks.
         if let x = RevealChoreography.popProgress(at: beat) {

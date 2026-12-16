@@ -89,6 +89,15 @@ final class WelcomeFlow {
         history = [.ready]
     }
 
+    #if DEBUG
+    /// Debug only: from the last step back to scanning, to watch the move to
+    /// the last step again.
+    func replayFromScan() {
+        guard step == .ready else { return }
+        history = [.intro, .scan]
+    }
+    #endif
+
     func back() {
         guard canGoBack else { return }
         history.removeLast()
