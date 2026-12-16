@@ -257,7 +257,7 @@ struct WelcomeView: View {
                 title: "Pair your computer",
                 message: "Scan the QR code in the desktop app to link your library to this device."
             ) {
-                ScanArt(pairing: pairing, attempt: scanAttempt, side: metrics.artSide) {
+                ScanArt(pairing: pairing, attempt: scanAttempt, side: metrics.scanSide) {
                     pairing.clearFailure()
                     scanAttempt += 1
                 }
@@ -467,6 +467,9 @@ struct WelcomeMetrics {
     var graphicGap: CGFloat { isCompact ? 36 : 48 }
     /// The side of a square that sits well in the art area.
     var artSide: CGFloat { min(artWidth, artHeight - 24, isCompact ? 280 : 360) }
+    /// The scanner, a little under the full art size: at full size its solid
+    /// bezel outweighs the lighter art on the other steps.
+    var scanSide: CGFloat { (artSide * 0.85).rounded() }
 
     /// The lockup on the intro: high, with the blurb under it and the orbits
     /// around it; on the left when split.

@@ -227,6 +227,7 @@ final class LaunchScreenTests: XCTestCase {
     func testTheIntroLogoHasTheLaunchImageSizes() {
         let phone = WelcomeMetrics(size: CGSize(width: 402, height: 778), safeArea: EdgeInsets())
         XCTAssertEqual(phone.heroLogo.0, phone.introLogoWidth, "On iPhone the lockup slides up without resizing")
+        XCTAssertEqual(phone.scanSide, (phone.artSide * 0.85).rounded(), "The scanner sits a little under the art size")
         // The last step's slot is the brandmark's own height, not the lockup's,
         // so its gap to the title matches the other steps.
         XCTAssertLessThan(phone.heroGlyphHeight, phone.heroLogo.0 / SpiralMark.lockupAspect)
