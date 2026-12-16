@@ -226,8 +226,10 @@ final class LaunchScreenTests: XCTestCase {
 
     func testTheIntroLogoHasTheLaunchImageSizes() {
         let phone = WelcomeMetrics(size: CGSize(width: 402, height: 778), safeArea: EdgeInsets())
-        XCTAssertEqual(phone.heroLogo.0, phone.introLogoWidth, "On iPhone the lockup slides up without resizing")
-        XCTAssertEqual(phone.scanSide, (phone.artSide * 0.85).rounded(), "The scanner sits a little under the art size")
+        XCTAssertEqual(phone.heroGlyphHeight, (phone.artSide * 0.65).rounded(), "The brandmark carries most of the art size")
+        XCTAssertGreaterThan(phone.heroLift, 0, "The last step rises a little above the shared line")
+        XCTAssertLessThanOrEqual(phone.scanSide, phone.artSide, "The scanner never outgrows the art")
+        XCTAssertLessThanOrEqual(phone.scanSide, 238, "The scanner sits a little under the full art size")
         // The last step's slot is the brandmark's own height, not the lockup's,
         // so its gap to the title matches the other steps.
         XCTAssertLessThan(phone.heroGlyphHeight, phone.heroLogo.0 / SpiralMark.lockupAspect)
@@ -302,5 +304,30 @@ final class StandUpTests: XCTestCase {
     func testLastsSevenAndAHalfBeats() {
         XCTAssertEqual(StandUpChoreography.end, 7.4, accuracy: 1e-9)
         XCTAssertEqual(StandUpChoreography.duration, 2.96, accuracy: 1e-9)
+    }
+}
+
+final class WelcomeHeadingTests: XCTestCase {
+    /// The heading's first line sits at the optical centre, and the graphic's
+    /// slot ends one graphic gap above it.
+    func testHeadingSitsAtTheOpticalCentre() {
+        let inset = EdgeInsets(top: 62, leading: 0, bottom: 34, trailing: 0)
+        let phone = WelcomeMetrics(size: CGSize(width: 402, height: 778), safeArea: inset)
+        XCTAssertEqual(phone.headingCenter, 874 * 0.44, accuracy: 1e-9)
+        let headingTop = 62 + WelcomeMetrics.barHeight + phone.artHeight + phone.graphicGap
+        XCTAssertEqual(headingTop, phone.headingCenter - 18, accuracy: 1e-9)
+        XCTAssertLessThanOrEqual(phone.artSide, phone.artHeight)
+
+        let pad = WelcomeMetrics(size: CGSize(width: 834, height: 1166),
+                                 safeArea: EdgeInsets(top: 24, leading: 0, bottom: 20, trailing: 0), isPad: true)
+        XCTAssertEqual(pad.headingCenter, 1210 * 0.45, accuracy: 1e-9)
+        XCTAssertEqual(pad.artSide, 360, "A tall iPad keeps the full-size art")
+    }
+
+    func testSmallPhonesShrinkTheGraphicToKeepTheHeadingInPlace() {
+        let se = WelcomeMetrics(size: CGSize(width: 375, height: 647),
+                                safeArea: EdgeInsets(top: 20, leading: 0, bottom: 0, trailing: 0))
+        XCTAssertLessThan(se.artSide, 280)
+        XCTAssertGreaterThan(se.artSide, 120)
     }
 }

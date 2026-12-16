@@ -291,7 +291,8 @@ struct WelcomeView: View {
             WelcomeStepPage(
                 metrics: metrics,
                 title: "You\u{2019}re all set",
-                message: "Stream your library at home, and download what you want to take on the go."
+                message: "Stream your library at home, and download what you want to take on the go.",
+                lift: metrics.heroLift
             ) {
                 // Holds the brandmark's place, at its own height so the gap to
                 // the title matches the other steps; the mark itself is drawn
@@ -444,8 +445,20 @@ struct WelcomeMetrics {
 
     // The art area: above the text when stacked, beside it when split.
 
+    /// Stacked, every step's heading sits at the same height: its first
+    /// line's middle at the screen's optical centre, a little above the
+    /// middle, so reading starts where the eye rests. The graphic takes the
+    /// room above it; the message and buttons follow below.
+    var headingCenter: CGFloat {
+        (safeArea.top + size.height + safeArea.bottom) * (isCompact ? 0.44 : 0.45)
+    }
+    /// Half the heading's first line, from its top to its middle.
+    private var headingHalfLine: CGFloat { isCompact ? 18 : 22 }
+
     var artHeight: CGFloat {
-        isSplit ? size.height - Self.barHeight : min(size.height * (isCompact ? 0.38 : 0.42), 480)
+        if isSplit { return size.height - Self.barHeight }
+        let headingTop = headingCenter - headingHalfLine
+        return max(0, headingTop - graphicGap - safeArea.top - Self.barHeight)
     }
     var splitTextWidth: CGFloat { min(440, contentWidth * 0.45) }
     /// When split, the art gets a column as wide as the text's, and the two
@@ -466,10 +479,10 @@ struct WelcomeMetrics {
     /// Between a step's graphic and its heading when stacked.
     var graphicGap: CGFloat { isCompact ? 36 : 48 }
     /// The side of a square that sits well in the art area.
-    var artSide: CGFloat { min(artWidth, artHeight - 24, isCompact ? 280 : 360) }
-    /// The scanner, a little under the full art size: at full size its solid
-    /// bezel outweighs the lighter art on the other steps.
-    var scanSide: CGFloat { (artSide * 0.85).rounded() }
+    var artSide: CGFloat { min(artWidth, artHeight - 20, isCompact ? 280 : 360) }
+    /// The scanner, a little under the full art size where there's room: at
+    /// full size its solid bezel outweighs the lighter art on the other steps.
+    var scanSide: CGFloat { min(artSide, ((isCompact ? 280 : 360) * 0.85).rounded()) }
 
     /// The lockup on the intro: high, with the blurb under it and the orbits
     /// around it; on the left when split.
@@ -504,22 +517,29 @@ struct WelcomeMetrics {
     var heroLogo: (CGFloat, CGPoint) {
         let width = heroLogoWidth
         guard !isSplit else { return (width, artCenter) }
-        // On the art area's floor when stacked, like every step's graphic,
-        // and lifted with the page as a short graphic is (see
-        // `WelcomeStepPage`): the lockup is far shorter than its slot.
-        let floor = safeArea.top + Self.barHeight + artHeight
-        let height = heroGlyphHeight
-        let lift = max(0, artSide - height) / 2
-        return (width, CGPoint(x: artCenter.x, y: floor - height / 2 - lift))
+        // On the art area's floor when stacked, like every step's graphic:
+        // just above the heading, lifted with it.
+        let floor = safeArea.top + Self.barHeight + artHeight - heroLift
+        return (width, CGPoint(x: artCenter.x, y: floor - heroGlyphHeight / 2))
     }
 
-    private var heroLogoWidth: CGFloat { min(isCompact ? 280 : 440, artWidth * 0.9) }
+    /// The glyph's share of the lockup's frame height.
+    private static let glyphShare = SpiralMark.glyphBounds.height / SpiralMark.lockupFrame.height
 
-    /// How tall the brandmark stands on the last step: the glyph alone is
-    /// shorter than the lockup's frame.
+    /// The lockup's width that gives the brandmark its height on the last step.
+    private var heroLogoWidth: CGFloat {
+        isSplit ? min(440, artWidth * 0.9) : heroGlyphHeight / Self.glyphShare * SpiralMark.lockupAspect
+    }
+
+    /// How tall the brandmark stands on the last step: stacked, most of the
+    /// art size, so it carries about the weight of the other steps' graphics.
     var heroGlyphHeight: CGFloat {
-        heroLogoWidth / SpiralMark.lockupAspect * SpiralMark.glyphBounds.height / SpiralMark.lockupFrame.height
+        isSplit ? heroLogoWidth / SpiralMark.lockupAspect * Self.glyphShare : (artSide * 0.65).rounded()
     }
+
+    /// How far the last step's heading sits above the others': its
+    /// connected chip makes it heavier below, so it rises a little to match.
+    var heroLift: CGFloat { isSplit ? 0 : (isCompact ? 16 : 24) }
     /// The lockup in the header, between.
     var headerLogo: (CGFloat, CGPoint) {
         (isCompact ? 104 : 120,
@@ -533,15 +553,15 @@ struct WelcomeStepPage<Art: View, Note: View, Actions: View>: View {
     var lead: LocalizedStringKey?
     let title: LocalizedStringKey
     var message: LocalizedStringKey?
+    /// Raises the heading (and all with it) above the shared line.
+    var lift: CGFloat = 0
     @ViewBuilder let art: Art
     @ViewBuilder var note: Note
     @ViewBuilder var actions: Actions
-    /// How far a graphic falls short of the square slot made for it.
-    @State private var artShortfall: CGFloat = 0
 
     init(
         metrics: WelcomeMetrics, lead: LocalizedStringKey? = nil,
-        title: LocalizedStringKey, message: LocalizedStringKey? = nil,
+        title: LocalizedStringKey, message: LocalizedStringKey? = nil, lift: CGFloat = 0,
         @ViewBuilder art: () -> Art, @ViewBuilder note: () -> Note,
         @ViewBuilder actions: () -> Actions
     ) {
@@ -549,6 +569,7 @@ struct WelcomeStepPage<Art: View, Note: View, Actions: View>: View {
         self.lead = lead
         self.title = title
         self.message = message
+        self.lift = lift
         self.art = art()
         self.note = note()
         self.actions = actions()
@@ -571,16 +592,10 @@ struct WelcomeStepPage<Art: View, Note: View, Actions: View>: View {
             VStack(spacing: 0) {
                 VStack(spacing: 0) {
                     // Every graphic sits just above the heading, the same gap
-                    // under each.
+                    // under each, and the heading at the same height on every
+                    // step (see `WelcomeMetrics.headingCenter`).
                     art
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                            var instantly = Transaction()
-                            instantly.disablesAnimations = true
-                            withTransaction(instantly) {
-                                artShortfall = max(0, metrics.artSide - height)
-                            }
-                        }
-                        .frame(width: metrics.contentWidth, height: metrics.artHeight, alignment: .bottom)
+                        .frame(width: metrics.contentWidth, height: max(0, metrics.artHeight - lift), alignment: .bottom)
                     // Scrolls only when the text can't fit (large Dynamic Type): a
                     // scroll view holds touches back while it decides whether one is
                     // a scroll, which made the buttons in it slow to press.
@@ -591,10 +606,6 @@ struct WelcomeStepPage<Art: View, Note: View, Actions: View>: View {
                     }
                     .frame(maxHeight: .infinity, alignment: .top)
                 }
-                // A graphic shorter than its slot (the laptop, the code) would
-                // leave the page bottom-heavy, so the whole group rises by half
-                // the difference, keeping it about the screen's optical centre.
-                .offset(y: -artShortfall / 2)
             }
         }
     }
