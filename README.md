@@ -1,10 +1,7 @@
 <div align="center">
 
 <a href="https://spiralpowered.com">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/logo-dark.svg">
-    <img src=".github/assets/logo-light.svg" alt="Spiral logo" width="128" height="128">
-  </picture>
+  <img src=".github/assets/logo.svg" alt="Spiral logo" width="128" height="128">
 </a>
 
 # Spiral
@@ -192,10 +189,7 @@ The Spiral name and logo are trademarks of Spiral Powered LLC and aren't covered
 
 <div align="center">
 <br>
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/logo-dark.svg">
-  <img src=".github/assets/logo-light.svg" alt="" width="32" height="32">
-</picture>
+<img src=".github/assets/logo.svg" alt="" width="32" height="32">
 <br>
 <sub>Listen to albums</sub>
 </div>
