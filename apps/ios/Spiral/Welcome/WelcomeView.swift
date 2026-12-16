@@ -225,9 +225,10 @@ struct WelcomeView: View {
     @ViewBuilder private func step(_ metrics: WelcomeMetrics) -> some View {
         switch flow.step {
         case .intro:
-            IntroQuestion(metrics: metrics, title: "Have you downloaded Spiral for your computer yet?") {
+            IntroQuestion(metrics: metrics, title: "Do you have the desktop app?") {
                 BrandButton("Yes", kind: .primary) { navigate { flow.answer(hasDesktop: true) } }
                     .accessibilityIdentifier("welcomeYes")
+            } secondary: {
                 BrandButton("Not yet", kind: .secondary) { navigate { flow.answer(hasDesktop: false) } }
                     .accessibilityIdentifier("welcomeNotYet")
             }
@@ -494,7 +495,7 @@ struct WelcomeMetrics {
         }
         return (introLogoSize,
                 CGPoint(x: safeArea.leading + size.width / 2,
-                        y: safeArea.top + size.height * (isCompact ? 0.30 : 0.40)))
+                        y: safeArea.top + size.height * (isCompact ? 0.30 : 0.34)))
     }
     private var introLogoSize: CGFloat { isCompact ? min(250, contentWidth * 0.78) : 380 }
 
@@ -505,7 +506,7 @@ struct WelcomeMetrics {
     /// `cardAnchor`), so the hero gets room above and the card stays close
     /// under it. It gives way to the bottom of the screen when short of room.
     var introCardTop: CGFloat {
-        let cardAnchor = safeArea.top + size.height * (isCompact ? 0.335 : 0.44)
+        let cardAnchor = safeArea.top + size.height * (isCompact ? 0.335 : 0.38)
         // Allowing the blurb two lines, then a gap.
         return blurbTop(underLogoAt: cardAnchor) + (isCompact ? 50 : 58) + (isCompact ? 40 : 56)
     }
@@ -1564,25 +1565,36 @@ struct IntroOrbits: View {
 }
 
 /// The intro's question and its answers, on a raised card: at the bottom, in
-/// reach of a thumb, or on the right when split. The buttons stack full width,
-/// so each is a big target.
-struct IntroQuestion<Actions: View>: View {
+/// reach of a thumb, or on the right when split. The answers sit side by side,
+/// the main one on the right, and stack (main one on top) when their labels
+/// can't fit, as at large text sizes.
+struct IntroQuestion<Primary: View, Secondary: View>: View {
     let metrics: WelcomeMetrics
     let title: LocalizedStringKey
-    @ViewBuilder let actions: Actions
+    @ViewBuilder let primary: Primary
+    @ViewBuilder let secondary: Secondary
 
     var body: some View {
         let compact = metrics.isCompact
         let size: CGFloat = compact ? 24 : 28
         let shape = RoundedRectangle(cornerRadius: compact ? 26 : 30, style: .continuous)
-        let card = VStack(spacing: compact ? 20 : 26) {
+        let card = VStack(spacing: compact ? 28 : 34) {
             Text(title)
                 .font(Brand.font(size, weight: 700, relativeTo: .title2))
                 .tracking(-0.015 * size)
                 .multilineTextAlignment(.center)
                 .foregroundStyle(Brand.text)
                 .fixedSize(horizontal: false, vertical: true)
-            VStack(spacing: 12) { actions }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    secondary
+                    primary
+                }
+                VStack(spacing: 12) {
+                    primary
+                    secondary
+                }
+            }
         }
         .padding(.horizontal, compact ? 18 : 28)
         .padding(.top, compact ? 24 : 32)
