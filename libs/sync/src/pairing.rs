@@ -15,6 +15,7 @@
 //! [`HostAddresses`] to try if the pin is the one it saved. It saves them
 //! only once it has reached its host there, and never pairs again.
 
+use crate::customization::Capabilities;
 use crate::ids::LibraryId;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
@@ -663,9 +664,18 @@ pub struct DeviceHello {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "shape_or_none"
+        deserialize_with = "readable_or_none"
     )]
     pub shape: Option<DeviceShape>,
+    /// The customization kinds and fonts the device renders. Older clients
+    /// leave it out: the host shows them nothing. One this build can't read
+    /// counts as left out too.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "readable_or_none"
+    )]
+    pub capabilities: Option<Capabilities>,
 }
 
 /// Roughly what a device looks like, for a host to draw a generic one. It
@@ -704,15 +714,21 @@ pub enum DeviceFront {
     Plain,
 }
 
-fn shape_or_none<'de, D: Deserializer<'de>>(d: D) -> Result<Option<DeviceShape>, D::Error> {
+/// A field from a newer client that this build can't read becomes `None`
+/// rather than failing the whole body.
+fn readable_or_none<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
     #[derive(Deserialize)]
     #[serde(untagged)]
-    enum Lenient {
-        Shape(DeviceShape),
+    enum Lenient<T> {
+        Readable(T),
         Unreadable(IgnoredAny),
     }
-    Ok(match Lenient::deserialize(d)? {
-        Lenient::Shape(shape) => Some(shape),
+    Ok(match Lenient::<T>::deserialize(d)? {
+        Lenient::Readable(value) => Some(value),
         Lenient::Unreadable(_) => None,
     })
 }
