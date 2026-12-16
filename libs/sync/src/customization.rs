@@ -14,10 +14,11 @@
 //!
 //! A slot's kind is `<item type>@<major>` (see `spk_format::THEME_KIND_V1`). A slot of a kind
 //! this build doesn't know still reads: [`CustomizationResponse::renderable`] skips it, and the
-//! device keeps its built-in item for that slot.
+//! device keeps its built-in item for that slot. A slot that doesn't read at all (a malformed
+//! hash, a newer host's shape) is dropped on its own, never the whole response.
 
-use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+use serde::de::{DeserializeOwned, IgnoredAny};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -46,7 +47,27 @@ impl fmt::Display for CustomizationRevision {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CustomizationResponse {
     pub revision: CustomizationRevision,
+    /// Slots that don't read are left out, so the device shows its
+    /// built-in item for those alone.
+    #[serde(deserialize_with = "readable_slots")]
     pub slots: Vec<Slot>,
+}
+
+/// Reads each slot on its own, dropping the ones this build can't read.
+fn readable_slots<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Slot>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Lenient {
+        Readable(Slot),
+        Unreadable(IgnoredAny),
+    }
+    Ok(Vec::<Lenient>::deserialize(d)?
+        .into_iter()
+        .filter_map(|slot| match slot {
+            Lenient::Readable(slot) => Some(slot),
+            Lenient::Unreadable(_) => None,
+        })
+        .collect())
 }
 
 impl CustomizationResponse {

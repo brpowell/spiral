@@ -904,6 +904,41 @@ fn slots_of_unknown_kinds_still_read_and_are_skipped() {
 }
 
 #[test]
+fn a_slot_that_does_not_read_is_dropped_alone() {
+    let mut body = serde_json::to_value(customization()).unwrap();
+    let slots = body["slots"].as_array_mut().unwrap();
+    // A malformed hash sinks the visualizer slot only.
+    slots[1]["files"][0]["sha256"] = json!("AB12");
+    slots.extend([
+        // Missing its payload.
+        json!({
+            "slot": "sounds",
+            "kind": "sound@1",
+            "item": { "id": "spiral.sound.click", "version": "1.0.0", "name": "Click" },
+        }),
+        // A newer host's shape.
+        json!({ "slot": "appearance", "kind": "theme@9", "item": "spiral.theme.x" }),
+        json!("not a slot"),
+    ]);
+    let read: CustomizationResponse = serde_json::from_value(body).unwrap();
+    assert_eq!(read.revision, CustomizationRevision(42));
+    assert_eq!(read.slots, [customization().slots[0].clone()]);
+    assert!(read.slot(APPEARANCE_SLOT).unwrap().theme().is_some());
+
+    // The response itself must still be one.
+    for bad in [
+        json!({ "revision": 1 }),
+        json!({ "revision": 1, "slots": {} }),
+        json!({ "slots": [] }),
+    ] {
+        assert!(
+            serde_json::from_value::<CustomizationResponse>(bad.clone()).is_err(),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
 fn file_hashes_are_each_file_once() {
     let mut response = customization();
     let wave = response.slots[1].clone();
