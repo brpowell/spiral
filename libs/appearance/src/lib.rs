@@ -5,7 +5,8 @@
 //! colours. Everything else (the surface ladder, text ladder, washes, borders,
 //! chrome, the label colours that keep contrast) is derived here, once, for the
 //! desktop and every device. `tests/spec.json` is the specification: the values
-//! the desktop computed in CSS and TypeScript before it used this crate.
+//! the desktop computed in CSS and TypeScript before it used this crate. The
+//! README says how to regenerate it.
 
 mod color;
 
