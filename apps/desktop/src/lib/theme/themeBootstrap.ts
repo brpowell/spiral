@@ -3,7 +3,9 @@ import {
   DEFAULT_THEME_ID,
   findThemeById,
   resolveActiveThemeId,
+  resolveThemeTokens,
 } from "./theme";
+import { loadThemePalettes } from "./themePalette";
 import {
   getActiveThemeId,
   getBuiltinThemes,
@@ -32,6 +34,10 @@ export async function bootstrapTheme(): Promise<void> {
   const themes: Theme[] = [...builtin, ...user];
   const resolvedId = resolveActiveThemeId(themes, activeThemeId);
   const theme = findThemeById(themes, resolvedId);
+
+  // Derive every listed theme's colours up front: applying the active one and
+  // drawing theme cards then needs no further round trip.
+  await loadThemePalettes(themes.map(resolveThemeTokens));
 
   if (theme) {
     applyTheme(theme);

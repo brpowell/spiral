@@ -15,6 +15,8 @@ import {
   stripDerivedThemeTokens,
 } from "@/lib/theme/theme";
 import { emitThemePreview } from "@/lib/theme/themeBridge";
+import { paletteStyle } from "@/lib/theme/themePalette";
+import { useThemePalette } from "@/hooks/useThemePalette";
 import {
   formatThemeValidationError,
   isThemeApplicable,
@@ -272,6 +274,7 @@ export function ThemeEditor({
   }, [draft, setTheme, showErrorToast]);
 
   const previewTokens = resolveThemeTokens(draft);
+  const previewPalette = useThemePalette(previewTokens);
   const canActivate = storedTheme ? isThemeApplicable(storedTheme) : false;
 
   const updateToken = (key: keyof ThemeTokens | string, value: string) => {
@@ -284,12 +287,15 @@ export function ThemeEditor({
     }));
   };
 
-  const previewStyle = Object.fromEntries(
-    Object.entries(previewTokens).map(([key, value]) => [
-      `--${key}`,
-      value ?? "",
-    ]),
-  ) as CSSProperties;
+  const previewStyle = {
+    ...paletteStyle(previewPalette),
+    ...Object.fromEntries(
+      Object.entries(previewTokens).map(([key, value]) => [
+        `--${key}`,
+        value ?? "",
+      ]),
+    ),
+  } as CSSProperties;
 
   return (
     <div className="theme-editor" role="region" aria-label={editorTitle}>

@@ -5,8 +5,10 @@ import {
   DEFAULT_THEME_ID,
   findThemeById,
   resolveActiveThemeId,
+  resolveThemeTokens,
   stripDerivedThemeTokens,
 } from "@/lib/theme/theme";
+import { loadThemePalettes } from "@/lib/theme/themePalette";
 import { emitThemeChanged, getLiveThemePreview } from "@/lib/theme/themeBridge";
 import {
   createThemeItem,
@@ -79,6 +81,7 @@ export const useThemeStore = create<ThemeState>((set, get) => ({
       getActiveThemeId(),
     ]);
     const themes = [...builtin, ...user];
+    await loadThemePalettes(themes.map(resolveThemeTokens));
     const resolvedId = applyActiveTheme(themes, storedActiveThemeId, options);
     set({ themes, activeThemeId: resolvedId, themesLoaded: true });
 
@@ -120,6 +123,7 @@ export const useThemeStore = create<ThemeState>((set, get) => ({
       throw new Error(formatThemeValidationError(issues));
     }
     const saved = await saveThemeItem(cleaned);
+    await loadThemePalettes([resolveThemeTokens(saved)]);
     const { themes, activeThemeId } = get();
     const nextThemes = upsertTheme(themes, saved);
     if (activeThemeId === saved.id) {

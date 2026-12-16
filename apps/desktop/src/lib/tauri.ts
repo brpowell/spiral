@@ -58,7 +58,7 @@ import type {
 import type { TrackMetadataUpdate } from "@/types/metadata";
 import { parseRepeatMode } from "./playback/playbackSession";
 import type { PlaybackSession } from "@/types/playbackSession";
-import type { Theme } from "@/types/theme";
+import type { Theme, ThemePalette } from "@/types/theme";
 import type { LoadedSkinPack, SkinSummary } from "@/types/skin";
 import type { SkinUserPreferences } from "@/types/skinPreferences";
 import type { LoadedVisualizer, VizSummary } from "@/types/visualizer";
@@ -1164,6 +1164,13 @@ export async function renameGenreSettingsKey(
   newKey: string,
 ): Promise<void> {
   await invoke<void>("rename_genre_settings_key", { oldKey, newKey });
+}
+
+/** Derived colours for each token set, in order; null where they cannot be derived. */
+export async function deriveThemePalettes(
+  tokens: Record<string, string>[],
+): Promise<(ThemePalette | null)[]> {
+  return invoke<(ThemePalette | null)[]>("derive_theme_palettes", { tokens });
 }
 
 export async function getBuiltinThemes(): Promise<Theme[]> {
