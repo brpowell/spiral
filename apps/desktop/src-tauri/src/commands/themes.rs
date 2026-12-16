@@ -340,6 +340,10 @@ pub fn save_theme(app: AppHandle, theme: Theme) -> Result<Theme, String> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use crate::packs::scan::scan_zone_root;
+    use std::path::PathBuf;
+
     #[test]
     fn derives_a_palette_per_token_set() {
         let sprig_dark = HashMap::from([
@@ -350,17 +354,13 @@ mod tests {
             ("font-ui".to_string(), "rubik".to_string()),
         ]);
         let broken = HashMap::from([("color-bg".to_string(), "tomato".to_string())]);
-        let palettes = super::derive_theme_palettes(vec![sprig_dark, broken]);
+        let palettes = derive_theme_palettes(vec![sprig_dark, broken]);
         let first = palettes[0].as_ref().expect("sprig dark derives");
         assert_eq!(first.appearance, "dark");
         assert_eq!(first.colors["color-surface"], "#24261b");
         assert_eq!(first.colors.len(), 28);
         assert!(palettes[1].is_none());
     }
-
-    use super::*;
-    use crate::packs::scan::scan_zone_root;
-    use std::path::PathBuf;
 
     fn load_builtin_themes_from_disk() -> Vec<Theme> {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("packs/builtin");
