@@ -41,6 +41,11 @@ final class PairingModel: ObservableObject {
         }
     }
 
+    /// Puts a failure away, so the next scan starts clean.
+    func clearFailure() {
+        if case .failed = phase { phase = .idle }
+    }
+
     // MARK: Codes
 
     func handle(code text: String) async {
@@ -83,7 +88,7 @@ final class PairingModel: ObservableObject {
         let nonce = PairingCheck.newNonce()
         let response: PairResponse
         do {
-            phase = .busy("Asking the computer…")
+            phase = .busy("Connecting…")
             let claim = try await client.claim(
                 base, secret: secret, deviceName: name, nonce: nonce, installId: identity.id())
             // Only now is there a code: it takes the host's nonce too.
@@ -97,7 +102,7 @@ final class PairingModel: ObservableObject {
             note("Pairing answered 403, reason \(reason).")
             switch reason {
             case .declined:
-                fail("The computer declined this phone. Scan a new code to try again.")
+                fail("The computer declined this device.")
             case .timedOut:
                 fail("No one confirmed on the computer within a minute. Scan a new code to try again.")
             case .windowClosed:
@@ -122,7 +127,8 @@ final class PairingModel: ObservableObject {
             }
             return
         } catch HostError.unreachable(let error) {
-            fail("Lost the computer while waiting for it: \(error.localizedDescription)")
+            note("Lost the computer while waiting: \(error.localizedDescription)")
+            fail("Lost connection to the computer.")
             return
         } catch {
             fail("The computer's answer wasn't readable: \(error.localizedDescription)")
@@ -260,7 +266,7 @@ final class PairingModel: ObservableObject {
     private func reach(_ addresses: HostAddresses, client: HostClient, token: String?) async -> Reach {
         for host in addresses.hosts {
             let base = HostClient.baseURL(host: host, port: addresses.port)
-            phase = .busy("Connecting to \(host)…")
+            phase = .busy("Connecting…")
             do {
                 let status = try await client.probe(base, token: token)
                 if token == nil || status == 200 {

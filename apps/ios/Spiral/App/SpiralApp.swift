@@ -12,6 +12,7 @@ struct SpiralApp: App {
     var body: some Scene {
         WindowGroup {
             RootView(app: app)
+                .tint(Brand.accent)
         }
         .onChange(of: scenePhase) { _, phase in
             // At launch too: the scene becomes active once.
@@ -38,6 +39,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
+        Brand.registerFonts()
         // The session before the background session, so iOS's events find
         // the download engine waiting.
         _ = app
@@ -60,19 +62,58 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     }
 }
 
-/// Pairing until a host is saved (or after it removed this device), then the library.
+/// The welcome on first launch, or else a splash carrying on from the launch
+/// screen; under them, pairing until a host is saved (or after it removed
+/// this device), then the library.
 struct RootView: View {
     let app: AppModel
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var splashing = true
+
     var body: some View {
+        let welcoming = app.welcome.isPresented
+        let covered = welcoming || splashing
+        ZStack {
+            content
+                // Settles into place as the welcome or splash lifts off it.
+                .scaleEffect(covered && !reduceMotion ? 0.94 : 1)
+                .opacity(covered ? 0 : 1)
+                .allowsHitTesting(!covered)
+            if splashing && !welcoming {
+                LaunchSplash {
+                    withAnimation(.smooth(duration: 0.6)) { splashing = false }
+                }
+                .transition(.asymmetric(
+                    insertion: .identity,
+                    removal: reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 1.06))
+                ))
+                .zIndex(2)
+            }
+            if welcoming {
+                WelcomeView(flow: app.welcome, pairing: app.pairing) {
+                    withAnimation(.smooth(duration: 0.8)) {
+                        app.welcome.finish()
+                        // The welcome stood in for it.
+                        splashing = false
+                    }
+                }
+                .id(app.welcome.run)
+                .transition(.asymmetric(insertion: .identity, removal: .opacity.combined(with: .scale(scale: 1.06))))
+                .zIndex(1)
+            }
+        }
+    }
+
+    @ViewBuilder private var content: some View {
         if let session = app.session, !app.removed {
-            LibraryTabs(session: session, pairing: app.pairing)
+            LibraryTabs(session: session, pairing: app.pairing, welcome: app.welcome)
                 .environment(\.artworkStore, session.artwork)
                 .environment(\.play, PlayAction { tracks, start, shuffled in
                     session.player.play(tracks, startingAt: start, shuffled: shuffled)
                 })
         } else {
-            PairingView(model: app.pairing, session: app.session)
+            PairingView(model: app.pairing, session: app.session, welcome: app.welcome)
                 .alert(
                     "Couldn't Open the Library",
                     isPresented: Binding(get: { app.openError != nil }, set: { if !$0 { app.dismissOpenError() } })

@@ -6,6 +6,7 @@ import Observation
 @Observable
 final class AppModel {
     let pairing: PairingModel
+    let welcome: WelcomeFlow
     private(set) var session: LibrarySession?
     /// The host refused this device's token. The replica stays (browsable
     /// offline) until the user forgets the host.
@@ -22,6 +23,7 @@ final class AppModel {
     init(pairing: PairingModel = PairingModel(), files: ReplicaFiles = .standard) {
         self.pairing = pairing
         self.files = files
+        welcome = WelcomeFlow(isPaired: pairing.saved != nil)
         pairing.onSavedChange = { [weak self] host in self?.savedHostChanged(host) }
         pairing.onHostSeen = { [weak self] in self?.session?.live.nudge() }
         savedHostChanged(pairing.saved)

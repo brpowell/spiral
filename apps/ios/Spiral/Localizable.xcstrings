@@ -11,31 +11,6 @@
         }
       }
     },
-    "%@ answered with an error (%lld)." : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "new",
-            "value" : "%1$@ answered with an error (%2$lld)."
-          }
-        }
-      }
-    },
-    "%@ Check that both are on the same network." : {
-
-    },
-    "%@ doesn't have the file for this song." : {
-
-    },
-    "%@ is busy. Try again in a moment." : {
-
-    },
-    "%@ is busy. Trying again shortly." : {
-
-    },
-    "%@ no longer accepts this phone." : {
-
-    },
     "%@ · %lld songs" : {
       "comment" : "Space used by downloads, then how many songs.",
       "localizations" : {
@@ -68,6 +43,42 @@
           }
         }
       }
+    },
+    "%@ answered with an error (%lld)." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ answered with an error (%2$lld)."
+          }
+        }
+      }
+    },
+    "%@ Check that both are on the same network." : {
+
+    },
+    "%@ doesn't have the file for this song." : {
+
+    },
+    "%@ is busy. Try again in a moment." : {
+
+    },
+    "%@ is busy. Trying again shortly." : {
+
+    },
+    "%@ no longer accepts this phone." : {
+
+    },
+    "%@%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@%2$@"
+          }
+        }
+      },
+      "shouldTranslate" : false
     },
     "%lld of %lld songs downloaded" : {
       "comment" : "In an album's or playlist's download menu.",
@@ -137,6 +148,15 @@
     "Artists" : {
 
     },
+    "Back" : {
+
+    },
+    "Browse your library" : {
+
+    },
+    "Camera access is off. Turn it on for Spiral in Settings." : {
+
+    },
     "Can't reach %@" : {
 
     },
@@ -159,6 +179,9 @@
     "Check that both are on the same Wi-Fi and that Local Network access is on for Spiral in Settings › Privacy & Security." : {
 
     },
+    "Check the code" : {
+
+    },
     "Code" : {
 
     },
@@ -166,6 +189,12 @@
 
     },
     "Computer" : {
+
+    },
+    "Connected to %@" : {
+
+    },
+    "Continue" : {
 
     },
     "Copying the library from %@." : {
@@ -195,6 +224,9 @@
     "Discography" : {
 
     },
+    "Do you have the desktop app?" : {
+
+    },
     "Download" : {
 
     },
@@ -202,6 +234,9 @@
 
     },
     "Download Everything" : {
+
+    },
+    "Download it free from [spiralpowered.com](https://spiralpowered.com/downloads), then follow setup to “Connect your device”." : {
 
     },
     "Download over Cellular" : {
@@ -232,16 +267,25 @@
     "Downloads go on when more than 1 GB is free." : {
 
     },
+    "Enable camera access for Spiral in Settings." : {
+
+    },
     "Forget host" : {
 
     },
     "Free on This Phone" : {
 
     },
+    "Get the desktop app" : {
+
+    },
     "Host" : {
 
     },
     "If not, new songs will still automatically download later." : {
+
+    },
+    "If you skipped this during desktop setup, click **File** in the menu bar, then **Connect a Device…**" : {
 
     },
     "Library" : {
@@ -251,6 +295,9 @@
 
     },
     "Lost the connection to %@. Check that both are on the same network, then try again." : {
+
+    },
+    "Make sure this code matches the one on your computer, then click Approve there." : {
 
     },
     "Next" : {
@@ -271,6 +318,9 @@
     "Not synced yet" : {
 
     },
+    "Not yet" : {
+
+    },
     "Nothing Playing" : {
 
     },
@@ -280,10 +330,19 @@
     "OK" : {
 
     },
+    "Okay, I’m there" : {
+
+    },
+    "Open Settings" : {
+
+    },
     "Or paste spiral://…" : {
 
     },
     "Out of date" : {
+
+    },
+    "Pair your computer" : {
 
     },
     "Paired with %@." : {
@@ -322,7 +381,19 @@
     "Scan a code" : {
 
     },
+    "Scan again" : {
+
+    },
     "Scan the code from Settings › Devices on your computer." : {
+
+    },
+    "Scan the QR code in the desktop app to link your library to this device." : {
+
+    },
+    "Seamlessly manage and listen to your own music from your devices." : {
+
+    },
+    "Send link" : {
 
     },
     "Shuffle" : {
@@ -347,6 +418,9 @@
 
     },
     "Status" : {
+
+    },
+    "Stream your library at home, and download what you want to take on the go." : {
 
     },
     "Sync failed" : {
@@ -391,6 +465,9 @@
     "There are no saved addresses for this computer." : {
 
     },
+    "There’s no camera on this device." : {
+
+    },
     "This artist is no longer in the library." : {
 
     },
@@ -428,13 +505,22 @@
     "Use pasted code" : {
 
     },
-    "Waiting to Download" : {
+    "Waiting for your computer…" : {
 
     },
     "Waiting to download" : {
 
     },
+    "Waiting to Download" : {
+
+    },
     "When new songs are added to your library, they download to this phone when it syncs." : {
+
+    },
+    "Yes" : {
+
+    },
+    "You’re all set" : {
 
     }
   },
