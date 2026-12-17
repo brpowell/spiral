@@ -21,13 +21,13 @@ import type {
   VizRendererModule,
   VizWebGLRendererInstance,
   VizWebGLRendererModule,
-} from "@/components/visualizer/vizRendererApi";
+} from "../frame";
 import {
   materializeVizTrack,
   retainVizImages,
   type VizTrackImagePayload,
   type VizTrackWire,
-} from "@/components/visualizer/vizTrack";
+} from "../track";
 import type {
   HostToWorkerMessage,
   VizFrameMessage,

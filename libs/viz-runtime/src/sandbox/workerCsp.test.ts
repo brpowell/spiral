@@ -1,5 +1,4 @@
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { VIZ_WORKER_CSP, assertWorkerCspEnforced } from "./workerCsp";
 
@@ -11,9 +10,12 @@ const blockedEval = {
 const blockedImport = () => Promise.reject(new TypeError("refused by CSP"));
 
 describe("VIZ_WORKER_CSP", () => {
-  it("matches the policy the packaged app serves", () => {
+  it("matches the policy the packaged desktop app serves", () => {
     const rust = readFileSync(
-      join(process.cwd(), "src-tauri/src/viz_worker_csp.rs"),
+      new URL(
+        "../../../../apps/desktop/src-tauri/src/viz_worker_csp.rs",
+        import.meta.url,
+      ),
       "utf8",
     );
     expect(rust).toContain(

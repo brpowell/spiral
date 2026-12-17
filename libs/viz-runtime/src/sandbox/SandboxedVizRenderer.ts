@@ -4,16 +4,12 @@
  * ImageBitmaps onto the display canvas.
  */
 
-import { readVizLayerSource } from "@/components/visualizer/packVizLayerLoader";
-import type {
-  VizFrame,
-  VizRendererEngine,
-} from "@/components/visualizer/vizRendererApi";
+import type { VizFrame, VizRendererEngine } from "../frame";
 import {
   splitVizTrack,
   type VizTrackImagePayload,
   type VizTrackWire,
-} from "@/components/visualizer/vizTrack";
+} from "../track";
 import {
   FATAL_BUDGET_MS,
   FRAME_BUDGET_MS,
@@ -34,7 +30,7 @@ import {
   type VizRenderSize,
 } from "./resourceBudgets";
 import { assertVizRendererSourceAllowed } from "./vizSourceGuard";
-import { queueWebglInit, webglInitNeedsQueue } from "./webglInitQueue";
+import { queueWebglInit } from "./webglInitQueue";
 
 type SandboxedVizRendererStatus = "loading" | "ready" | "terminated";
 
@@ -44,34 +40,69 @@ type SandboxedVizRendererStatus = "loading" | "ready" | "terminated";
  * fields or blitting a bitmap (defense in depth against forged/malformed
  * structured-clone payloads).
  */
-function parseWorkerMessage(data: unknown): WorkerToHostMessage | null {
+/**
+ * The longest worker error kept. Pack code can make the worker report any
+ * text, and a native host may pass the reason on (to logs, to its own app),
+ * so it is cut short and stripped of control characters here.
+ */
+export const MAX_WORKER_ERROR_LENGTH = 512;
+
+/** A worker-supplied string, made safe to log or pass on. */
+export function cleanWorkerText(text: string): string {
+  // eslint-disable-next-line no-control-regex -- stripping them is the point
+  const plain = text.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ");
+  return plain.length > MAX_WORKER_ERROR_LENGTH
+    ? `${plain.slice(0, MAX_WORKER_ERROR_LENGTH)}…`
+    : plain;
+}
+
+export function parseWorkerMessage(
+  data: unknown,
+  layerLabel: string,
+): WorkerToHostMessage | null {
   if (typeof data !== "object" || data === null) return null;
   const msg = data as Record<string, unknown>;
   switch (msg.type) {
     case "ready":
-      return typeof msg.layerLabel === "string"
-        ? (msg as WorkerToHostMessage)
+      return msg.layerLabel === layerLabel
+        ? { type: "ready", layerLabel }
         : null;
     case "rendered":
       return typeof msg.seq === "number" &&
-        Number.isFinite(msg.seq) &&
+        Number.isSafeInteger(msg.seq) &&
         msg.bitmap instanceof ImageBitmap
-        ? (msg as WorkerToHostMessage)
+        ? { type: "rendered", seq: msg.seq, bitmap: msg.bitmap }
         : null;
     case "error":
       return typeof msg.message === "string"
-        ? (msg as WorkerToHostMessage)
+        ? { type: "error", message: cleanWorkerText(msg.message) }
         : null;
     default:
       return null;
   }
 }
 
+/**
+ * Reads a layer's entry source. Desktop reads the installed pack; a native
+ * host reads its cache by hash. Whatever it returns still goes through the
+ * source guard and the size budget here, and again in the worker.
+ */
+export type VizSourceLoader = (
+  visualizerId: string,
+  entry: string,
+) => Promise<string>;
+
 export interface SandboxedVizRendererOptions {
   /** Display canvas — host blits ImageBitmaps here; never transferred. */
   canvas: HTMLCanvasElement;
   visualizerId: string;
   entry: string;
+  loadSource: VizSourceLoader;
+  /**
+   * Start WebGL workers one at a time. WebKitGTK aborts the web process when
+   * two workers create WebGL contexts at once (see `queueWebglInit`).
+   */
+  serializeWebglInit?: boolean;
   engine: VizRendererEngine;
   width: number;
   height: number;
@@ -134,6 +165,15 @@ export class SandboxedVizRenderer {
   private engine: VizRendererEngine;
   private frameBudgetMs: number;
   private fatalBudgetMs: number;
+  /**
+   * The first frame may take as long as init: a cold WebGL start compiles its
+   * shaders on the first draw, which took ~530 ms on an iPhone 16 Pro, over the
+   * 500 ms fatal budget.
+   */
+  private firstFrameBudgetMs: number;
+  /** The largest backing store the host has asked for; returned bitmaps must fit. */
+  private maxPixelWidth = 0;
+  private maxPixelHeight = 0;
   private status: SandboxedVizRendererStatus = "loading";
   private seq = 0;
   private pendingSeq: number | null = null;
@@ -175,6 +215,8 @@ export class SandboxedVizRenderer {
       engine === "webgl" ? WEBGL_FRAME_BUDGET_MS : FRAME_BUDGET_MS;
     this.fatalBudgetMs =
       engine === "webgl" ? WEBGL_FATAL_BUDGET_MS : FATAL_BUDGET_MS;
+    this.firstFrameBudgetMs =
+      engine === "webgl" ? WEBGL_INIT_BUDGET_MS : INIT_BUDGET_MS;
     this.readyPromise = new Promise<void>((resolve, reject) => {
       this.resolveReady = resolve;
       this.rejectReady = reject;
@@ -208,13 +250,19 @@ export class SandboxedVizRenderer {
     }
 
     const layerLabel = `${opts.visualizerId}/${opts.entry}`;
-    const payload = await readVizLayerSource(opts.visualizerId, opts.entry);
+    const source: unknown = await opts.loadSource(
+      opts.visualizerId,
+      opts.entry,
+    );
     if (signal?.aborted) {
       throw new Error("sandbox init aborted");
     }
+    if (typeof source !== "string") {
+      throw new Error("visualizer source is not text");
+    }
 
-    assertVizRendererSourceAllowed(payload.source);
-    assertRendererSourceWithinBudget(payload.source);
+    assertVizRendererSourceAllowed(source);
+    assertRendererSourceWithinBudget(source);
 
     const size = clampVizRenderSize(opts.width, opts.height, opts.dpr);
     const offscreen = new OffscreenCanvas(size.pixelWidth, size.pixelHeight);
@@ -252,7 +300,7 @@ export class SandboxedVizRenderer {
         type: "init",
         layerLabel,
         engine: opts.engine,
-        source: payload.source,
+        source,
         canvas: offscreen,
         width: size.width,
         height: size.height,
@@ -272,7 +320,7 @@ export class SandboxedVizRenderer {
     };
 
     try {
-      if (opts.engine === "webgl" && webglInitNeedsQueue()) {
+      if (opts.engine === "webgl" && opts.serializeWebglInit) {
         await queueWebglInit(runInit);
       } else {
         await runInit();
@@ -483,6 +531,8 @@ export class SandboxedVizRenderer {
   }
 
   private syncDisplaySize(size: VizRenderSize): void {
+    this.maxPixelWidth = Math.max(this.maxPixelWidth, size.pixelWidth);
+    this.maxPixelHeight = Math.max(this.maxPixelHeight, size.pixelHeight);
     const display = this.displayCtx.canvas;
     if (
       display.width !== size.pixelWidth ||
@@ -495,7 +545,7 @@ export class SandboxedVizRenderer {
   }
 
   private onWorkerMessage(raw: unknown): void {
-    const msg = parseWorkerMessage(raw);
+    const msg = parseWorkerMessage(raw, this.layerLabel);
     if (!msg) {
       // Malformed/forged message on the channel — treat as fatal, same as
       // any other protocol violation.
@@ -527,7 +577,11 @@ export class SandboxedVizRenderer {
 
   private onRendered(seq: number, bitmap: ImageBitmap): void {
     try {
-      if (!isWithinPixelBudget(bitmap.width, bitmap.height)) {
+      if (
+        !isWithinPixelBudget(bitmap.width, bitmap.height) ||
+        bitmap.width > this.maxPixelWidth ||
+        bitmap.height > this.maxPixelHeight
+      ) {
         this.terminate(
           `[viz-sandbox] bitmap exceeded pixel budget (${bitmap.width}x${bitmap.height})`,
         );
@@ -542,6 +596,7 @@ export class SandboxedVizRenderer {
       this.displayCtx.drawImage(bitmap, 0, 0);
 
       const elapsed = performance.now() - this.pendingStartedAt;
+      const fatalBudgetMs = this.currentFatalBudgetMs();
       this.pendingSeq = null;
 
       const waiter = this.frameWaiter;
@@ -553,7 +608,7 @@ export class SandboxedVizRenderer {
         this.onFirstFrame?.();
       }
 
-      if (elapsed > this.fatalBudgetMs) {
+      if (elapsed > fatalBudgetMs) {
         this.terminate(
           `frame ${seq} exceeded fatal budget (${Math.round(elapsed)}ms)`,
         );
@@ -574,10 +629,17 @@ export class SandboxedVizRenderer {
     }
   }
 
+  /** The fatal budget for the frame in flight: init's for the first one. */
+  private currentFatalBudgetMs(): number {
+    return this.firstFrameNotified
+      ? this.fatalBudgetMs
+      : this.firstFrameBudgetMs;
+  }
+
   private tickWatchdog(): void {
     if (this.disposed || this.pendingSeq === null) return;
     const elapsed = performance.now() - this.pendingStartedAt;
-    if (elapsed > this.fatalBudgetMs) {
+    if (elapsed > this.currentFatalBudgetMs()) {
       this.terminate(
         `watchdog: frame ${this.pendingSeq} stuck (${Math.round(elapsed)}ms)`,
       );

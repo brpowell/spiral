@@ -4,7 +4,7 @@ import { useTrackGroupKeys } from "@/hooks/useTrackGroupKeys";
 import { findPlaybackTrack } from "@/lib/playback/playbackTrack";
 import { useArtistImageStore } from "@/store/useArtistImageStore";
 import { usePlayerStore } from "@/store/usePlayerStore";
-import { MAX_VIZ_TRACK_IMAGE_EDGE } from "./sandbox/resourceBudgets";
+import { MAX_VIZ_TRACK_IMAGE_EDGE } from "@spiral/viz-runtime";
 import {
   registerVizImage,
   vizTrackBodiesEqual,
