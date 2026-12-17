@@ -174,8 +174,42 @@ fn parse_layer(layer: &Map<String, Value>, files: &[CachedFile]) -> Result<VizLa
     })
 }
 
+/// The cover's own colours for visualizers (`trackMetadata.artColors`), from
+/// its pixels: `width × height`, RGBA, unpremultiplied. Empty when the cover
+/// has no usable colour. Picked as the desktop picks them
+/// (`spiral_appearance::art_swatches`); call it once per cover, off the main
+/// thread.
+#[uniffi::export]
+pub fn visualizer_art_swatches(rgba: Vec<u8>, width: u32, height: u32) -> Vec<String> {
+    spiral_appearance::art_swatches(&rgba, width, height)
+}
+
+/// The colours a visualizer gets: `swatches` from
+/// [`visualizer_art_swatches`], or shades of the theme's accent when there are
+/// none (no cover, or none usable), as on the desktop.
+#[uniffi::export]
+pub fn visualizer_art_colors(swatches: Vec<String>, accent: String) -> Vec<String> {
+    spiral_appearance::palette_or_default(swatches, Some(&accent))
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn art_colours_fall_back_to_the_accent() {
+        let red = [200u8, 30, 40, 255].repeat(16 * 16);
+        let swatches = super::visualizer_art_swatches(red, 16, 16);
+        assert!(!swatches.is_empty());
+        assert_eq!(
+            super::visualizer_art_colors(swatches.clone(), "#3a7bd5".into()),
+            swatches
+        );
+        let white = [255u8; 4].repeat(16 * 16);
+        assert!(super::visualizer_art_swatches(white, 16, 16).is_empty());
+        let accent = super::visualizer_art_colors(vec![], "#3a7bd5".into());
+        assert_eq!(accent[0], "#3a7bd5");
+        assert_eq!(accent.len(), 5);
+    }
+
     use super::*;
     use serde_json::json;
 

@@ -72,6 +72,11 @@ final class Player {
     /// The cover `artTask` was started for. Updates while it's on its way
     /// don't restart it, and one that found no image isn't asked for again.
     private var artRequested: String?
+    /// The cover's own colours for visualizers, picked once when it loads.
+    private(set) var artSwatches: (hash: String, colors: [String])?
+    /// Swatches already picked, by cover hash, so a cover seen again isn't
+    /// read again.
+    private var swatchCache = SwatchCache()
     private var closed = false
 
     private static let log = Logger(subsystem: "com.spiralpowered.music", category: "playback")
@@ -656,6 +661,78 @@ final class Player {
             let art = Self.artwork(image)
             nowPlayingArt = (hash, art)
             if current.flatMap(artworkHash) == hash { updateNowPlaying() }
+            if let colors = swatchCache[hash] {
+                artSwatches = (hash, colors)
+                return
+            }
+            let colors = await Task.detached(priority: .utility) { Self.swatches(of: image) }.value
+            guard !Task.isCancelled else { return }
+            swatchCache[hash] = colors
+            artSwatches = (hash, colors)
+        }
+    }
+
+    /// The current track's cover colours for visualizers; empty while its
+    /// cover loads, and when it has none or none usable.
+    var currentArtSwatches: [String] {
+        guard let art = artSwatches, current.flatMap(artworkHash) == art.hash else { return [] }
+        return art.colors
+    }
+
+    /// The cover's swatches, from a copy of it drawn at most 128 px on its
+    /// longest side (64 KB, the size `spiral_appearance` samples at), so a
+    /// large cover is never quantized whole. Runs off the main actor.
+    nonisolated static func swatches(of image: UIImage) -> [String] {
+        guard let cg = image.cgImage, cg.width > 0, cg.height > 0 else { return [] }
+        // spiral_appearance's ART_SAMPLE_SIDE: anything larger it samples down.
+        let side = 128.0
+        let scale = min(1, side / Double(max(cg.width, cg.height)))
+        let width = max(1, Int((Double(cg.width) * scale).rounded()))
+        let height = max(1, Int((Double(cg.height) * scale).rounded()))
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
+            guard let context = CGContext(
+                data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                bytesPerRow: width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            else { return false }
+            context.interpolationQuality = .medium
+            context.draw(cg, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        guard drawn else { return [] }
+        // CoreGraphics premultiplies; the swatches are picked from straight colour.
+        for at in stride(from: 0, to: pixels.count, by: 4) {
+            let alpha = Int(pixels[at + 3])
+            guard alpha > 0, alpha < 255 else { continue }
+            for channel in 0..<3 {
+                pixels[at + channel] = UInt8(min(255, (Int(pixels[at + channel]) * 255 + alpha / 2) / alpha))
+            }
+        }
+        return visualizerArtSwatches(rgba: Data(pixels), width: UInt32(width), height: UInt32(height))
+    }
+}
+
+/// Cover swatches by art hash, for the last `limit` covers picked.
+struct SwatchCache {
+    let limit: Int
+    private var colors: [String: [String]] = [:]
+    private var order: [String] = []
+
+    init(limit: Int = 64) {
+        self.limit = max(1, limit)
+    }
+
+    subscript(hash: String) -> [String]? {
+        get { colors[hash] }
+        set {
+            guard let newValue else {
+                colors[hash] = nil
+                order.removeAll { $0 == hash }
+                return
+            }
+            if colors.updateValue(newValue, forKey: hash) == nil { order.append(hash) }
+            while order.count > limit { colors[order.removeFirst()] = nil }
         }
     }
 }

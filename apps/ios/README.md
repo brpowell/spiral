@@ -221,6 +221,10 @@ sees audio when it's decoded, which is well ahead of when it's heard (about 190 
 up to minutes over AirPlay), so a Rust `AudioFrameTimeline` keeps analyser frames by item time and
 the view draws the one for the player's current time.
 
+A visualizer's `artColors` are the cover's swatches, picked by `spiral_appearance` the way the
+desktop picks them, once per cover when the player loads it; with no usable cover they are shades
+of the theme's accent.
+
 A new track reaches the running layers without starting them again. A layer whose worker fails
 restarts after a delay that doubles each time. One that fails three times in a row (only 10 s of
 frames on screen clears that) or ten times in all, or that takes the web process down twice within

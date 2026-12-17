@@ -8,8 +8,13 @@
 //! the desktop computed in CSS and TypeScript before it used this crate. The
 //! README says how to regenerate it.
 
+mod art;
 mod color;
 
+pub use art::{
+    art_palette, art_swatches, default_palette, normalize_palette, palette_or_default,
+    ART_SAMPLE_SIDE,
+};
 pub use color::Color;
 use color::{contrast_ratio, mix_oklch, mix_srgb, mix_srgb_clipped, parse_hex, Linear, Srgba};
 use std::fmt;

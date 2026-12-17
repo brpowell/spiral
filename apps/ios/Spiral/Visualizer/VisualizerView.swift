@@ -18,11 +18,14 @@ struct VisualizerView: UIViewRepresentable {
     }
 
     func updateUIView(_ view: VisualizerHostView, context: Context) {
-        let track = player.current.map {
+        var track = player.current.map {
             VizTrack(
                 id: $0.id, title: $0.title, album: $0.album,
                 artists: [$0.artist].compactMap { $0 })
         } ?? VizTrack()
+        // The cover's colours, or shades of the theme's accent, as on the desktop.
+        track.artColors = visualizerArtColors(
+            swatches: player.currentArtSwatches, accent: theme.vizTokens["color-accent"] ?? "")
         view.show(Scene(choice: customization.visualizer, theme: theme, track: track, reducedMotion: reduceMotion))
     }
 
