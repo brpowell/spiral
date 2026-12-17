@@ -343,6 +343,44 @@ final class VizStageTests: XCTestCase {
         }
     }
 
+    /// 2D packs draw on the CPU, so they get at most 2 pixels per point,
+    /// whatever the screen has. The pack reports the scale it was given.
+    func testA2DPackDrawsAtMostTwoPixelsPerPoint() async throws {
+        let stage = try await makeStage()
+        var heard: [VizStatus] = []
+        stage.onStatus = { heard.append($0) }
+
+        let layer = VisualizerChoice.Layer(
+            kind: .canvas, x: 0, y: 0, width: 1, height: 1, opacity: 1, scale: 1, translateX: 0, translateY: 0,
+            rotation: 0, blend: nil, loops: true, source: Self.packReportingScale, media: nil)
+        stage.show(VisualizerChoice(testItemId: "test.scale", layers: [layer]), theme: .builtIn,
+            track: VizTrack(), reducedMotion: false)
+        try await waitUntil("the pack reports") {
+            stage.push(frame: nil, playing: true)
+            return heard.contains { if case .restarting = $0 { true } else { false } }
+        }
+        guard case .restarting(_, let reason) = heard.first(where: {
+            if case .restarting = $0 { true } else { false }
+        }) else { return XCTFail("no report") }
+        let expected = min(stage.webView.window?.screen.scale ?? UIScreen.main.scale, 2)
+        XCTAssertTrue(reason.contains("scale=\(Self.jsNumber(expected)),"), reason)
+        XCTAssertTrue(reason.contains("dpr=\(Self.jsNumber(expected))"), reason)
+    }
+
+    private static func jsNumber(_ value: CGFloat) -> String {
+        value == value.rounded() ? String(Int(value)) : String(Double(value))
+    }
+
+    static let packReportingScale = #"""
+        export function create() {
+          return {
+            render(ctx, frame) {
+              throw new Error("scale=" + ctx.getTransform().a + ",dpr=" + frame.size.dpr);
+            },
+          };
+        }
+        """#
+
     static let packAttack = #"""
         const g = globalThis;
         const out = ["ran=yes"];
