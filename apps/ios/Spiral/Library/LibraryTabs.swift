@@ -64,18 +64,19 @@ struct LibraryStack<Content: View>: View {
                     FirstSyncView(session: session)
                 }
             }
+            .themedPage()
             .refreshable { await session.sync() }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) { SyncStatusMenu(session: session) }
             }
             .navigationDestination(for: AlbumRoute.self) { route in
-                AlbumDetailView(library: session.library, albumKey: route.key)
+                AlbumDetailView(library: session.library, albumKey: route.key).themedPage()
             }
             .navigationDestination(for: ArtistRoute.self) { route in
-                ArtistDetailView(library: session.library, artistKey: route.key)
+                ArtistDetailView(library: session.library, artistKey: route.key).themedPage()
             }
             .navigationDestination(for: PlaylistRoute.self) { route in
-                PlaylistDetailView(library: session.library, playlistId: route.id)
+                PlaylistDetailView(library: session.library, playlistId: route.id).themedPage()
             }
         }
     }

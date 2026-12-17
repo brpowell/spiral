@@ -12,7 +12,6 @@ struct SpiralApp: App {
     var body: some Scene {
         WindowGroup {
             RootView(app: app)
-                .tint(Brand.accent)
         }
         .onChange(of: scenePhase) { _, phase in
             // At launch too: the scene becomes active once.
@@ -39,7 +38,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
-        Brand.registerFonts()
+        Theme.registerFonts()
         // The session before the background session, so iOS's events find
         // the download engine waiting.
         _ = app
@@ -103,6 +102,10 @@ struct RootView: View {
                 .zIndex(1)
             }
         }
+        // The splash carries on from the launch screen and the welcome's mark
+        // and art are drawn for it, so both are always Sprig Dark. The
+        // computer's theme takes over as they lift.
+        .theme(covered ? .builtIn : app.theme)
     }
 
     @ViewBuilder private var content: some View {

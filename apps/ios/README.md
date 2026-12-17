@@ -160,6 +160,28 @@ It pings the host every 10 s and takes one missed pong (5 s) as a dead host. It 
 1 s, doubling to 30 s, or at once when the network changes, Bonjour sees the host, or the app comes
 to the front. A refused token stops it, and the sync that follows shows the phone as removed.
 
+## Theme
+
+The app is drawn in the paired computer's theme, or Sprig Dark before pairing and whenever the
+computer's can't be shown. Phones never get a `.spk`: the hello says the app renders `theme@1` in
+any theme font, the computer sends the theme's authored colours and font id in the `appearance`
+slot of `GET /v1/customization`, and the Rust `CustomizationCache` (`libs/ffi`) keeps it for the
+next launch. Rust checks it and derives every colour with `spiral-appearance`, exactly as the
+desktop does; Swift (`Customization/Customization.swift`) only fetches, after each sync and on a
+live `customization_changed`, and reports how it went (`PUT /v1/devices/self/customization/status`).
+A theme with a colour that isn't hex, a missing token or an unknown font falls back to Sprig Dark,
+and the report says why.
+
+`Theme` (`Brand/Brand.swift`) is in the SwiftUI environment (`@Environment(\.theme)`), set once at
+the root: the accent tint, the default font and light or dark. The splash and the welcome stay in
+Sprig Dark, since the mark and its art are drawn for it. Inter, Rubik, Outfit and M PLUS Rounded 1c
+are bundled as the desktop bundles them (woff2, which CoreText reads; OFL licences beside them in
+`Brand/Fonts`); the other font ids use iOS's own Helvetica Neue, Verdana, Trebuchet MS, Georgia,
+Palatino, SF Mono and SF.
+
+To try themes in the simulator, run dev-host with `--theme <theme.json>` (a copy of one of
+`apps/desktop/src-tauri/packs/builtin/themes/*/theme.json`) and edit the file while the app runs.
+
 ## How sync works
 
 Swift does the networking over the pinned TLS session; the replica in Rust decides what to fetch

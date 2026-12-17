@@ -262,9 +262,14 @@ final class LaunchScreenTests: XCTestCase {
 }
 
 final class BrandTests: XCTestCase {
-    func testTheBrandFontsRegister() {
-        Brand.registerFonts(in: Bundle(for: AppModel.self))
+    func testTheThemeFontsRegister() {
+        Theme.registerFonts(in: Bundle(for: AppModel.self))
         XCTAssertNotNil(UIFont(name: "Rubik-Light", size: 17), "Sprig Dark's font, Rubik")
+        XCTAssertNotNil(UIFont(name: "Inter-Regular", size: 17))
+        XCTAssertNotNil(UIFont(name: "Outfit-Thin", size: 17))
+        for name in ["RoundedMplus1c-Medium", "RoundedMplus1c-Bold", "RoundedMplus1c-ExtraBold"] {
+            XCTAssertNotNil(UIFont(name: name, size: 17), name)
+        }
     }
 }
 

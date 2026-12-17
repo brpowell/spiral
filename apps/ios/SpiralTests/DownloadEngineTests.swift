@@ -4,6 +4,9 @@ import UIKit
 import XCTest
 @testable import Spiral
 
+/// The app's background download, not SpiralCore's customization one.
+typealias FileDownload = Spiral.FileDownload
+
 /// A host in memory for the download engine. Calls are logged in order.
 actor FakeDownloadHost: DownloadHost {
     enum Call: Equatable {
