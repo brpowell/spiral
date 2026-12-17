@@ -162,7 +162,9 @@ pub fn load_visualizer(app: AppHandle, visualizer_id: String) -> Result<LoadedVi
 pub fn save_active_visualizer_id(app: AppHandle, visualizer_id: String) -> Result<(), String> {
     let mut app_settings = settings::read_settings(&app);
     app_settings.active_visualizer = visualizer_id;
-    settings::write_settings(&app, &app_settings)
+    settings::write_settings(&app, &app_settings)?;
+    crate::library_host::customization_changed(&app);
+    Ok(())
 }
 
 /// Read a visualizer layer's entry JS from its contribution folder.

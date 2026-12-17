@@ -91,6 +91,8 @@ pub fn start_library_packs_watch(app: AppHandle) {
                         if let Err(err) = app.emit(LIBRARY_PACKS_CHANGED_EVENT, ()) {
                             eprintln!("library packs watch: emit failed: {err}");
                         }
+                        // An item the devices show may have changed on disk.
+                        crate::library_host::customization_changed(&app);
                     }
                     Err(err) => eprintln!("library packs watch: {err}"),
                 }

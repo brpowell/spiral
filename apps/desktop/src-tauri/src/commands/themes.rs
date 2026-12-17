@@ -245,7 +245,9 @@ pub fn load_user_themes(app: AppHandle) -> Result<Vec<Theme>, String> {
 pub fn save_active_theme_id(app: AppHandle, theme_id: String) -> Result<(), String> {
     let mut app_settings = settings::read_settings(&app);
     app_settings.active_theme = theme_id;
-    settings::write_settings(&app, &app_settings)
+    settings::write_settings(&app, &app_settings)?;
+    crate::library_host::customization_changed(&app);
+    Ok(())
 }
 
 #[tauri::command]
@@ -335,6 +337,7 @@ pub fn save_theme(app: AppHandle, theme: Theme) -> Result<Theme, String> {
     saved.version = contrib.version;
     saved.zone = contrib.zone;
     saved.mutable = true;
+    crate::library_host::customization_changed(&app);
     Ok(saved)
 }
 

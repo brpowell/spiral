@@ -44,6 +44,7 @@ use tokio::sync::{oneshot, Mutex as AsyncMutex};
 use tokio::task::JoinHandle;
 
 mod add_device;
+pub mod customization;
 pub mod downloads;
 mod gate;
 pub use add_device::{ConfirmBridge, PairingInviteInfo, PAIRING_EVENT, PAIRING_REQUEST_EVENT};
@@ -322,6 +323,8 @@ pub struct LibraryHost {
     /// Told when a device's download plan or held set changes, once the
     /// store is open.
     on_downloads: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// What devices show, if set. Kept across restarts of the server.
+    customization: Option<Arc<customization::DesktopCustomization>>,
     /// Whether this build ships devices. When not, the host never starts
     /// and touches no files.
     available: bool,
@@ -354,6 +357,7 @@ impl LibraryHost {
             on_presence: None,
             on_downloads: None,
             advertiser: None,
+            customization: None,
             available: devices_available(),
         }
     }
@@ -406,6 +410,21 @@ impl LibraryHost {
     }
 
     /// Advertises the server on the LAN while it runs.
+    /// Serves `source` to devices as what they show.
+    pub fn with_customization(mut self, source: customization::DesktopCustomization) -> Self {
+        self.customization = Some(Arc::new(source));
+        self
+    }
+
+    /// Resolves what devices show again, off the async runtime. A no-op
+    /// without a customization source.
+    pub fn refresh_customization(&self) {
+        if let Some(source) = &self.customization {
+            let source = Arc::clone(source);
+            tauri::async_runtime::spawn_blocking(move || source.refresh());
+        }
+    }
+
     pub fn with_advertiser(mut self, advertiser: impl HostAdvertiser) -> Self {
         self.advertiser = Some(Box::new(advertiser));
         self
@@ -730,6 +749,17 @@ impl LibraryHost {
             self.config.cache_dir.clone(),
         )
         .with_pairing(pairing);
+        let api = match &self.customization {
+            Some(source) => {
+                let source = Arc::clone(source);
+                let refreshed = Arc::clone(&source);
+                tokio::task::spawn_blocking(move || refreshed.refresh())
+                    .await
+                    .map_err(|e| HostError::other(e.to_string()))?;
+                api.with_customization(customization::SharedCustomization(source))
+            }
+            None => api,
+        };
         let (shutdown, stop) = oneshot::channel::<()>();
         let serve = self.config.serve.clone();
         let task = tokio::spawn(async move {
@@ -1014,6 +1044,10 @@ pub fn init(app: &AppHandle) -> Result<(), String> {
         )
         .with_availability(available)
         .with_advertiser(advertise::Bonjour)
+        .with_customization(customization::DesktopCustomization::new({
+            let app = app.clone();
+            move || customization::app_active_items(&app)
+        }))
         .with_devices_listener({
             let emitter = app.clone();
             move || {
@@ -1046,6 +1080,15 @@ pub fn init(app: &AppHandle) -> Result<(), String> {
         });
     }
     Ok(())
+}
+
+/// Tells devices of a change to the active theme or visualizer, or to any
+/// installed item, once it is resolved. Does nothing when the host isn't set
+/// up or this build doesn't ship devices.
+pub fn customization_changed(app: &AppHandle) {
+    if let Ok(host) = host(app) {
+        host.refresh_customization();
+    }
 }
 
 /// The managed host, or [`HostError::Disabled`] when this build doesn't ship
