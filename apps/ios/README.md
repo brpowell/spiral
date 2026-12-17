@@ -219,7 +219,7 @@ around it is a locked-down `WKWebView` (`Visualizer/VizStage.swift`):
 Audio comes from an `MTAudioProcessingTap` on each player item (`Playback/AudioTap.swift`). The tap
 sees audio when it's decoded, which is well ahead of when it's heard (about 190 ms on the speaker,
 up to minutes over AirPlay), so a Rust `AudioFrameTimeline` keeps analyser frames by item time and
-the view draws the one for the player's current time Where there is none (a new item before its
+the view draws the one for the player's current time. Where there is none (a new item before its
 audio arrives, a seek), `AnalyserFrameHold` decays the last frame through silence as the desktop's
 analyser does, with a flat waveform, so a visualizer never gets nothing between tracks.
 
