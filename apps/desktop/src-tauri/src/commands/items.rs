@@ -312,7 +312,9 @@ pub fn install_item(
         }
     };
 
-    install_item_from_path(&app, &source).map(Some)
+    let installed = install_item_from_path(&app, &source)?;
+    crate::library_host::customization_changed(&app);
+    Ok(Some(installed))
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -454,6 +456,7 @@ pub fn link_item_folder(app: AppHandle, path: Option<String>) -> Result<Option<S
     app_settings.linked_item_paths.push(normalized.clone());
     settings::write_settings(&app, &app_settings)?;
     crate::path_scope::allow_dir(&app, Path::new(&normalized));
+    crate::library_host::customization_changed(&app);
     Ok(Some(normalized))
 }
 
@@ -481,6 +484,7 @@ pub fn unlink_item(app: AppHandle, path: String) -> Result<(), String> {
     if let Some(effective_id) = effective_id {
         forget_item_references(&app, &effective_id)?;
     }
+    crate::library_host::customization_changed(&app);
     Ok(())
 }
 
@@ -566,6 +570,7 @@ pub fn update_item_metadata(
     if changed_identity {
         remap_item_references(&app, &item.effective_id, &new_effective)?;
     }
+    crate::library_host::customization_changed(&app);
     Ok(new_effective)
 }
 
@@ -709,7 +714,9 @@ pub fn uninstall_item(app: AppHandle, item_id: String) -> Result<(), String> {
     packs::ensure_packs_ready(&app)?;
     let item_id = item_id.trim();
     uninstall_installed_item(&app, item_id)?;
-    forget_item_references(&app, item_id)
+    forget_item_references(&app, item_id)?;
+    crate::library_host::customization_changed(&app);
+    Ok(())
 }
 
 /// Refuse to delete a folder that is clearly more than one item: a git checkout, or a folder
@@ -769,7 +776,9 @@ pub fn delete_linked_item(app: AppHandle, item_id: String) -> Result<(), String>
 
     fs::remove_dir_all(&canonical)
         .map_err(|e| format!("failed to delete \"{}\": {e}", item.effective_id))?;
-    forget_item_references(&app, &item.effective_id)
+    forget_item_references(&app, &item.effective_id)?;
+    crate::library_host::customization_changed(&app);
+    Ok(())
 }
 
 /// Preferences → Studio → Default Publisher ID.

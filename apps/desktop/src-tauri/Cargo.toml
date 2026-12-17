@@ -156,3 +156,7 @@ tauri-plugin-updater = "2.14.1"
 [dev-dependencies]
 # Reads back the pairing QR code in tests, with the brandmark over it.
 rqrr = "0.10"
+# Item folders for the customization tests.
+tempfile = "3"
+# Requests to the host's router in the customization tests.
+tower = { version = "0.5", features = ["util"] }

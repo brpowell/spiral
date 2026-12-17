@@ -58,13 +58,15 @@ fn readable_slots<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Slot>, D::Error
     #[derive(Deserialize)]
     #[serde(untagged)]
     enum Lenient {
-        Readable(Slot),
+        // Boxed: with serde_json's `preserve_order` (desktop turns it on) a
+        // slot is big enough for clippy's `large_enum_variant`.
+        Readable(Box<Slot>),
         Unreadable(IgnoredAny),
     }
     Ok(Vec::<Lenient>::deserialize(d)?
         .into_iter()
         .filter_map(|slot| match slot {
-            Lenient::Readable(slot) => Some(slot),
+            Lenient::Readable(slot) => Some(*slot),
             Lenient::Unreadable(_) => None,
         })
         .collect())
