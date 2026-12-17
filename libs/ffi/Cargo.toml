@@ -13,6 +13,8 @@ publish = false
 bindgen = ["uniffi/cli"]
 
 [dependencies]
+# Visualizer audio frames, analysed the same way as on the desktop.
+spiral-analyser = { path = "../analyser" }
 # Theme colours, derived the same way as on the desktop.
 spiral-appearance = { path = "../appearance" }
 # The theme font ids a theme may name.

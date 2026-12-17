@@ -1,3 +1,4 @@
+import CryptoKit
 import SpiralCore
 import SwiftUI
 import XCTest
@@ -33,6 +34,26 @@ private actor FakeCustomizationHost: CustomizationHost {
     func reportCustomization(_ body: Data) async throws(TransportError) {
         reports.append(body)
     }
+
+    /// Files by hash, as `GET /v1/files/{sha256}` serves them.
+    var files: [String: Data] = [:]
+    private(set) var fetched: [String] = []
+
+    func serve(_ data: Data) -> String {
+        let hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        files[hash] = data
+        return hash
+    }
+
+    func replace(_ hash: String, with data: Data) {
+        files[hash] = data
+    }
+
+    func customizationFile(sha256: String) async throws(TransportError) -> Data {
+        fetched.append(sha256)
+        guard let data = files[sha256] else { throw .status(404, "") }
+        return data
+    }
 }
 
 private func theme(_ tokens: [String: String], font: String = "inter") -> [String: Any] {
@@ -42,6 +63,23 @@ private func theme(_ tokens: [String: String], font: String = "inter") -> [Strin
         "payload": ["tokens": tokens, "font": font],
     ]
 }
+
+private func visualizer(_ children: [[String: Any]], files: [(String, Data, String)], host: FakeCustomizationHost)
+    async -> [String: Any]
+{
+    var listed: [[String: Any]] = []
+    for (path, data, type) in files {
+        let hash = await host.serve(data)
+        listed.append(["path": path, "sha256": hash, "size": data.count, "type": type])
+    }
+    return [
+        "slot": "visualizer", "kind": "visualizer@1",
+        "item": ["id": "acme.viz.wave", "version": "1.0.0", "name": "Wave"],
+        "payload": ["children": children], "files": listed,
+    ]
+}
+
+private let waveScript = Data("export default { draw() {} }".utf8)
 
 private let paper = [
     "color-bg": "#f7f3ea", "color-text-primary": "#2a2620",
@@ -158,11 +196,96 @@ final class CustomizationTests: XCTestCase {
         XCTAssertEqual(Typeface(fontId: "something-new"), .system(.default))
     }
 
+    func testTheHostsVisualizerIsFetchedAndShown() async throws {
+        let host = FakeCustomizationHost()
+        let slot = await visualizer(
+            [["kind": "canvas", "entry": "wave.js", "opacity": 0.5, "blend": "screen"]],
+            files: [("wave.js", waveScript, "text/javascript")], host: host)
+        await host.answer([theme(paper), slot], revision: 7)
+        let customization = Customization(host: host, folder: folder)
+        await customization.refresh()
+
+        let fetched = await host.fetched
+        XCTAssertEqual(fetched.count, 1)
+        XCTAssertTrue(customization.visualizer.fromHost)
+        XCTAssertEqual(customization.visualizer.name, "Wave")
+        let layer = try XCTUnwrap(customization.visualizer.layers.first)
+        XCTAssertEqual(layer.source, String(data: waveScript, encoding: .utf8))
+        XCTAssertEqual(layer.opacity, 0.5)
+        XCTAssertEqual(layer.blend, "screen")
+        let slots = (await reports(host).last?["slots"] as? [[String: Any]]) ?? []
+        let reported = slots.first { $0["slot"] as? String == "visualizer" }
+        XCTAssertEqual(reported?["state"] as? String, "shown")
+
+        // A relaunch shows it from the cache, without asking for the file again.
+        let relaunched = Customization(host: host, folder: folder)
+        XCTAssertEqual(relaunched.visualizer.name, "Wave")
+        await relaunched.refresh()
+        let fetchedAgain = await host.fetched
+        XCTAssertEqual(fetchedAgain.count, 1)
+    }
+
+    func testAFileThatDoesntMatchItsHashIsNotShown() async {
+        let host = FakeCustomizationHost()
+        let slot = await visualizer(
+            [["kind": "canvas", "entry": "wave.js"]], files: [("wave.js", waveScript, "text/javascript")],
+            host: host)
+        // The host serves other bytes under that hash.
+        let hash = ((slot["files"] as? [[String: Any]])?.first?["sha256"] as? String)!
+        await host.replace(hash, with: Data("export default { draw() { evil() } }".utf8))
+        await host.answer([slot], revision: 8)
+        let customization = Customization(host: host, folder: folder)
+        await customization.refresh()
+
+        XCTAssertFalse(customization.visualizer.fromHost)
+        XCTAssertEqual(customization.visualizer, .builtIn)
+    }
+
+    func testABrokenVisualizerFallsBackAndSaysWhy() async {
+        let host = FakeCustomizationHost()
+        let slot = await visualizer(
+            [["kind": "canvas", "entry": "wave.js", "blend": "url(javascript:alert(1))"]],
+            files: [("wave.js", waveScript, "text/javascript")], host: host)
+        await host.answer([slot], revision: 9)
+        let customization = Customization(host: host, folder: folder)
+        await customization.refresh()
+
+        XCTAssertEqual(customization.visualizer, .builtIn)
+        let reported = (await reports(host).last?["slots"] as? [[String: Any]])?.first
+        XCTAssertEqual(reported?["state"] as? String, "fallback")
+        XCTAssertTrue((reported?["detail"] as? String)?.contains("blend") == true)
+    }
+
+    func testAVisualizerThatKeepsFailingIsReplacedUntilTheHostSendsAnother() async {
+        let host = FakeCustomizationHost()
+        let slot = await visualizer(
+            [["kind": "canvas", "entry": "wave.js"]], files: [("wave.js", waveScript, "text/javascript")],
+            host: host)
+        await host.answer([slot], revision: 10, etag: "\"r10\"")
+        let customization = Customization(host: host, folder: folder)
+        await customization.refresh()
+        XCTAssertTrue(customization.visualizer.fromHost)
+
+        customization.visualizerFailed(reason: "timed out")
+        XCTAssertEqual(customization.visualizer, .builtIn)
+        await customization.refresh()
+        XCTAssertEqual(customization.visualizer, .builtIn)
+        // Give the report its turn.
+        for _ in 0..<50 where await host.reports.count < 2 { try? await Task.sleep(for: .milliseconds(10)) }
+        let reported = (await reports(host).last?["slots"] as? [[String: Any]])?.first
+        XCTAssertEqual(reported?["state"] as? String, "failed")
+        XCTAssertTrue((reported?["detail"] as? String)?.contains("timed out") == true)
+
+        await host.answer([slot], revision: 11, etag: "\"r11\"")
+        await customization.refresh()
+        XCTAssertTrue(customization.visualizer.fromHost)
+    }
+
     func testTheHelloSaysWhatThisAppRenders() throws {
         let body = try JSONEncoder().encode(DeviceHello(deviceName: "Phone", freeBytes: nil))
         let json = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
         let capabilities = try XCTUnwrap(json["capabilities"] as? [String: Any])
-        XCTAssertEqual(capabilities["kinds"] as? NSDictionary, ["theme": [1]])
+        XCTAssertEqual(capabilities["kinds"] as? NSDictionary, ["theme": [1], "visualizer": [1]])
         XCTAssertEqual(Set(capabilities["fonts"] as? [String] ?? []), Set(Typeface.fontIds))
     }
 }

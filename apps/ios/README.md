@@ -20,6 +20,16 @@ It needs Rust with the `aarch64-apple-ios` and `aarch64-apple-ios-sim` targets (
 them) and takes a few minutes the first time. See `libs/ffi/README.md`. Until it has run, Xcode
 can't resolve the package.
 
+The visualizer runtime is build output too. Build it after cloning and after changing
+`libs/viz-runtime` or `apps/ios/VizRuntime` (it uses the desktop's `node_modules`, so run
+`npm ci` in `apps/desktop` first):
+
+```bash
+apps/ios/scripts/build-viz-runtime.sh
+```
+
+Without it the app builds but draws no visualizer, and `VizStageTests` skip.
+
 Then open `Spiral.xcodeproj` in Xcode, or from `apps/ios`:
 
 ```bash
@@ -182,6 +192,39 @@ Palatino, SF Mono and SF.
 
 To try themes in the simulator, run dev-host with `--theme <theme.json>` (a copy of one of
 `apps/desktop/src-tauri/packs/builtin/themes/*/theme.json`) and edit the file while the app runs.
+
+## Visualizer
+
+Now Playing can show a visualizer in place of the cover: the computer's `visualizer@1` slot when
+it works, else the built-in bars. The phone never gets a `.spk`. The computer sends the resolved
+layer list and the files it names, which the app fetches by hash (`GET /v1/files/{sha256}`) into
+the Rust `CustomizationCache`, which checks each one's hash. `visualizer_layers` (`libs/ffi`) checks
+the layers again: known kinds, files the slot carries with the right media type, clamped numbers,
+at most 8 layers.
+
+The layers run in the desktop's sandbox (`libs/viz-runtime`): each script layer is a Worker with
+its own OffscreenCanvas, under the worker CSP and the runtime's global lockdown. On iOS the page
+around it is a locked-down `WKWebView` (`Visualizer/VizStage.swift`):
+
+- Everything loads from `spiral-viz://app/`, served by `VizSchemeHandler` from a fixed table (the
+  page, the runtime, its worker) plus the media of the visualizer on show, by hash. GET only, and
+  every answer carries a CSP. Pack scripts never come through it: the app reads them from the cache
+  and hands them to the runtime as text.
+- A content rule list blocks every other URL; the navigation delegate refuses everything after the
+  first load; no windows, link previews, persistent storage, camera or microphone.
+- One message handler, `vizStatus`, whose messages are parsed strictly and capped.
+- The runtime runs in the page's world, not an isolated `WKContentWorld`: WebKit drops a worker's
+  CSP header when an isolated world starts the worker. `VizStageTests` show it.
+
+Audio comes from an `MTAudioProcessingTap` on each player item (`Playback/AudioTap.swift`). The tap
+sees audio when it's decoded, which is well ahead of when it's heard (about 190 ms on the speaker,
+up to minutes over AirPlay), so a Rust `AudioFrameTimeline` keeps analyser frames by item time and
+the view draws the one for the player's current time.
+
+A layer whose worker fails restarts, up to three times in 30 s; one that keeps failing, or a web
+process that dies twice, stops the computer's visualizer until it sends another, and the status
+report says why. `VizStageTests` run attacks from inside a worker (network, eval, imports, the
+message handler) and through the real runtime, each with a positive control.
 
 ## How sync works
 
