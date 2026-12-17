@@ -738,6 +738,17 @@ const FILE_CACHE_CONTROL: &str = "private, max-age=31536000, immutable";
 
 /// `GET /v1/files/{sha256}`: a file a current slot names, within its kind's
 /// limits and checked against its hash.
+///
+/// The hash is checked first and the file streamed afterwards, by path, so
+/// the file can change in between. The host's check only catches a file
+/// changed before the request; the device is what must not trust the host:
+/// its cache hashes every download and discards any that doesn't match.
+///
+/// A range request checks the whole file again, so every range of a 64 MiB
+/// video costs a 64 MiB read. That is accepted rather than cached: devices
+/// download each file whole into their cache and play it from there, so
+/// they don't ask in ranges. Ranges work for any client that does, at that
+/// cost, and the file permits bound how many such checks run at once.
 async fn customization_file(
     State(state): State<AppState>,
     hash: Result<UrlPath<String>, PathRejection>,

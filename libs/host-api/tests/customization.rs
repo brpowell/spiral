@@ -480,3 +480,42 @@ async fn a_host_without_customization_has_none_of_its_routes() {
     host.hello(json!({ "kinds": { "theme": [1] } })).await;
     assert!(host.devices.list().unwrap()[0].capabilities.is_some());
 }
+
+#[tokio::test]
+async fn a_file_counts_until_its_body_is_sent_or_dropped() {
+    let host = host();
+    // Larger than one read, so a body is left mid-way.
+    let clip = vec![3u8; 2 * 1024 * 1024];
+    let path = host.dir.path().join("clip.webm");
+    std::fs::write(&path, &clip).unwrap();
+    let hash = FileHash::of(&clip);
+    host.source.files.lock().unwrap().insert(
+        hash.clone(),
+        CustomizationFile::new(path, SlotKind::visualizer(), "video/webm"),
+    );
+    let uri = format!("/v1/files/{hash}");
+    let get = || send(&host.app, "GET", &uri, Some(&host.token), &[], None);
+
+    // Four bodies being sent hold every permit.
+    let mut sending = Vec::new();
+    for _ in 0..4 {
+        let response = get().await;
+        assert_eq!(response.status(), StatusCode::OK);
+        sending.push(response.into_body());
+    }
+    assert_eq!(get().await.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    // A client that goes away mid-body gives its permit back.
+    let mut partial = sending.pop().unwrap();
+    let first = partial.frame().await.unwrap().unwrap();
+    assert!(first.data_ref().unwrap().len() < clip.len());
+    drop(partial);
+    let response = get().await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(get().await.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    // So does one read to the end.
+    let whole = response.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(whole.len(), clip.len());
+    assert_eq!(get().await.status(), StatusCode::OK);
+}
