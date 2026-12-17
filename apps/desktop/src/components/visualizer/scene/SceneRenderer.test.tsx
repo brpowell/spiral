@@ -31,7 +31,8 @@ vi.mock("@/components/visualizer/context", () => ({
   }),
 }));
 
-vi.mock("@/components/visualizer/sandbox/SandboxedVizRenderer", () => ({
+vi.mock("@spiral/viz-runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@spiral/viz-runtime")>()),
   SandboxedVizRenderer: class {
     static create() {
       return new Promise(() => {});

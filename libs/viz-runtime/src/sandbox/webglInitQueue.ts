@@ -1,15 +1,9 @@
-import { getDesktopPlatform } from "@/lib/windows/windowChrome";
-
 /**
  * WebKitGTK aborts the whole web process when two worker threads create WebGL
  * contexts at the same moment (ANGLE throws while `EGL_CreateContext` runs on
- * both). Several visualizer workers start together whenever a grid of
- * previews renders, so on Linux their WebGL setup takes turns. WebKit on macOS
- * is not affected, and there WebGL workers keep starting in parallel.
+ * both). A host that runs on it passes `serializeWebglInit` so WebGL setup
+ * takes turns; elsewhere WebGL workers start in parallel.
  */
-export function webglInitNeedsQueue(): boolean {
-  return getDesktopPlatform() === "linux";
-}
 
 let tail: Promise<void> = Promise.resolve();
 

@@ -4,7 +4,7 @@ import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 // Vite loads this config before `resolve.alias` applies, so these modules (and
 // anything they import) must use relative imports, not `@/`.
-import { VIZ_WORKER_CSP } from "./src/components/visualizer/sandbox/workerCsp";
+import { VIZ_WORKER_CSP } from "../../libs/viz-runtime/src/sandbox/workerCsp";
 import {
   applyIconTagUpdate,
   parseIconTagUpdate,
@@ -12,6 +12,11 @@ import {
 } from "./src/lib/iconLibrary/iconTagTable";
 
 const host = process.env.TAURI_DEV_HOST;
+
+/** The visualizer runtime shared with the iOS app (`libs/viz-runtime`). */
+const VIZ_RUNTIME_SRC = fileURLToPath(
+  new URL("../../libs/viz-runtime/src", import.meta.url),
+);
 
 /** vite-node strips `#!…\n` but not `#!…\r\n`, so CRLF checkouts break .mjs imports. */
 function stripMjsShebang(): Plugin {
@@ -36,7 +41,7 @@ function vizWorkerCsp(): Plugin {
       server.middlewares.use((req, res, next) => {
         const [path, query = ""] = (req.url ?? "").split("?", 2);
         if (
-          path?.endsWith("/visualizer/sandbox/vizRenderer.worker.ts") &&
+          path?.endsWith("/viz-runtime/src/sandbox/vizRenderer.worker.ts") &&
           new URLSearchParams(query).has("worker_file")
         ) {
           res.setHeader("Content-Security-Policy", VIZ_WORKER_CSP);
@@ -117,7 +122,22 @@ function iconLabTags(): Plugin {
 export default defineConfig(async () => ({
   plugins: [react(), stripMjsShebang(), vizWorkerCsp(), iconLabTags()],
   resolve: {
-    alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) },
+    alias: [
+      {
+        find: /^@spiral\/viz-runtime$/,
+        replacement: `${VIZ_RUNTIME_SRC}/index.ts`,
+      },
+      {
+        find: /^@spiral\/viz-runtime\/(.*)$/,
+        replacement: `${VIZ_RUNTIME_SRC}/$1`,
+      },
+      {
+        find: "@",
+        replacement: fileURLToPath(new URL("./src", import.meta.url)),
+      },
+    ],
+    // libs/viz-runtime has no node_modules of its own: its imports resolve here.
+    dedupe: ["three", "acorn"],
   },
   // Expose SPIRAL_* (e.g. SPIRAL_ENABLE_UPDATER) alongside default VITE_*.
   envPrefix: ["VITE_", "SPIRAL_"],
@@ -127,7 +147,11 @@ export default defineConfig(async () => ({
         extends: true,
         test: {
           name: "unit",
-          include: ["src/**/*.test.ts", "scripts/**/*.test.mjs"],
+          include: [
+            "src/**/*.test.ts",
+            "scripts/**/*.test.mjs",
+            "../../libs/viz-runtime/src/**/*.test.ts",
+          ],
           environment: "node",
           setupFiles: ["./src/test/setup.unit.ts"],
         },
@@ -163,5 +187,7 @@ export default defineConfig(async () => ({
       // 3. tell Vite to ignore watching `src-tauri`
       ignored: ["**/src-tauri/**"],
     },
+    // 4. serve the shared visualizer runtime from outside this folder
+    fs: { allow: [".", VIZ_RUNTIME_SRC] },
   },
 }));

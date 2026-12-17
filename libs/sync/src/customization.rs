@@ -200,7 +200,7 @@ const THEME_V1_LIMITS: KindLimits = KindLimits {
 };
 
 /// The largest a visualizer's script may be. Matches the visualizer sandbox's
-/// `MAX_RENDERER_SOURCE_BYTES` (desktop's `visualizer/sandbox/resourceBudgets.ts`), which
+/// `MAX_RENDERER_SOURCE_BYTES` (`libs/viz-runtime/src/sandbox/resourceBudgets.ts`), which
 /// refuses anything larger, so a device never downloads a script it can't run.
 const MAX_VISUALIZER_SCRIPT_BYTES: u64 = 512 * 1024;
 

@@ -2,14 +2,8 @@
  * Host ↔ worker message protocol for sandboxed visualizer draw modules.
  */
 
-import type {
-  VizFrame,
-  VizRendererEngine,
-} from "@/components/visualizer/vizRendererApi";
-import type {
-  VizTrackImagePayload,
-  VizTrackWire,
-} from "@/components/visualizer/vizTrack";
+import type { VizFrame, VizRendererEngine } from "../frame";
+import type { VizTrackImagePayload, VizTrackWire } from "../track";
 
 export interface VizTrackMediaMessage {
   art: VizTrackImagePayload | null;

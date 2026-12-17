@@ -21,13 +21,13 @@ import type {
   VizRendererModule,
   VizWebGLRendererInstance,
   VizWebGLRendererModule,
-} from "@/components/visualizer/vizRendererApi";
+} from "../frame";
 import {
   materializeVizTrack,
   retainVizImages,
   type VizTrackImagePayload,
   type VizTrackWire,
-} from "@/components/visualizer/vizTrack";
+} from "../track";
 import type {
   HostToWorkerMessage,
   VizFrameMessage,
@@ -136,6 +136,10 @@ async function handleInit(
 
   const blob = new Blob([msg.source], { type: "text/javascript" });
   const url = URL.createObjectURL(blob);
+  const revoke = URL.revokeObjectURL.bind(URL);
+  // Sealed before the pack's module runs: its top level and create() must not
+  // mint blob URLs either.
+  sealBlobUrlApi();
   try {
     if (msg.engine === "canvas2d") {
       ctx2d = canvas.getContext("2d");
@@ -164,8 +168,7 @@ async function handleInit(
     }
     assertCanvasWithinBudget(canvas);
   } finally {
-    URL.revokeObjectURL(url);
-    sealBlobUrlApi();
+    revoke(url);
   }
 
   post({ type: "ready", layerLabel: msg.layerLabel });
