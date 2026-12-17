@@ -5971,6 +5971,7 @@ dependencies = [
 name = "spiral-ffi"
 version = "0.1.0"
 dependencies = [
+ "serde",
  "serde_json",
  "spiral-grouping",
  "spiral-sync",

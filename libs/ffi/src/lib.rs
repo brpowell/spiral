@@ -9,18 +9,26 @@
 //! - Offline download bookkeeping on the same [`Replica`]: the queue, the
 //!   removals, the files held, the plan outbox and held reports. The app
 //!   downloads and deletes files; Rust decides which and keeps the books.
+//! - [`CustomizationCache`]: what the host says to show (themes,
+//!   visualizers) and the files it needs, verified by hash and kept for the
+//!   next launch. The app downloads; Rust checks and keeps what arrives.
 //! - Reads for the UI: tracks, playlists, albums and artists, grouped on read
 //!   by `spiral-grouping`. Nothing grouped is stored and no client keeps its
 //!   own copy of a grouping rule.
 //!
-//! Everything here is platform-neutral: plain records, enums, one object and
-//! one callback interface. Errors come back as [`SpiralError`]; nothing
+//! Everything here is platform-neutral: plain records, enums, a few objects
+//! and one callback interface. Errors come back as [`SpiralError`]; nothing
 //! panics across the boundary on bad input.
 
+mod customization;
 mod downloads;
 mod library;
 mod replica;
 
+pub use customization::{
+    capabilities_json, CachedFile, CachedSlot, CustomizationCache, CustomizationState,
+    DeviceCapabilities, FileDownload, WantedFile, MAX_CACHE_BYTES,
+};
 pub use downloads::{
     group_download_status, DownloadPlanEdit, DownloadPlanInfo, DownloadStatus, GroupCoverage,
     GroupDownload, HeldFile, HeldReportOutcome, HeldReportRequest, HeldSummary, PendingRemoval,
@@ -76,6 +84,20 @@ pub enum SpiralError {
     /// recorded; don't resend it in a loop.
     #[error("the host asked for an inventory in answer to an inventory")]
     InventoryRefused,
+    /// A customization file the latest response doesn't name, or a malformed
+    /// hash. Nothing was started.
+    #[error("no customization slot names file {sha256}")]
+    FileNotWanted { sha256: String },
+    /// A customization download that isn't the file its slot declared: too
+    /// large, short, or with another hash. It was deleted.
+    #[error("customization file {sha256} refused: {reason}")]
+    FileRejected { sha256: String, reason: String },
+    /// The customization cache has no room for the file. Nothing was started.
+    #[error("the customization cache is full")]
+    CacheFull,
+    /// The customization cache's folder couldn't be read or written.
+    #[error("customization cache: {message}")]
+    Storage { message: String },
 }
 
 impl From<spiral_sync::replica::ReplicaError> for SpiralError {
