@@ -50,6 +50,7 @@ dependencies = [
  "sha2 0.10.9",
  "socket2",
  "souvlaki",
+ "spiral-analyser",
  "spiral-appearance",
  "spiral-grouping",
  "spiral-host-api",
@@ -5960,6 +5961,10 @@ checksum = "d96d2d1d716fb500937168cc09353ffdc7a012be8475ac7308e1bdf0e3923300"
 dependencies = [
  "lock_api",
 ]
+
+[[package]]
+name = "spiral-analyser"
+version = "0.1.0"
 
 [[package]]
 name = "spiral-appearance"

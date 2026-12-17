@@ -990,7 +990,7 @@ Flow skins (`layout.type` is `row` or `column`) render the layout JSON as a real
 
 ## Visualizer cross-window data pipe
 
-The spectrum and waveform are computed in Rust from the native audio output's final mix (`src-tauri/src/native_audio/analyser.rs`) and streamed to the main window, which exposes them through `getAnalyser()` in `src/lib/playback/nativeAnalyser.ts` (consumed by `VisualizerSlot` / `SceneRenderer`). Library file and CD playback feed the same mix.
+The spectrum and waveform are computed in Rust from the native audio output's final mix (`libs/analyser`, run by `src-tauri/src/native_audio/analyser.rs`) and streamed to the main window, which exposes them through `getAnalyser()` in `src/lib/playback/nativeAnalyser.ts` (consumed by `VisualizerSlot` / `SceneRenderer`). Library file and CD playback feed the same mix.
 
 When skin mode runs in a **second Tauri webview**, it must not subscribe to the analyser itself (Rust serves a single subscriber, the main window). Plan:
 

@@ -52,7 +52,7 @@ mod tests {
         let loudest = frames_rx
             .try_iter()
             .map(|frame| {
-                frame[..analyser::BIN_COUNT]
+                frame[..spiral_analyser::BIN_COUNT]
                     .iter()
                     .copied()
                     .max()
