@@ -49,8 +49,13 @@ export const MAX_WORKER_ERROR_LENGTH = 512;
 
 /** A worker-supplied string, made safe to log or pass on. */
 export function cleanWorkerText(text: string): string {
-  // eslint-disable-next-line no-control-regex -- stripping them is the point
-  const plain = text.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ");
+  // Control characters, line and paragraph separators, and bidi controls,
+  // which could forge or reorder a log line.
+  const plain = text.replace(
+    // eslint-disable-next-line no-control-regex -- stripping them is the point
+    /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g,
+    " ",
+  );
   return plain.length > MAX_WORKER_ERROR_LENGTH
     ? `${plain.slice(0, MAX_WORKER_ERROR_LENGTH)}…`
     : plain;
@@ -110,6 +115,11 @@ export interface SandboxedVizRendererOptions {
   /** Fires once after the first frame has been blitted to the display canvas. */
   onFirstFrame?: () => void;
   /**
+   * Fires after each frame the worker drew is blitted to the display canvas:
+   * the signal a restart policy's `drew()` wants.
+   */
+  onFrame?: () => void;
+  /**
    * Fires once after a fatal terminate (watchdog, context loss, budget, etc.).
    * Not called for intentional `dispose()` / abort cleanup.
    */
@@ -166,9 +176,10 @@ export class SandboxedVizRenderer {
   private frameBudgetMs: number;
   private fatalBudgetMs: number;
   /**
-   * The first frame may take as long as init: a cold WebGL start compiles its
-   * shaders on the first draw, which took ~530 ms on an iPhone 16 Pro, over the
-   * 500 ms fatal budget.
+   * A WebGL sandbox's first frame may take as long as its init: a cold start
+   * compiles its shaders on the first draw, which took ~530 ms on an iPhone 16
+   * Pro, over the 500 ms fatal budget. Canvas 2d has no such cost and keeps its
+   * fatal budget.
    */
   private firstFrameBudgetMs: number;
   /** The largest backing store the host has asked for; returned bitmaps must fit. */
@@ -190,6 +201,7 @@ export class SandboxedVizRenderer {
     reject: (err: Error) => void;
   } | null = null;
   private onFirstFrame: (() => void) | null;
+  private onFrame: (() => void) | null;
   private onTerminated: ((reason: string) => void) | null;
   private firstFrameNotified = false;
   /** Image ids already copied into this worker. Pruned to the current track. */
@@ -204,19 +216,21 @@ export class SandboxedVizRenderer {
     engine: VizRendererEngine,
     onFirstFrame?: () => void,
     onTerminated?: (reason: string) => void,
+    onFrame?: () => void,
   ) {
     this.worker = worker;
     this.displayCtx = displayCtx;
     this.layerLabel = layerLabel;
     this.engine = engine;
     this.onFirstFrame = onFirstFrame ?? null;
+    this.onFrame = onFrame ?? null;
     this.onTerminated = onTerminated ?? null;
     this.frameBudgetMs =
       engine === "webgl" ? WEBGL_FRAME_BUDGET_MS : FRAME_BUDGET_MS;
     this.fatalBudgetMs =
       engine === "webgl" ? WEBGL_FATAL_BUDGET_MS : FATAL_BUDGET_MS;
     this.firstFrameBudgetMs =
-      engine === "webgl" ? WEBGL_INIT_BUDGET_MS : INIT_BUDGET_MS;
+      engine === "webgl" ? WEBGL_INIT_BUDGET_MS : FATAL_BUDGET_MS;
     this.readyPromise = new Promise<void>((resolve, reject) => {
       this.resolveReady = resolve;
       this.rejectReady = reject;
@@ -224,8 +238,10 @@ export class SandboxedVizRenderer {
     this.worker.onmessage = (event: MessageEvent<unknown>) => {
       this.onWorkerMessage(event.data);
     };
+    // An error thrown outside the worker's own handler (a pack's timer, say)
+    // arrives here with pack-chosen text: cleaned like any worker message.
     this.worker.onerror = (event) => {
-      this.terminate(event.message || "worker error");
+      this.terminate(cleanWorkerText(event.message || "worker error"));
     };
     this.watchdogId = setInterval(
       () => this.tickWatchdog(),
@@ -279,6 +295,7 @@ export class SandboxedVizRenderer {
       opts.engine,
       opts.onFirstFrame,
       opts.onTerminated,
+      opts.onFrame,
     );
     host.syncDisplaySize(size);
 
@@ -607,6 +624,7 @@ export class SandboxedVizRenderer {
         this.firstFrameNotified = true;
         this.onFirstFrame?.();
       }
+      this.onFrame?.();
 
       if (elapsed > fatalBudgetMs) {
         this.terminate(

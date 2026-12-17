@@ -27,9 +27,14 @@ supplies what it needs.
 
 Pack code can make the worker post anything, so the host treats every worker message as hostile:
 it rebuilds each message from the fields it expects, refuses a `ready` for another layer, cuts
-error text to 512 characters without control characters, and terminates a worker whose bitmap is
-bigger than the canvas it was given. The first frame gets the init budget instead of the frame
-budget, because a cold WebGL start compiles its shaders on the first draw.
+error text (including errors thrown outside the worker's handler) to 512 characters without
+control, line-separator or bidi characters, and terminates a worker whose bitmap is bigger than
+the canvas it was given. A WebGL first frame gets the init budget instead of the frame budget,
+because a cold WebGL start compiles its shaders on the first draw.
+
+A host restarts a failed sandbox with `VizRestartPolicy`. It calls `started()` from `onFirstFrame`,
+`drew()` from `onFrame` (each bitmap that reaches the screen) and `failed()` on terminate, and
+waits the `delayMs` it returns. It gives up after three failures in a row or ten restarts in all.
 
 `apps/desktop/src/components/visualizer/viz-contract.md` describes the sandbox in full.
 

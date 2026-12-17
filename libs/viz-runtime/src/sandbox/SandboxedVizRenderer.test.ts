@@ -10,7 +10,8 @@ import {
 } from "./SandboxedVizRenderer";
 import {
   FATAL_BUDGET_MS,
-  INIT_BUDGET_MS,
+  WEBGL_FATAL_BUDGET_MS,
+  WEBGL_INIT_BUDGET_MS,
   type HostToWorkerMessage,
 } from "./protocol";
 
@@ -86,6 +87,7 @@ async function start(
   loadSource: (id: string, entry: string) => Promise<string> = async () =>
     SOURCE,
   onTerminated?: (reason: string) => void,
+  extra: { engine?: "canvas2d" | "webgl"; onFrame?: () => void } = {},
 ) {
   const { canvas, ctx } = displayCanvas();
   const sandbox = await SandboxedVizRenderer.create({
@@ -93,11 +95,12 @@ async function start(
     visualizerId: "test.viz",
     entry: "index.js",
     loadSource,
-    engine: "canvas2d",
+    engine: extra.engine ?? "canvas2d",
     width: 100,
     height: 50,
     dpr: 1,
     onTerminated,
+    onFrame: extra.onFrame,
   });
   return { sandbox, ctx, worker: FakeWorker.last! };
 }
@@ -154,6 +157,11 @@ describe("SandboxedVizRenderer worker messages", () => {
     expect(message.length).toBe(MAX_WORKER_ERROR_LENGTH + 1);
     expect(message).not.toMatch(/[\u0000-\u001f]/);
     expect(cleanWorkerText("fine")).toBe("fine");
+  });
+
+  it("strips line separators and bidi controls", () => {
+    const forged = "a\u2028b\u2029c\u202ed\u2066e\u2069f\u202ag";
+    expect(cleanWorkerText(forged)).toBe("a b c d e f g");
   });
 
   it("drops extra fields and refuses forged shapes", () => {
@@ -221,17 +229,44 @@ describe("SandboxedVizRenderer worker messages", () => {
     expect(reason.startsWith("boom ")).toBe(true);
     expect(reason.length).toBeLessThanOrEqual(MAX_WORKER_ERROR_LENGTH + 1);
   });
+
+  it("cleans an error thrown outside the worker's handler too", async () => {
+    // A pack's `setTimeout(() => { throw ... })` reaches worker.onerror.
+    const onTerminated = vi.fn();
+    const { worker } = await start(undefined, onTerminated);
+    worker.onerror?.({ message: `boom\u2028\u202e${"z".repeat(5000)}` });
+    const reason = onTerminated.mock.calls[0]?.[0] as string;
+    expect(reason.startsWith("boom  ")).toBe(true);
+    expect(reason).not.toMatch(/[\u2028\u202e]/);
+    expect(reason.length).toBe(MAX_WORKER_ERROR_LENGTH + 1);
+  });
+
+  it("reports each frame that reaches the screen, not each frame sent", async () => {
+    const onFrame = vi.fn();
+    const { sandbox, worker } = await start(undefined, undefined, { onFrame });
+    sandbox.postFrame(frame());
+    sandbox.postFrame(frame());
+    expect(onFrame).not.toHaveBeenCalled();
+    worker.send({
+      type: "rendered",
+      seq: worker.lastFrameSeq(),
+      bitmap: new FakeBitmap(100, 50),
+    });
+    expect(onFrame).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("SandboxedVizRenderer first-frame grace", () => {
-  it("gives the first frame the init budget, later frames the fatal one", async () => {
+  it("gives a WebGL first frame the init budget, later frames the fatal one", async () => {
     vi.useFakeTimers({ toFake: ["performance", "setInterval", "setTimeout"] });
     const onTerminated = vi.fn();
-    const { sandbox, worker } = await start(undefined, onTerminated);
+    const { sandbox, worker } = await start(undefined, onTerminated, {
+      engine: "webgl",
+    });
 
     // A cold first frame slower than the fatal budget but inside init's.
     sandbox.postFrame(frame());
-    vi.advanceTimersByTime(FATAL_BUDGET_MS * 2);
+    vi.advanceTimersByTime(WEBGL_FATAL_BUDGET_MS * 2);
     expect(onTerminated).not.toHaveBeenCalled();
     worker.send({
       type: "rendered",
@@ -242,7 +277,7 @@ describe("SandboxedVizRenderer first-frame grace", () => {
 
     // The next one gets the normal fatal budget.
     sandbox.postFrame(frame());
-    vi.advanceTimersByTime(FATAL_BUDGET_MS * 2);
+    vi.advanceTimersByTime(WEBGL_FATAL_BUDGET_MS * 2);
     expect(onTerminated).toHaveBeenCalledWith(
       expect.stringContaining("watchdog"),
     );
@@ -251,9 +286,22 @@ describe("SandboxedVizRenderer first-frame grace", () => {
   it("still kills a first frame that outlasts the init budget", async () => {
     vi.useFakeTimers({ toFake: ["performance", "setInterval", "setTimeout"] });
     const onTerminated = vi.fn();
+    const { sandbox } = await start(undefined, onTerminated, {
+      engine: "webgl",
+    });
+    sandbox.postFrame(frame());
+    vi.advanceTimersByTime(WEBGL_INIT_BUDGET_MS + 100);
+    expect(onTerminated).toHaveBeenCalledWith(
+      expect.stringContaining("watchdog"),
+    );
+  });
+
+  it("gives a canvas 2d first frame only the fatal budget", async () => {
+    vi.useFakeTimers({ toFake: ["performance", "setInterval", "setTimeout"] });
+    const onTerminated = vi.fn();
     const { sandbox } = await start(undefined, onTerminated);
     sandbox.postFrame(frame());
-    vi.advanceTimersByTime(INIT_BUDGET_MS + 100);
+    vi.advanceTimersByTime(FATAL_BUDGET_MS * 2);
     expect(onTerminated).toHaveBeenCalledWith(
       expect.stringContaining("watchdog"),
     );
