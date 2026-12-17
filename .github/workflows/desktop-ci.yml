@@ -5,6 +5,7 @@ on:
     paths:
       - "apps/desktop/**"
       - "libs/spk-format/**"
+      - "libs/analyser/**"
       - "libs/viz-runtime/**"
       - "libs/sync/tests/fixtures/**"
       - "Cargo.toml"
@@ -19,6 +20,7 @@ on:
     paths:
       - "apps/desktop/**"
       - "libs/spk-format/**"
+      - "libs/analyser/**"
       - "libs/viz-runtime/**"
       - "libs/sync/tests/fixtures/**"
       - "Cargo.toml"
