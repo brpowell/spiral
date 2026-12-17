@@ -336,8 +336,7 @@ fn quantize(rgba: &[u8]) -> Option<Vec<Swatch>> {
     let (mut rmin, mut rmax, mut gmin, mut gmax, mut bmin, mut bmax) =
         (usize::MAX, 0, usize::MAX, 0, usize::MAX, 0);
     let mut kept = 0;
-    for px in rgba.chunks_exact(4) {
-        let (r, g, b, a) = (px[0], px[1], px[2], px[3]);
+    for &[r, g, b, a] in rgba.as_chunks::<4>().0 {
         // The default filter: opaque enough, and not near-white.
         if a < 125 || (r > 250 && g > 250 && b > 250) {
             continue;
@@ -840,7 +839,9 @@ mod tests {
         assert_eq!(out.len(), 128 * 64 * 4);
         // Red at half alpha, not a darkened red.
         assert!(out
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .all(|p| p[0] == 255 && p[1] == 0 && p[3] == 128));
     }
 
