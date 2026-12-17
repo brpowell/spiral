@@ -87,6 +87,7 @@ struct PairingView: View {
                     }
                 }
             }
+            .themedPage()
             .navigationTitle(model.saved == nil ? "Spiral" : "Computer")
         }
         .sheet(isPresented: $scanning) {

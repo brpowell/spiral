@@ -12,6 +12,8 @@
 //! - [`CustomizationCache`]: what the host says to show (themes,
 //!   visualizers) and the files it needs, verified by hash and kept for the
 //!   next launch. The app downloads; Rust checks and keeps what arrives.
+//!   Its `appearance()` is the theme to show: the host's, checked, with its
+//!   palette derived by `spiral-appearance`, or the built-in Sprig Dark.
 //! - Reads for the UI: tracks, playlists, albums and artists, grouped on read
 //!   by `spiral-grouping`. Nothing grouped is stored and no client keeps its
 //!   own copy of a grouping rule.
@@ -24,6 +26,7 @@ mod customization;
 mod downloads;
 mod library;
 mod replica;
+mod theme;
 
 pub use customization::{
     capabilities_json, CachedFile, CachedSlot, CustomizationCache, CustomizationState,
@@ -38,6 +41,10 @@ pub use library::{AlbumInfo, ArtistInfo, ArtistMode, PlaylistInfo, TrackInfo};
 pub use replica::{
     ChangesOutcome, HostState, Replica, ReplicaObserver, ReplicaUpdate, SnapshotReason, SyncAction,
     SyncCursor, SyncEntity,
+};
+pub use theme::{
+    builtin_theme, customization_status_json, theme_font_ids, AppTheme, Rgba, SlotReport,
+    SlotReportState, ThemeAppearance, ThemePalette,
 };
 
 uniffi::setup_scaffolding!("spiral_core");

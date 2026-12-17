@@ -398,6 +398,24 @@ impl Drop for FileDownload {
     }
 }
 
+impl CustomizationCache {
+    /// The slot named `slot` on show, if any.
+    pub(crate) fn shown_slot(&self, slot: &str) -> Option<Slot> {
+        let state = self.inner.state();
+        state
+            .stored
+            .shown
+            .iter()
+            .find(|shown| shown.slot.slot == slot)
+            .map(|shown| shown.slot.clone())
+    }
+
+    /// What this app renders.
+    pub(crate) fn capabilities(&self) -> &Capabilities {
+        &self.inner.capabilities
+    }
+}
+
 impl Inner {
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())

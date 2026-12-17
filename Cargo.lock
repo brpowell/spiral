@@ -5975,8 +5975,10 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "spiral-appearance",
  "spiral-grouping",
  "spiral-sync",
+ "spk-format",
  "tempfile",
  "thiserror 2.0.20",
  "uniffi",

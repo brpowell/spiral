@@ -68,6 +68,14 @@ Android can use it through Kotlin bindings later.
   - Files are stored under `files/<sha256>` only; a slot's `path` never reaches the disk. Only
     files the latest response or the slots on show name are kept, 512 MiB in all (`cacheFull`
     past that).
+  - `appearance()` is the theme to show, as an `AppTheme`: never read the `appearance` slot's
+    `payloadJson` yourself. Rust checks it (it reads as `theme@1`, every colour token is `#rgb`
+    or `#rrggbb` and the required ones are there) and derives the whole `ThemePalette` with
+    `spiral-appearance`, as the desktop does. Anything else gives `builtinTheme()`, Sprig Dark.
+    A font id not in the capabilities is replaced with Rubik, and the theme still shows. Its
+    `report` says how the slot went: send it with
+    `customizationStatusJson(revision:slots:)` as `PUT /v1/devices/self/customization/status`.
+  - `themeFontIds()` lists every font id a theme may name.
 - Errors are `SpiralError`. Bad input throws and never panics.
 
 ## Building the XCFramework

@@ -542,6 +542,7 @@ cargo run -p spiral-host-api --features dev-host --bin dev-host -- --db /path/to
 | `--token-file` | None. Read instead of `SPIRAL_DEV_TOKEN`. |
 | `--pair` | Off. Lets devices pair (see below). |
 | `--advertise` | Off. Advertises over Bonjour while it runs. Needs a LAN `--addr`, such as `0.0.0.0:7878`. |
+| `--theme` | None. A theme pack's `theme.json` to show devices in their `appearance` slot (see below). |
 
 - The per-user data folder is `spiral-dev-host` in `~/Library/Application Support` (macOS),
   `$XDG_DATA_HOME` or `~/.local/share` (Linux) or `%LOCALAPPDATA%` (Windows). It is never the
@@ -550,6 +551,10 @@ cargo run -p spiral-host-api --features dev-host --bin dev-host -- --db /path/to
   because other processes can read those. It must be at least 22 characters (128 bits). With
   `--pair` it is optional.
 - The cache and identity folders can't be inside the Spiral folder.
+- With `--theme`, devices get the file's colour tokens and `font-ui` as a `theme@1` slot, as the
+  desktop app will send its active theme. dev-host reads the file again when it changes and tells
+  subscribed devices (`customization_changed`). It sends the tokens unchecked, so a broken file
+  tests a device's fallback.
 
 On start, dev-host prints its pin, `sha256//<base64>`. Pass it to curl with `--pinnedpubkey`.
 curl also needs `-k` because the certificate is self-signed; the pin is still checked, and a

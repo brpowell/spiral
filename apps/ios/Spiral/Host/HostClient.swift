@@ -1,4 +1,5 @@
 import Foundation
+import SpiralCore
 
 /// `PairResponse` in `libs/sync/src/pairing.rs`.
 struct PairResponse: Decodable {
@@ -82,10 +83,23 @@ struct DeviceHello: Encodable, Equatable {
     let freeBytes: UInt64?
     var totalBytes = DownloadFolder.standard.totalBytes()
     var shape = DeviceShape.saved()
+    /// The customization kinds and fonts this app renders.
+    var capabilities = HelloCapabilities(Customization.capabilities)
 
     enum CodingKeys: String, CodingKey {
         case deviceName = "device_name", supportsDownloads = "supports_downloads", freeBytes = "free_bytes"
-        case totalBytes = "total_bytes", shape
+        case totalBytes = "total_bytes", shape, capabilities
+    }
+}
+
+/// `capabilities` in the hello: `{ "kinds": { "theme": [1] }, "fonts": [...] }`.
+struct HelloCapabilities: Encodable, Equatable {
+    let kinds: [String: [UInt32]]
+    let fonts: [String]
+
+    init(_ capabilities: DeviceCapabilities) {
+        kinds = capabilities.kinds
+        fonts = capabilities.fonts
     }
 }
 

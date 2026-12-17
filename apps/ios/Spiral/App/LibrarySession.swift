@@ -52,6 +52,8 @@ final class LibrarySession {
     let player: Player
     /// Shows this phone as connected on the host while the app is in use.
     let live: LiveConnection
+    /// What the host shows here: its theme.
+    let customization: Customization
 
     /// Called once the host refuses the token.
     var onRemoved: (() -> Void)?
@@ -130,6 +132,7 @@ final class LibrarySession {
         let transport = transport
         let live = LiveConnection { () async throws(TransportError) in try await transport.openLive() }
         self.live = live
+        customization = Customization(host: transport)
         lastSynced = UserDefaults.standard.object(forKey: Self.lastSyncedKey) as? Date
         library.start()
         reportSyncProgress()
@@ -142,6 +145,7 @@ final class LibrarySession {
         live.onNotice = { [weak self] notice in
             switch notice {
             case .planChanged: Task { await self?.planChanged() }
+            case .customizationChanged: Task { await self?.customization.refresh() }
             }
         }
         live.onStateChanged = { [weak self] in self?.keepAwake() }
@@ -263,7 +267,9 @@ final class LibrarySession {
             status = .idle
             lastSynced = .now
             if case .upToDate = result, artworkComplete {} else { prefetchArtwork() }
+            // After the downloads pass, whose hello carries the capabilities.
             await downloads.run(.full)
+            await customization.refresh()
         } catch {
             guard !closed else { return }
             status = Self.status(after: error)

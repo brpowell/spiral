@@ -5,6 +5,7 @@ import UIKit
 /// through pairing with the computer. The lockup stays on screen throughout:
 /// the hero on the intro and the last step, small in the header between.
 struct WelcomeView: View {
+    @Environment(\.theme) private var theme
     let flow: WelcomeFlow
     @ObservedObject var pairing: PairingModel
     /// Called once the user finishes. The caller animates the hand-over.
@@ -234,7 +235,7 @@ struct WelcomeView: View {
                 } label: {
                     Image(systemName: "chevron.left")
                         .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(Brand.text)
+                        .foregroundStyle(theme.text)
                         .frame(width: 44, height: 44)
                         .backButtonSurface()
                 }
@@ -308,11 +309,11 @@ struct WelcomeView: View {
                 CodeArt(code: pairing.confirmCode ?? "", compact: metrics.isCompact)
             } note: {
                 HStack(spacing: 10) {
-                    ProgressView().tint(Brand.textSecondary)
+                    ProgressView().tint(theme.textSecondary)
                     Text("Waiting for your computer\u{2026}")
                 }
-                .font(Brand.font(15, relativeTo: .subheadline))
-                .foregroundStyle(Brand.textSecondary)
+                .font(theme.font(15, relativeTo: .subheadline))
+                .foregroundStyle(theme.textSecondary)
             } actions: {
                 EmptyView()
             }
@@ -578,6 +579,7 @@ struct WelcomeMetrics {
 
 /// One step: art and text, stacked or side by side, actions at the bottom.
 struct WelcomeStepPage<Art: View, Note: View, Actions: View>: View {
+    @Environment(\.theme) private var theme
     let metrics: WelcomeMetrics
     var lead: LocalizedStringKey?
     let title: LocalizedStringKey
@@ -656,20 +658,20 @@ struct WelcomeStepPage<Art: View, Note: View, Actions: View>: View {
         return VStack(alignment: alignment, spacing: 14) {
             if let lead {
                 Text(lead)
-                    .font(Brand.font(metrics.isCompact ? 18 : 20, relativeTo: .body))
-                    .foregroundStyle(Brand.textSecondary)
+                    .font(theme.font(metrics.isCompact ? 18 : 20, relativeTo: .body))
+                    .foregroundStyle(theme.textSecondary)
                     .padding(.bottom, 6)
             }
             Text(title)
-                .font(Brand.font(metrics.isCompact ? 30 : 36, weight: 700, relativeTo: .title1))
+                .font(theme.font(metrics.isCompact ? 30 : 36, weight: 700, relativeTo: .title1))
                 .tracking(-0.02 * (metrics.isCompact ? 30 : 36))
-                .foregroundStyle(Brand.text)
+                .foregroundStyle(theme.text)
             if let message {
                 Text(message)
-                    .font(Brand.font(metrics.isCompact ? 17 : 18, relativeTo: .body))
+                    .font(theme.font(metrics.isCompact ? 17 : 18, relativeTo: .body))
                     .lineSpacing(4)
-                    .foregroundStyle(Brand.textSecondary)
-                    .tint(Brand.accent)
+                    .foregroundStyle(theme.textSecondary)
+                    .tint(theme.accent)
             }
             // Stacked, a note sits as far below the message as the message's
             // heading is from the graphic, like the buttons.
@@ -698,13 +700,14 @@ struct WelcomeActions<Content: View>: View {
 /// into the page. The launch screen can only draw the plain page, so the fill
 /// eases in over it while the glyph sits still, before anything moves.
 struct WelcomeBackground: View {
+    @Environment(\.theme) private var theme
     @State private var filled = false
 
     var body: some View {
         ZStack {
-            Brand.background
+            theme.background
             Rectangle()
-                .fill(Brand.pageFill)
+                .fill(theme.pageFill)
                 .opacity(filled ? 1 : 0)
         }
         .onAppear {
@@ -719,6 +722,7 @@ struct WelcomeBackground: View {
 /// On a loop the button is pressed, its ring fills as if the app were
 /// downloading, and the screen fills with the brand mark from the button out.
 private struct DesktopArt: View {
+    @Environment(\.theme) private var theme
     static let downloads = URL(string: "https://spiralpowered.com/downloads")!
 
     let side: CGFloat
@@ -823,7 +827,7 @@ private struct DesktopArt: View {
         .background {
             Circle()
                 .fill(RadialGradient(
-                    colors: [Brand.accent.opacity(0.12), .clear],
+                    colors: [theme.accent.opacity(0.12), .clear],
                     center: .center, startRadius: 0, endRadius: side * 0.5
                 ))
                 .frame(width: side, height: side)
@@ -859,7 +863,7 @@ private struct DesktopArt: View {
                     // The brand fill spreads from the button to the display's corners.
                     ZStack {
                         Color(rgb: 0x202C0C)
-                        RadialGradient(colors: [Brand.accent.opacity(0.22), .clear],
+                        RadialGradient(colors: [theme.accent.opacity(0.22), .clear],
                                        center: .center, startRadius: 0, endRadius: displayWidth * 0.5)
                         SpiralGlyph.onTile
                             .frame(height: displayHeight * 0.5)
@@ -883,14 +887,14 @@ private struct DesktopArt: View {
                 .padding(.top, topBezel)
             }
             .frame(width: width, height: height)
-            .overlay(lid.inset(by: -line / 2).stroke(Brand.text, lineWidth: line))
+            .overlay(lid.inset(by: -line / 2).stroke(theme.text, lineWidth: line))
             // The base: a deck wider than the lid, with the notch for
             // opening it and a soft shadow under it.
             ZStack(alignment: .top) {
                 UnevenRoundedRectangle(topLeadingRadius: deck * 0.2, bottomLeadingRadius: deck * 0.9,
                                        bottomTrailingRadius: deck * 0.9, topTrailingRadius: deck * 0.2,
                                        style: .continuous)
-                    .fill(LinearGradient(colors: [Brand.text, Color(rgb: 0xBDB7A2)],
+                    .fill(LinearGradient(colors: [theme.text, theme.textSecondary],
                                          startPoint: .top, endPoint: .bottom))
                 UnevenRoundedRectangle(bottomLeadingRadius: deck * 0.35, bottomTrailingRadius: deck * 0.35,
                                        style: .continuous)
@@ -913,6 +917,7 @@ private struct DesktopArt: View {
 /// The badge: a leaf-green button with depth, like the primary buttons, in a
 /// ring that fills with the download.
 private struct DownloadBadge: View {
+    @Environment(\.theme) private var theme
     let size: CGFloat
     let beat: DesktopArt.Beat
 
@@ -923,17 +928,17 @@ private struct DownloadBadge: View {
         let ringSize = size + (gap + ringWidth) * 2
         ZStack {
             Circle()
-                .stroke(Brand.border, lineWidth: ringWidth)
+                .stroke(theme.border, lineWidth: ringWidth)
                 .frame(width: ringSize - ringWidth, height: ringSize - ringWidth)
                 .opacity(beat.ring)
             Circle()
                 .trim(from: 0, to: beat.progress)
-                .stroke(Brand.accent, style: StrokeStyle(lineWidth: ringWidth, lineCap: .round))
+                .stroke(theme.accent, style: StrokeStyle(lineWidth: ringWidth, lineCap: .round))
                 .rotationEffect(.degrees(-90))
                 .frame(width: ringSize - ringWidth, height: ringSize - ringWidth)
                 // A round cap draws a dot even at zero, so it fades in.
                 .opacity(beat.ring * min(1, beat.progress * 40))
-                .shadow(color: Brand.accent.opacity(0.35 * beat.progress), radius: 6)
+                .shadow(color: theme.accent.opacity(0.35 * beat.progress), radius: 6)
             ZStack {
                 Circle()
                     .fill(Color(rgb: 0x5A7A1C))
@@ -948,7 +953,7 @@ private struct DownloadBadge: View {
 
     private var face: some View {
         ZStack {
-            Circle().fill(Brand.accent)
+            Circle().fill(theme.accent)
             Circle().fill(LinearGradient(
                 colors: [.white.opacity(0.2 * (1 - beat.press * 0.7)), .clear],
                 startPoint: .top, endPoint: .center
@@ -966,13 +971,14 @@ private struct DownloadBadge: View {
                 .font(.system(size: size * 0.4, weight: .bold))
                 .offset(y: beat.press * size * 0.03)
         }
-        .foregroundStyle(Brand.onAccent)
+        .foregroundStyle(theme.onAccent)
     }
 }
 
 /// The camera, set into a raised bezel. It covers itself
 /// while the computer answers, and when a code fails.
 private struct ScanArt: View {
+    @Environment(\.theme) private var theme
     @ObservedObject var pairing: PairingModel
     let attempt: Int
     let side: CGFloat
@@ -1036,7 +1042,7 @@ private struct ScanArt: View {
             coverPanel {
                 Image(systemName: "checkmark.circle.fill")
                     .font(.system(size: 44))
-                    .foregroundStyle(Brand.accent)
+                    .foregroundStyle(theme.accent)
                 Text("Connected to \(saved.hostName)")
             }
         } else if let problem, !pairing.isBusy {
@@ -1045,7 +1051,7 @@ private struct ScanArt: View {
                 switch problem {
                 case .accessDenied:
                     Text("Enable camera access for Spiral in Settings.")
-                        .font(Brand.font(15, relativeTo: .subheadline))
+                        .font(theme.font(15, relativeTo: .subheadline))
                     BrandButton("Open Settings", size: .small) {
                         if let url = URL(string: UIApplication.openSettingsURLString) {
                             UIApplication.shared.open(url)
@@ -1054,7 +1060,7 @@ private struct ScanArt: View {
                     .padding(.top, 4)
                 case .noCamera:
                     Text("There\u{2019}s no camera on this device.")
-                        .font(Brand.font(15, relativeTo: .subheadline))
+                        .font(theme.font(15, relativeTo: .subheadline))
                 }
             }
         } else {
@@ -1068,7 +1074,7 @@ private struct ScanArt: View {
                 coverPanel {
                     warningIcon
                     Text(text)
-                        .font(Brand.font(15, relativeTo: .subheadline))
+                        .font(theme.font(15, relativeTo: .subheadline))
                     BrandButton("Scan again", size: .small, action: retry)
                         .padding(.top, 4)
                 }
@@ -1081,12 +1087,12 @@ private struct ScanArt: View {
     private var warningIcon: some View {
         Image(systemName: "exclamationmark.triangle.fill")
             .font(.system(size: 34))
-            .foregroundStyle(Brand.warning)
+            .foregroundStyle(theme.warning)
     }
 
     private func coverPanel(@ViewBuilder _ content: () -> some View) -> some View {
         VStack(spacing: 14) { content() }
-            .font(Brand.font(16, weight: 500, relativeTo: .body))
+            .font(theme.font(16, weight: 500, relativeTo: .body))
             .foregroundStyle(Color(rgb: 0xF6EDD6))
             .multilineTextAlignment(.center)
             .padding(24)
@@ -1101,6 +1107,7 @@ private struct ScanArt: View {
 /// The scanner as a device: the camera set into a raised bezel with the
 /// buttons' depth, small leaf-green corners inside, and a camera light.
 private struct TactileBezel<Window: View>: View {
+    @Environment(\.theme) private var theme
     let side: CGFloat
     /// Something went wrong: the light turns amber.
     var warning = false
@@ -1117,9 +1124,9 @@ private struct TactileBezel<Window: View>: View {
         let inner = side - bezel * 2
         ZStack {
             outer.fill(Color(rgb: 0x26281D)).offset(y: depth)
-            outer.fill(Brand.buttonFace)
+            ButtonFace(shape: outer)
             outer.fill(LinearGradient(colors: [.white.opacity(0.06), .clear], startPoint: .top, endPoint: .center))
-            outer.strokeBorder(Brand.buttonEdge)
+            outer.strokeBorder(theme.surfaceRaised)
             outer.strokeBorder(LinearGradient(colors: [.white.opacity(0.22), .clear], startPoint: .top, endPoint: .center))
             ZStack {
                 window(inner)
@@ -1161,6 +1168,7 @@ private struct TactileBezel<Window: View>: View {
 /// waits a moment, then stays on, green. On a warning it turns amber, flashes
 /// a few times, then holds; green again once the warning clears.
 private struct CameraLight: View {
+    @Environment(\.theme) private var theme
     let size: CGFloat
     var warning = false
     var onLive: () -> Void = {}
@@ -1171,10 +1179,10 @@ private struct CameraLight: View {
     /// The lit lens from its hot centre out, and the glow.
     private var lit: [Color] {
         warning
-            ? [Color(rgb: 0xFFF6DC), Color(rgb: 0xF4D08A), Brand.warning, Color(rgb: 0x8A6420)]
-            : [Color(rgb: 0xF4FFD8), Color(rgb: 0xB8E85A), Brand.accent, Color(rgb: 0x5A7A1C)]
+            ? [Color(rgb: 0xFFF6DC), Color(rgb: 0xF4D08A), theme.warning, Color(rgb: 0x8A6420)]
+            : [Color(rgb: 0xF4FFD8), Color(rgb: 0xB8E85A), theme.accent, Color(rgb: 0x5A7A1C)]
     }
-    private var glow: Color { warning ? Brand.warning : Brand.accent }
+    private var glow: Color { warning ? theme.warning : theme.accent }
 
     var body: some View {
         ZStack {
@@ -1313,11 +1321,12 @@ private struct ViewfinderCorners: Shape {
 
 /// Where to find the code, past setup, and a paste for no camera.
 private struct ScanNote: View {
+    @Environment(\.theme) private var theme
     let metrics: WelcomeMetrics
 
     var body: some View {
         HelpTip {
-            Brand.strong(
+            theme.strong(
                 AttributedString(localized: "If you skipped this during desktop setup, click **File** in the menu bar, then **Connect a Device\u{2026}**"),
                 size: 15, relativeTo: .subheadline
             )
@@ -1331,6 +1340,7 @@ private struct ScanNote: View {
 /// A tip, like the desktop's info alert: a tinted box with a bar down its
 /// leading edge, an icon, and its text in the info colour.
 struct HelpTip<Content: View>: View {
+    @Environment(\.theme) private var theme
     @ViewBuilder let content: Content
 
     var body: some View {
@@ -1344,22 +1354,23 @@ struct HelpTip<Content: View>: View {
                 .multilineTextAlignment(.leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .foregroundStyle(Brand.info)
+        .foregroundStyle(theme.info)
         .padding(.vertical, 12)
         .padding(.leading, 16)
         .padding(.trailing, 14)
-        .background(Brand.infoBackground, in: shape)
+        .background(theme.infoBackground, in: shape)
         .overlay(alignment: .leading) {
-            Rectangle().fill(Brand.info).frame(width: 3)
+            Rectangle().fill(theme.info).frame(width: 3)
         }
         .clipShape(shape)
-        .overlay(shape.strokeBorder(Brand.infoBorder))
+        .overlay(shape.strokeBorder(theme.infoBorder))
         .accessibilityElement(children: .combine)
     }
 }
 
 /// The check code, a digit to a tile.
 private struct CodeArt: View {
+    @Environment(\.theme) private var theme
     let code: String
     let compact: Bool
     @State private var shown = false
@@ -1374,11 +1385,11 @@ private struct CodeArt: View {
         HStack(spacing: compact ? 10 : 14) {
             ForEach(Array(digits.enumerated()), id: \.offset) { index, digit in
                 Text(String(digit))
-                    .font(Brand.font(compact ? 52 : 64, weight: 700, relativeTo: .largeTitle))
-                    .foregroundStyle(Brand.text)
+                    .font(theme.font(compact ? 52 : 64, weight: 700, relativeTo: .largeTitle))
+                    .foregroundStyle(theme.text)
                     .frame(width: compact ? 74 : 96, height: compact ? 98 : 124)
-                    .background(Brand.surfaceRaised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Brand.border))
+                    .background(theme.surfaceRaised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(theme.border))
                     .shadow(color: Color.black.opacity(0.35).opacity(0.5), radius: 12, y: 6)
                     .opacity(shown ? 1 : 0)
                     .offset(y: shown ? 0 : 14)
@@ -1395,6 +1406,7 @@ private struct CodeArt: View {
 }
 
 private struct ConnectedChip: View {
+    @Environment(\.theme) private var theme
     let hostName: String
 
     var body: some View {
@@ -1403,14 +1415,14 @@ private struct ConnectedChip: View {
         } icon: {
             Image(systemName: "checkmark.circle.fill")
                 .symbolRenderingMode(.palette)
-                .foregroundStyle(Brand.onAccent, Brand.accent)
+                .foregroundStyle(theme.onAccent, theme.accent)
         }
-            .font(Brand.font(15, weight: 500, relativeTo: .subheadline))
-            .foregroundStyle(Brand.text)
+            .font(theme.font(15, weight: 500, relativeTo: .subheadline))
+            .foregroundStyle(theme.text)
             .padding(.vertical, 8)
             .padding(.horizontal, 14)
-            .background(Brand.surfaceRaised, in: Capsule())
-            .overlay(Capsule().strokeBorder(Brand.border))
+            .background(theme.surfaceRaised, in: Capsule())
+            .overlay(Capsule().strokeBorder(theme.border))
     }
 }
 
@@ -1441,6 +1453,7 @@ private struct WelcomePreview: View {
 /// itself): the website's pulsing rings, a soft glow, and the blurb as the
 /// lockup's tagline. In screen coordinates, like the lockup.
 struct IntroHero: View {
+    @Environment(\.theme) private var theme
     let metrics: WelcomeMetrics
     let blurb: LocalizedStringKey
     /// When the brandmark began each recent turn.
@@ -1454,10 +1467,10 @@ struct IntroHero: View {
             IntroOrbits(logoWidth: width, compact: metrics.isCompact, spins: spins)
                 .position(center)
             Text(blurb)
-                .font(Brand.font(metrics.isCompact ? 17 : 20, relativeTo: .body))
+                .font(theme.font(metrics.isCompact ? 17 : 20, relativeTo: .body))
                 .lineSpacing(3)
                 .multilineTextAlignment(.center)
-                .foregroundStyle(Brand.textSecondary)
+                .foregroundStyle(theme.textSecondary)
                 .frame(width: blurbWidth, height: 160, alignment: .top)
                 .position(x: center.x, y: blurbTop + 80)
         }
@@ -1470,6 +1483,7 @@ struct IntroHero: View {
 /// ripple out: eight accent rings, coming faster as the spin speeds up,
 /// swelling from the mark and fading as they go. With Reduce Motion they rest, faint and still.
 struct IntroOrbits: View {
+    @Environment(\.theme) private var theme
     let logoWidth: CGFloat
     let compact: Bool
     /// When the brandmark began each recent turn.
@@ -1524,7 +1538,7 @@ struct IntroOrbits: View {
         let glyphRadius = 377 * logoWidth / SpiralMark.lockupFrame.width
         let outer = (Self.diameters.last ?? 0) * remScale / 2
         ZStack {
-            RadialGradient(colors: [Brand.accent.opacity(0.13), .clear],
+            RadialGradient(colors: [theme.accent.opacity(0.13), .clear],
                            center: .center, startRadius: 0, endRadius: logoWidth * 0.9)
                 .frame(width: logoWidth * 1.8, height: logoWidth * 1.8)
             TimelineView(.animation(paused: reduceMotion || spins.isEmpty)) { context in
@@ -1534,7 +1548,7 @@ struct IntroOrbits: View {
                         let path = Path(ellipseIn: CGRect(x: center.x - radius, y: center.y - radius,
                                                           width: radius * 2, height: radius * 2))
                         // The site's border: the accent at 42%.
-                        canvas.stroke(path, with: .color(Brand.accent.opacity(0.42 * opacity)), lineWidth: 1.5)
+                        canvas.stroke(path, with: .color(theme.accent.opacity(0.42 * opacity)), lineWidth: 1.5)
                     }
                     if reduceMotion {
                         for diameter in Self.diameters { ring(mid, diameter * remScale / 2, 0.18) }
@@ -1575,6 +1589,7 @@ struct IntroOrbits: View {
 /// the main one on the right, and stack (main one on top) when their labels
 /// can't fit, as at large text sizes.
 struct IntroQuestion<Primary: View, Secondary: View>: View {
+    @Environment(\.theme) private var theme
     let metrics: WelcomeMetrics
     let title: LocalizedStringKey
     @ViewBuilder let primary: Primary
@@ -1586,10 +1601,10 @@ struct IntroQuestion<Primary: View, Secondary: View>: View {
         let shape = RoundedRectangle(cornerRadius: compact ? 26 : 30, style: .continuous)
         let card = VStack(spacing: compact ? 28 : 34) {
             Text(title)
-                .font(Brand.font(size, weight: 700, relativeTo: .title2))
+                .font(theme.font(size, weight: 700, relativeTo: .title2))
                 .tracking(-0.015 * size)
                 .multilineTextAlignment(.center)
-                .foregroundStyle(Brand.text)
+                .foregroundStyle(theme.text)
                 .fixedSize(horizontal: false, vertical: true)
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 12) {
@@ -1606,10 +1621,10 @@ struct IntroQuestion<Primary: View, Secondary: View>: View {
         .padding(.top, compact ? 24 : 32)
         .padding(.bottom, compact ? 18 : 28)
         .background {
-            shape.fill(Brand.surface)
+            shape.fill(theme.surface)
             shape.fill(LinearGradient(colors: [.white.opacity(0.04), .clear], startPoint: .top, endPoint: .center))
         }
-        .overlay(shape.strokeBorder(Brand.border))
+        .overlay(shape.strokeBorder(theme.border))
         .shadow(color: .black.opacity(0.35), radius: 30, y: 10)
         .frame(maxWidth: metrics.isSplit ? metrics.splitTextWidth : 480)
 
