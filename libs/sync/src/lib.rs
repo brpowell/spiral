@@ -45,8 +45,8 @@ pub mod replica;
 
 pub use customization::{
     Capabilities, CustomizationResponse, CustomizationRevision, CustomizationStatus, FileHash,
-    ItemId, KindLimits, LimitError, Slot, SlotFile, SlotItem, SlotKind, SlotState, SlotStatus,
-    ThemePayload, APPEARANCE_SLOT, VISUALIZER_SLOT,
+    FileHasher, ItemId, KindLimits, LimitError, Slot, SlotFile, SlotItem, SlotKind, SlotState,
+    SlotStatus, ThemePayload, APPEARANCE_SLOT, VISUALIZER_SLOT,
 };
 pub use download_status::{download_status, DownloadStatus, GroupCoverage, GroupDownloadStatus};
 pub use downloads::{

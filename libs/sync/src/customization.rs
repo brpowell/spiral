@@ -340,8 +340,9 @@ pub struct FileHash(String);
 impl FileHash {
     /// The hash of `bytes`.
     pub fn of(bytes: &[u8]) -> Self {
-        let digest = Sha256::digest(bytes);
-        Self(digest.iter().map(|b| format!("{b:02x}")).collect())
+        let mut hasher = FileHasher::new();
+        hasher.update(bytes);
+        hasher.finish()
     }
 
     /// Reads a hash as it appears in a URL or a cache file name. Only the canonical spelling,
@@ -365,6 +366,25 @@ impl FileHash {
 impl fmt::Display for FileHash {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
+    }
+}
+
+/// Hashes a file as it arrives, in pieces, into the [`FileHash`] it should have.
+#[derive(Debug, Clone, Default)]
+pub struct FileHasher(Sha256);
+
+impl FileHasher {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn update(&mut self, bytes: &[u8]) {
+        self.0.update(bytes);
+    }
+
+    pub fn finish(self) -> FileHash {
+        let digest = self.0.finalize();
+        FileHash(digest.iter().map(|b| format!("{b:02x}")).collect())
     }
 }
 
