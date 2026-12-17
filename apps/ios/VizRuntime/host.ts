@@ -84,6 +84,7 @@ class ScriptLayer {
   private abort: AbortController | null = null;
   private readonly policy = new VizRestartPolicy();
   private stopped = false;
+  private restartTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
     private readonly index: number,
@@ -111,6 +112,7 @@ class ScriptLayer {
         this.policy.started(Date.now());
         report({ type: "drawing", layer: this.index });
       },
+      onFrame: () => this.policy.drew(Date.now()),
       onTerminated: (reason) => this.failed(reason),
     }).then(
       (renderer) => {
@@ -127,18 +129,21 @@ class ScriptLayer {
   private failed(reason: string): void {
     this.renderer = null;
     if (this.stopped) return;
-    if (this.policy.failed(Date.now()) === "give-up") {
+    const decision = this.policy.failed(Date.now());
+    if (decision.action === "give-up") {
       report({ type: "failed", layer: this.index, reason });
       return;
     }
     report({ type: "restarting", layer: this.index, reason });
-    this.start();
+    this.restartTimer = setTimeout(() => {
+      this.restartTimer = null;
+      this.start();
+    }, decision.delayMs);
   }
 
   post(frame: VizFrame): void {
     if (!this.renderer?.ready) return;
     this.renderer.postFrame(frame);
-    this.policy.drew(Date.now());
   }
 
   resize(): void {
@@ -148,6 +153,7 @@ class ScriptLayer {
 
   stop(): void {
     this.stopped = true;
+    if (this.restartTimer !== null) clearTimeout(this.restartTimer);
     this.abort?.abort();
     this.renderer?.dispose();
     this.renderer = null;

@@ -221,9 +221,10 @@ sees audio when it's decoded, which is well ahead of when it's heard (about 190 
 up to minutes over AirPlay), so a Rust `AudioFrameTimeline` keeps analyser frames by item time and
 the view draws the one for the player's current time.
 
-A layer whose worker fails restarts, up to three times in 30 s; one that keeps failing, or a web
-process that dies twice, stops the computer's visualizer until it sends another, and the status
-report says why. `VizStageTests` run attacks from inside a worker (network, eval, imports, the
+A layer whose worker fails restarts after a delay that doubles each time. One that fails three
+times in a row (only 10 s of frames on screen clears that) or ten times in all, or a web process
+that dies twice, stops the computer's visualizer until it sends another, and the status report
+says why. `VizStageTests` run attacks from inside a worker (network, eval, imports, the
 message handler) and through the real runtime, each with a positive control.
 
 ## How sync works
