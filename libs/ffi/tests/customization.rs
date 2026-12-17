@@ -3,8 +3,8 @@
 
 use serde_json::{json, Value};
 use spiral_core::{
-    capabilities_json, CustomizationCache, CustomizationState, DeviceCapabilities, SpiralError,
-    MAX_CACHE_BYTES,
+    builtin_theme, capabilities_json, CustomizationCache, CustomizationState, DeviceCapabilities,
+    SlotReportState, SpiralError, ThemeAppearance, MAX_CACHE_BYTES,
 };
 use spiral_sync::FileHash;
 use std::collections::HashMap;
@@ -406,4 +406,56 @@ fn capabilities_are_the_hellos_json() {
         json,
         json!({ "kinds": { "theme": [1] }, "fonts": ["inter", "rubik"] })
     );
+}
+
+fn paper(accent: &str) -> Value {
+    json!({
+        "slot": "appearance", "kind": "theme@1",
+        "item": { "id": "acme.theme.paper", "version": "1.0.0", "name": "Paper" },
+        "payload": {
+            "tokens": {
+                "color-bg": "#f7f3ea", "color-text-primary": "#2a2620",
+                "color-accent": accent, "color-danger": "#b3261e",
+            },
+            "font": "inter",
+        },
+    })
+}
+
+#[test]
+fn the_appearance_is_built_in_until_the_host_sends_one() {
+    let dir = TempDir::new().unwrap();
+    let cache = open(&dir, everything());
+    assert_eq!(cache.appearance(), builtin_theme());
+}
+
+#[test]
+fn the_hosts_theme_shows_and_lasts_a_relaunch() {
+    let dir = TempDir::new().unwrap();
+    let cache = open(&dir, everything());
+    cache
+        .store_response_json(response(3, vec![paper("#b8501e")]))
+        .unwrap();
+    let theme = cache.appearance();
+    assert!(theme.from_host);
+    assert_eq!(theme.item_name, "Paper");
+    assert_eq!(theme.palette.appearance, ThemeAppearance::Light);
+    assert_eq!(theme.report.unwrap().state, SlotReportState::Shown);
+    drop(cache);
+    assert_eq!(open(&dir, everything()).appearance().item_name, "Paper");
+}
+
+#[test]
+fn a_theme_that_doesnt_check_out_shows_sprig_dark_and_says_why() {
+    let dir = TempDir::new().unwrap();
+    let cache = open(&dir, everything());
+    cache
+        .store_response_json(response(4, vec![paper("tomato")]))
+        .unwrap();
+    let theme = cache.appearance();
+    assert!(!theme.from_host);
+    assert_eq!(theme.palette, builtin_theme().palette);
+    let report = theme.report.unwrap();
+    assert_eq!(report.state, SlotReportState::Fallback);
+    assert!(report.detail.unwrap().contains("color-accent"));
 }

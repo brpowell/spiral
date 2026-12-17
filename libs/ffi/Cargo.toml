@@ -13,6 +13,10 @@ publish = false
 bindgen = ["uniffi/cli"]
 
 [dependencies]
+# Theme colours, derived the same way as on the desktop.
+spiral-appearance = { path = "../appearance" }
+# The theme font ids a theme may name.
+spk-format = { path = "../spk-format", default-features = false }
 spiral-grouping = { path = "../grouping" }
 # Clients link the protocol and the replica only, never the host readers.
 spiral-sync = { path = "../sync", features = ["client"] }
