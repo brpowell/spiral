@@ -51,6 +51,10 @@ struct Theme: Equatable, Sendable {
 
     let typeface: Typeface
 
+    /// The theme as a visualizer's frame carries it: CSS colour tokens under
+    /// the desktop's names.
+    let vizTokens: [String: String]
+
     init(_ theme: AppTheme) {
         let p = theme.palette
         itemId = theme.itemId
@@ -72,6 +76,21 @@ struct Theme: Equatable, Sendable {
         infoBackground = Color(p.alertInfoBackground)
         infoBorder = Color(p.alertInfoBorder)
         typeface = Typeface(fontId: theme.font)
+        vizTokens = [
+            "color-bg": p.background.cssHex,
+            "color-text-primary": p.textPrimary.cssHex,
+            "color-accent": p.accent.cssHex,
+            "color-danger": p.danger.cssHex,
+            "color-alert-info": p.alertInfo.cssHex,
+            "color-alert-success": p.alertSuccess.cssHex,
+            "color-alert-warning": p.alertWarning.cssHex,
+            "color-surface": p.surface.cssHex,
+            "color-surface-raised": p.surfaceRaised.cssHex,
+            "color-border": p.border.cssHex,
+            "color-text-secondary": p.textSecondary.cssHex,
+            "color-text-muted": p.textMuted.cssHex,
+            "color-accent-text": p.accentText.cssHex,
+        ]
     }
 
     /// Sprig Dark: lime on olive night, set in Rubik.
@@ -113,6 +132,14 @@ struct Theme: Equatable, Sendable {
     static func registerFonts(in bundle: Bundle = .main) {
         let urls = bundle.urls(forResourcesWithExtension: "woff2", subdirectory: nil) ?? []
         CTFontManagerRegisterFontURLs(urls as CFArray, .process, true, nil)
+    }
+}
+
+extension Rgba {
+    /// `#rrggbb`, or `#rrggbbaa` when not opaque.
+    var cssHex: String {
+        let rgb = String(format: "#%02x%02x%02x", red, green, blue)
+        return alpha == 255 ? rgb : rgb + String(format: "%02x", alpha)
     }
 }
 

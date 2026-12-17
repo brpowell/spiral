@@ -165,6 +165,10 @@ actor HostTransport: SyncTransport, ArtworkTransport, DownloadHost, Customizatio
         _ = try await send("PUT", "/v1/devices/self/customization/status", body: body, timeout: 10)
     }
 
+    func customizationFile(sha256: String) async throws(TransportError) -> Data {
+        try await get("/v1/files/\(sha256)", timeout: 60)
+    }
+
     func downloadEndpoint() async throws(TransportError) -> (base: URL, token: String) {
         let endpoint = try await audioEndpoint()
         return (endpoint.base, endpoint.token)

@@ -14,6 +14,8 @@
 //!   next launch. The app downloads; Rust checks and keeps what arrives.
 //!   Its `appearance()` is the theme to show: the host's, checked, with its
 //!   palette derived by `spiral-appearance`, or the built-in Sprig Dark.
+//! - [`AudioFrameTimeline`]: visualizer audio frames from the app's audio
+//!   tap, analysed by `spiral-analyser` and keyed by item time.
 //! - Reads for the UI: tracks, playlists, albums and artists, grouped on read
 //!   by `spiral-grouping`. Nothing grouped is stored and no client keeps its
 //!   own copy of a grouping rule.
@@ -22,12 +24,15 @@
 //! and one callback interface. Errors come back as [`SpiralError`]; nothing
 //! panics across the boundary on bad input.
 
+mod audio;
 mod customization;
 mod downloads;
 mod library;
 mod replica;
 mod theme;
+mod visualizer;
 
+pub use audio::{analyser_frame_bytes, AudioFrameTimeline};
 pub use customization::{
     capabilities_json, CachedFile, CachedSlot, CustomizationCache, CustomizationState,
     DeviceCapabilities, FileDownload, WantedFile, MAX_CACHE_BYTES,
@@ -46,6 +51,8 @@ pub use theme::{
     builtin_theme, customization_status_json, theme_font_ids, AppTheme, Rgba, SlotReport,
     SlotReportState, ThemeAppearance, ThemePalette,
 };
+
+pub use visualizer::{visualizer_layers, VizLayer, VizLayerKind};
 
 uniffi::setup_scaffolding!("spiral_core");
 
@@ -105,6 +112,9 @@ pub enum SpiralError {
     /// The customization cache's folder couldn't be read or written.
     #[error("customization cache: {message}")]
     Storage { message: String },
+    /// A `visualizer@1` slot the app can't draw. Show the built-in one.
+    #[error("visualizer: {message}")]
+    InvalidVisualizer { message: String },
 }
 
 impl From<spiral_sync::replica::ReplicaError> for SpiralError {

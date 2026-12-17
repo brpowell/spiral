@@ -49,6 +49,8 @@ final class Player {
     private var positions: [ObjectIdentifier: Int] = [:]
     /// The queued items that play a downloaded file.
     private var localItems: Set<ObjectIdentifier> = []
+    /// Each queued item's visualizer audio.
+    private var feeds: [ObjectIdentifier: AudioFeed] = [:]
     /// Tracks whose downloaded file failed to play: they stream instead,
     /// until the next queue.
     private var streamOnly: Set<String> = []
@@ -317,7 +319,28 @@ final class Player {
             let error = item.error.map { String(describing: $0) } ?? "unknown"
             Task { @MainActor in self?.itemFailed(id, error: error) }
         }
+        tapAudio(of: item, asset: asset)
         player.insert(item, after: nil)
+    }
+
+    /// Feeds the visualizer from `item`'s decoded audio. The mix can only be
+    /// set once the asset knows its audio track.
+    private func tapAudio(of item: AVPlayerItem, asset: AVURLAsset) {
+        let feed = AudioFeed()
+        feeds[ObjectIdentifier(item)] = feed
+        Task { @MainActor in
+            guard let track = try? await asset.loadTracks(withMediaType: .audio).first else { return }
+            item.audioMix = feed.mix(for: track)
+        }
+    }
+
+    /// The analyser frame to draw now, and whether music is playing. Nil
+    /// bytes when nothing has been analysed for this moment.
+    func visualizerFrame() -> (bytes: Data?, playing: Bool) {
+        guard let item = player.currentItem, let feed = feeds[ObjectIdentifier(item)] else { return (nil, false) }
+        let time = item.currentTime().seconds
+        guard time.isFinite else { return (nil, isPlaying) }
+        return (feed.frame(at: time), isPlaying)
     }
 
     /// Empties the player and lets go of the loader, which cancels its requests.
@@ -327,6 +350,7 @@ final class Player {
         positions.removeAll()
         itemObservations.removeAll()
         localItems.removeAll()
+        feeds.removeAll()
         preparing = nil
         if let loader {
             let streams = loader.loader
@@ -363,6 +387,7 @@ final class Player {
         positions = positions.filter { live.contains($0.key) }
         itemObservations = itemObservations.filter { live.contains($0.key) }
         localItems.formIntersection(live)
+        feeds = feeds.filter { live.contains($0.key) }
         queueNext()
         updateNowPlaying()
     }
@@ -371,6 +396,7 @@ final class Player {
         positions.removeAll()
         itemObservations.removeAll()
         localItems.removeAll()
+        feeds.removeAll()
         isPlaying = false
         isBuffering = false
         elapsed = 0

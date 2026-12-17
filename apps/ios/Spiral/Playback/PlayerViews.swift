@@ -74,8 +74,11 @@ struct PlayPauseButton: View {
 struct NowPlayingView: View {
     let player: Player
     let library: LibraryModel
+    let customization: Customization
     let hostName: String
     @Environment(\.dismiss) private var dismiss
+    /// The visualizer in place of the cover.
+    @AppStorage("nowPlaying.visualizer") private var showsVisualizer = false
     /// The scrubber's position while it's being dragged.
     @State private var scrubbing: Double?
 
@@ -86,10 +89,19 @@ struct NowPlayingView: View {
                 .frame(width: 36, height: 5)
                 .padding(.top, 8)
             if let track = player.current {
-                ArtworkImage(hash: library.artwork(for: track), size: .large)
-                    .aspectRatio(1, contentMode: .fit)
-                    .frame(maxWidth: 360)
-                    .shadow(radius: 12, y: 6)
+                Group {
+                    if showsVisualizer {
+                        VisualizerView(player: player, customization: customization)
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                            .accessibilityLabel(Text("Visualizer"))
+                            .accessibilityIdentifier("visualizer")
+                    } else {
+                        ArtworkImage(hash: library.artwork(for: track), size: .large)
+                            .shadow(radius: 12, y: 6)
+                    }
+                }
+                .aspectRatio(1, contentMode: .fit)
+                .frame(maxWidth: 360)
                 VStack(spacing: 4) {
                     Text(track.title).font(.title3.bold()).lineLimit(2)
                     Text("\(DisplayName.artist(track.artist)) · \(DisplayName.album(track.album))")
@@ -105,8 +117,16 @@ struct NowPlayingView: View {
                 }
                 scrubber
                 controls
-                AirPlayButton()
-                    .frame(width: 44, height: 44)
+                HStack(spacing: 40) {
+                    Button { showsVisualizer.toggle() } label: {
+                        Image(systemName: showsVisualizer ? "waveform.circle.fill" : "waveform.circle")
+                            .font(.title2)
+                    }
+                    .accessibilityLabel(Text(showsVisualizer ? "Show Cover" : "Show Visualizer"))
+                    .accessibilityIdentifier("visualizerToggle")
+                    AirPlayButton()
+                        .frame(width: 44, height: 44)
+                }
             } else {
                 Spacer()
                 ContentUnavailableView("Nothing Playing", systemImage: "music.note")
