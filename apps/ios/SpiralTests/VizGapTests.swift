@@ -26,3 +26,20 @@ final class VizGapTests: XCTestCase {
         XCTAssertLessThan(last, 200)
     }
 }
+
+/// How often the visualizer draws.
+final class VizFrameRateTests: XCTestCase {
+    func testItDrawsSixtyFramesOnlyWhileCharging() {
+        let charging = VisualizerHostView.frameRate(lowPower: false, charging: true)
+        XCTAssertEqual(charging.maximum, 60)
+        XCTAssertEqual(charging.preferred, 60)
+        for low in [
+            VisualizerHostView.frameRate(lowPower: false, charging: false),
+            VisualizerHostView.frameRate(lowPower: true, charging: true),
+            VisualizerHostView.frameRate(lowPower: true, charging: false),
+        ] {
+            XCTAssertEqual(low.maximum, 30)
+            XCTAssertEqual(low.preferred, 30)
+        }
+    }
+}

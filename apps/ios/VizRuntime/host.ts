@@ -74,6 +74,19 @@ function report(status: Status): void {
   handlers?.vizStatus?.postMessage(status);
 }
 
+/**
+ * WebKit on iOS rasterizes 2D canvas on the CPU, so every pixel costs: 2 per
+ * point takes a third less energy than the 2.5 the runtime allows (iPhone 16
+ * Pro, Pulse). WebGL draws on the GPU and keeps the screen's ratio.
+ */
+const CANVAS_MAX_DPR = 2;
+
+function layerDpr(engine: VizRendererEngine, screenDpr: number): number {
+  return engine === "canvas2d"
+    ? Math.min(screenDpr, CANVAS_MAX_DPR)
+    : screenDpr;
+}
+
 const ENGINES: Record<string, VizRendererEngine> = {
   canvas: "canvas2d",
   webgl: "webgl",
@@ -106,7 +119,7 @@ class ScriptLayer {
       engine: this.engine,
       width: box.width,
       height: box.height,
-      dpr: devicePixelRatio,
+      dpr: this.dpr,
       signal: this.abort.signal,
       onFirstFrame: () => {
         this.policy.started(Date.now());
@@ -141,6 +154,10 @@ class ScriptLayer {
     }, decision.delayMs);
   }
 
+  get dpr(): number {
+    return layerDpr(this.engine, devicePixelRatio);
+  }
+
   post(frame: VizFrame): void {
     if (!this.renderer?.ready) return;
     this.renderer.postFrame(frame);
@@ -148,7 +165,7 @@ class ScriptLayer {
 
   resize(): void {
     const box = this.canvas.getBoundingClientRect();
-    this.renderer?.resize(box.width, box.height, devicePixelRatio);
+    this.renderer?.resize(box.width, box.height, this.dpr);
   }
 
   stop(): void {
@@ -261,7 +278,7 @@ function frame(bytes: unknown, isPlaying: boolean): void {
         waveform: audio.waveform.slice(),
       },
       time: { elapsedMs: now - startedAt, deltaMs },
-      size: { width: box.width, height: box.height, dpr: devicePixelRatio },
+      size: { width: box.width, height: box.height, dpr: layer.dpr },
       theme: scene.theme,
       flags: { reducedMotion: scene.reducedMotion },
       trackMetadata: {

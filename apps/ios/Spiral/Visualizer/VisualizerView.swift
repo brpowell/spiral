@@ -51,6 +51,7 @@ final class VisualizerHostView: UIView {
     private var making = false
     private var scene: VisualizerView.Scene?
     private var link: CADisplayLink?
+    private var powerObservers: [NSObjectProtocol] = []
     private let hold = AnalyserFrameHold()
     /// Web process crashes, for every view: a pack can't reset them by being
     /// closed and opened again.
@@ -92,9 +93,31 @@ final class VisualizerHostView: UIView {
         stage.onStatus = { [weak self] status in self?.heard(status) }
         if let scene { present(scene, on: stage) }
         let link = CADisplayLink(target: self, selector: #selector(tick))
-        link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
         link.add(to: .main, forMode: .common)
         self.link = link
+        UIDevice.current.isBatteryMonitoringEnabled = true
+        powerObservers = [.NSProcessInfoPowerStateDidChange, UIDevice.batteryStateDidChangeNotification].map {
+            NotificationCenter.default.addObserver(forName: $0, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.pace() }
+            }
+        }
+        pace()
+    }
+
+    private func pace() {
+        let battery = UIDevice.current.batteryState
+        link?.preferredFrameRateRange = Self.frameRate(
+            lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled,
+            charging: battery == .charging || battery == .full)
+    }
+
+    /// 60 frames a second cost the visualizer about three times as much
+    /// energy as 30 (2D packs draw on the CPU, and the screen can't slow its
+    /// refresh), so it draws 60 only while the phone charges.
+    nonisolated static func frameRate(lowPower: Bool, charging: Bool) -> CAFrameRateRange {
+        lowPower || !charging
+            ? CAFrameRateRange(minimum: 30, maximum: 30, preferred: 30)
+            : CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
     }
 
     private func present(_ scene: VisualizerView.Scene, on stage: VizStage) {
@@ -148,6 +171,8 @@ final class VisualizerHostView: UIView {
         making = false
         link?.invalidate()
         link = nil
+        powerObservers.forEach(NotificationCenter.default.removeObserver)
+        powerObservers = []
         stage?.stop()
         stage?.webView.removeFromSuperview()
         stage = nil
