@@ -7,6 +7,8 @@ on:
       - "libs/ffi/**"
       - "libs/sync/**"
       - "libs/host-api/**"
+      # spiral-sync takes item ids and kind strings from it.
+      - "libs/spk-format/**"
       # The host_db tests run against a fixture of this schema. Desktop CI checks the fixture
       # still matches; this reruns the sync tests when the migrations change.
       - "apps/desktop/src-tauri/src/db_migrations.rs"
@@ -56,5 +58,12 @@ jobs:
         run: |
           if cargo tree -p spiral-ffi -e features --target all | grep -q 'spiral-sync feature "host"'; then
             echo "spiral-ffi pulls in spiral-sync's host feature" >&2
+            exit 1
+          fi
+      # Devices never open packs: spk-format's archive code stays out of the bindings.
+      - name: No pack archives in spiral-ffi
+        run: |
+          if cargo tree -p spiral-ffi -e normal --target all | grep -qE ' (zip|walkdir) v'; then
+            echo "spiral-ffi pulls in spk-format's archive feature" >&2
             exit 1
           fi
