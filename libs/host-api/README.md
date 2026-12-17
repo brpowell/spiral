@@ -447,12 +447,13 @@ and serves it through a `CustomizationSource`; without one, the routes below are
 - `GET /v1/customization` answers `{ "revision": N, "slots": [...] }` (`spiral_sync::CustomizationResponse`)
   for the capabilities in the device's last hello. The host drops slots of kinds the device didn't
   list, and slots whose files are outside their kind's limits (`SlotKind::limits`: media types,
-  per-file and per-slot size). The `ETag` is a hash of the body, so it changes with the revision
+  a size per file by media type, and one per slot). The `ETag` is a hash of the body, so it changes with the revision
   and with the device's capabilities; `If-None-Match` with it is 304.
 - `GET /v1/files/{sha256}` serves a file only while a current slot names it, only within its kind's
   limits, and only if its bytes still hash to the name. Anything else, a malformed hash included,
-  is 404. The body is `Cache-Control: private, max-age=31536000, immutable`. Two are read at once
-  across all devices; one more is 503.
+  is 404. The host checks the hash reading the file in chunks, then streams it from disk, with
+  range requests. The body is `Cache-Control: private, max-age=31536000, immutable`. Four are
+  checked or sent at once across all devices; one more is 503.
 - The live channel sends `{ "v": 1, "type": "customization_changed", "revision": N }` to a device
   subscribed to `customization_changed` when the revision moves on. A change while it isn't
   subscribed is sent when it subscribes.

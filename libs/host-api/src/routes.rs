@@ -177,9 +177,9 @@ impl RenameLimiter {
 /// How many images may be decoded and resized at once.
 const RESIZE_PERMITS: usize = 2;
 
-/// How many customization files may be read and sent at once. Each is held
-/// in memory whole, to check its hash, up to its kind's file limit.
-const FILE_PERMITS: usize = 2;
+/// How many customization files may be checked and sent at once, across all
+/// devices. Each counts until its body is sent or dropped.
+const FILE_PERMITS: usize = 4;
 
 /// The host API. Authentication wraps every route and the fallback, so an
 /// unknown path answers 401 to a request without a valid token, not 404.
@@ -741,7 +741,7 @@ const FILE_CACHE_CONTROL: &str = "private, max-age=31536000, immutable";
 async fn customization_file(
     State(state): State<AppState>,
     hash: Result<UrlPath<String>, PathRejection>,
-    headers: HeaderMap,
+    request: Request,
 ) -> Result<Response, ApiError> {
     let source = state.customization.ok_or(ApiError::NotFound)?;
     let UrlPath(hash) = hash.map_err(|_| ApiError::NotFound)?;
@@ -750,7 +750,7 @@ async fn customization_file(
     let file = source.file(&hash).await?.ok_or(ApiError::NotFound)?;
     let etag = HeaderValue::try_from(format!("\"{hash}\"")).expect("hex makes a valid header");
     let cache_control = HeaderValue::from_static(FILE_CACHE_CONTROL);
-    if if_none_match(&headers, &etag) {
+    if if_none_match(request.headers(), &etag) {
         let mut response = StatusCode::NOT_MODIFIED.into_response();
         response.headers_mut().insert(ETAG, etag);
         response.headers_mut().insert(CACHE_CONTROL, cache_control);
@@ -758,27 +758,31 @@ async fn customization_file(
     }
     let permit = limits::try_permit(&state.file_permits).ok_or(ApiError::Busy)?;
     let content_type = HeaderValue::try_from(file.media_type.as_str()).ok();
-    let bytes = blocking(move || {
-        let _permit = permit;
-        match custom::read_file(&file, &hash) {
-            Ok(bytes) => Ok(Some(bytes)),
-            Err(FileError::Refused(reason)) => {
-                tracing::warn!(%hash, %reason, "refused a customization file");
-                Ok(None)
-            }
-            Err(FileError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(FileError::Io(e)) => Err(HostLibraryError::storage(e)),
+    let path = file.path.clone();
+    let checked = blocking(move || match custom::check_file(&file, &hash) {
+        Ok(()) => Ok(true),
+        Err(FileError::Refused(reason)) => {
+            tracing::warn!(%hash, %reason, "refused a customization file");
+            Ok(false)
         }
+        Err(FileError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(FileError::Io(e)) => Err(HostLibraryError::storage(e)),
     })
-    .await?
-    .ok_or(ApiError::NotFound)?;
-    let mut response = Response::new(Body::from(bytes));
-    if let Some(content_type) = content_type {
-        response.headers_mut().insert(CONTENT_TYPE, content_type);
+    .await?;
+    if !checked {
+        return Err(ApiError::NotFound);
     }
-    response.headers_mut().insert(ETAG, etag);
-    response.headers_mut().insert(CACHE_CONTROL, cache_control);
-    Ok(response)
+    // Streamed from disk, with range requests, like audio.
+    let mut response = serve_file(path, request).await?;
+    let status = response.status();
+    if status.is_success() || status == StatusCode::NOT_MODIFIED {
+        if let Some(content_type) = content_type {
+            response.headers_mut().insert(CONTENT_TYPE, content_type);
+        }
+        response.headers_mut().insert(ETAG, etag);
+        response.headers_mut().insert(CACHE_CONTROL, cache_control);
+    }
+    Ok(limits::hold_until_sent(response, permit))
 }
 
 /// `PUT /v1/devices/self/customization/status`: how showing its

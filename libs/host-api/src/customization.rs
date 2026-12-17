@@ -78,9 +78,13 @@ pub(crate) enum FileError {
     Io(std::io::Error),
 }
 
-/// Reads a file named by `sha256`, within `file.kind`'s limits, and checks it
-/// still has that hash.
-pub(crate) fn read_file(file: &CustomizationFile, sha256: &FileHash) -> Result<Vec<u8>, FileError> {
+/// Checks a file named by `sha256` before it is served: within
+/// `file.kind`'s limits, and still with that hash. Reads it in chunks, so a
+/// large file is never held in memory.
+///
+/// The file is served by path afterwards, so it could change in between;
+/// devices check the hash on arrival too.
+pub(crate) fn check_file(file: &CustomizationFile, sha256: &FileHash) -> Result<(), FileError> {
     let limits = file
         .kind
         .limits()
@@ -91,25 +95,40 @@ pub(crate) fn read_file(file: &CustomizationFile, sha256: &FileHash) -> Result<V
             file.media_type, file.kind
         )));
     };
-    let opened = std::fs::File::open(&file.path).map_err(FileError::Io)?;
-    let mut bytes = Vec::new();
-    // One byte past the limit tells a file that is too large.
-    opened
-        .take(max_bytes + 1)
-        .read_to_end(&mut bytes)
-        .map_err(FileError::Io)?;
-    if bytes.len() as u64 > max_bytes {
-        return Err(FileError::Refused(format!(
-            "file over the {} limit",
-            file.kind
-        )));
+    let too_large = || FileError::Refused(format!("file over the {} limit", file.kind));
+    let mut opened = std::fs::File::open(&file.path).map_err(FileError::Io)?;
+    if opened.metadata().map_err(FileError::Io)?.len() > max_bytes {
+        return Err(too_large());
     }
-    if !sha256.matches(&bytes) {
+    let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut buffer = vec![0; 64 * 1024];
+    let mut read: u64 = 0;
+    loop {
+        let n = match opened.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(FileError::Io(e)),
+        };
+        read += n as u64;
+        // It grew since its size was read.
+        if read > max_bytes {
+            return Err(too_large());
+        }
+        digest.update(&buffer[..n]);
+    }
+    let hex: String = digest
+        .finish()
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    if hex != sha256.as_str() {
         return Err(FileError::Refused(
             "file changed since it was hashed".into(),
         ));
     }
-    Ok(bytes)
+    Ok(())
 }
 
 /// What the API serves a device: `response` without the slots it can't

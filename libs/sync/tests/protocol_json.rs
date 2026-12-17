@@ -1085,6 +1085,9 @@ fn slots_are_checked_against_their_kind_limits() {
             path: "assets/a.webm".into()
         })
     );
+    // Room for about 20 s of 1080p video.
+    big.files = vec![file("assets/clip.mp4", 24_000_000, "video/mp4")];
+    assert_eq!(big.check_limits(), Ok(()));
     // Scripts have a cap of their own, the sandbox's: far below the media one.
     let script_max = limits.max_file_bytes("text/javascript").unwrap();
     assert_eq!(script_max, 512 * 1024);

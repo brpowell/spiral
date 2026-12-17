@@ -317,6 +317,12 @@ async fn a_file_is_served_by_its_hash() {
     assert_eq!(status, StatusCode::NOT_MODIFIED);
     assert!(body.is_empty());
 
+    // Ranges, like audio.
+    let (status, headers, body) = host.get(&path, &[("range", "bytes=0-5")]).await;
+    assert_eq!(status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(body, &SCRIPT[..6]);
+    assert_eq!(headers["etag"], etag.as_str());
+
     // Without a token, like every route.
     let response = send(&host.app, "GET", &path, None, &[], None).await;
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
@@ -373,6 +379,16 @@ async fn only_files_a_slot_names_intact_and_within_limits_are_served() {
     let limit = limits.max_file_bytes("video/webm").unwrap();
     let big = vec![0u8; usize::try_from(limit).unwrap() + 1];
     not_found(set("big.webm", &big, SlotKind::visualizer(), "video/webm")).await;
+    // A video between the image cap and its own is streamed whole.
+    let image_limit = limits.max_file_bytes("image/png").unwrap();
+    let clip = vec![7u8; usize::try_from(image_limit).unwrap() + 1];
+    let path = set("clip.mp4", &clip, SlotKind::visualizer(), "video/mp4");
+    let (status, headers, body) = host.get(&path, &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["content-type"], "video/mp4");
+    assert_eq!(headers["content-length"], clip.len().to_string().as_str());
+    assert!(body == clip);
+    not_found(set("clip.png", &clip, SlotKind::visualizer(), "image/png")).await;
     // A script has the sandbox's cap, far below a video's.
     let limit = limits.max_file_bytes("text/javascript").unwrap();
     let script = vec![b' '; usize::try_from(limit).unwrap()];

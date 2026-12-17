@@ -202,21 +202,24 @@ const THEME_V1_LIMITS: KindLimits = KindLimits {
 /// refuses anything larger, so a device never downloads a script it can't run.
 const MAX_VISUALIZER_SCRIPT_BYTES: u64 = 512 * 1024;
 
-/// The largest a visualizer's image or video may be.
-const MAX_VISUALIZER_MEDIA_BYTES: u64 = 16 * 1024 * 1024;
+/// The largest a visualizer's image may be.
+const MAX_VISUALIZER_IMAGE_BYTES: u64 = 16 * 1024 * 1024;
+
+/// The largest a visualizer's video may be: room for about 20 s of 1080p.
+const MAX_VISUALIZER_VIDEO_BYTES: u64 = 64 * 1024 * 1024;
 
 /// A visualizer's entry scripts and the media its layers show (see `spk_format`'s visualizer
 /// validation for the extensions a pack may hold).
 const VISUALIZER_V1_LIMITS: KindLimits = KindLimits {
     files: &[
         ("text/javascript", MAX_VISUALIZER_SCRIPT_BYTES),
-        ("image/png", MAX_VISUALIZER_MEDIA_BYTES),
-        ("image/webp", MAX_VISUALIZER_MEDIA_BYTES),
-        ("image/gif", MAX_VISUALIZER_MEDIA_BYTES),
-        ("video/webm", MAX_VISUALIZER_MEDIA_BYTES),
-        ("video/mp4", MAX_VISUALIZER_MEDIA_BYTES),
+        ("image/png", MAX_VISUALIZER_IMAGE_BYTES),
+        ("image/webp", MAX_VISUALIZER_IMAGE_BYTES),
+        ("image/gif", MAX_VISUALIZER_IMAGE_BYTES),
+        ("video/webm", MAX_VISUALIZER_VIDEO_BYTES),
+        ("video/mp4", MAX_VISUALIZER_VIDEO_BYTES),
     ],
-    max_slot_bytes: 64 * 1024 * 1024,
+    max_slot_bytes: 128 * 1024 * 1024,
 };
 
 /// Why a slot's files are outside its kind's [`KindLimits`].
