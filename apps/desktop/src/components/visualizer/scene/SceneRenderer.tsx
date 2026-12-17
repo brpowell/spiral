@@ -210,6 +210,7 @@ function VizSceneLayerView({
     const layerLabel = `${visualizerId}/${entry}`;
     let cancelled = false;
     let sandbox: SandboxedVizRenderer | null = null;
+    let restartTimer: ReturnType<typeof setTimeout> | null = null;
     const abort = new AbortController();
 
     SandboxedVizRenderer.create({
@@ -225,22 +226,27 @@ function VizSceneLayerView({
         restartPolicyRef.current.started(Date.now());
         onFirstFrameRef.current?.();
       },
+      onFrame: () => restartPolicyRef.current.drew(Date.now()),
       onTerminated: (reason) => {
         if (cancelled) return;
         if (sandboxRef.current === sandbox) {
           sandboxRef.current = null;
         }
 
-        if (restartPolicyRef.current.failed(Date.now()) === "give-up") {
+        const decision = restartPolicyRef.current.failed(Date.now());
+        if (decision.action === "give-up") {
           console.error(
             `[visualizer] sandbox restart limit reached for ${layerLabel}: ${reason}`,
           );
           return;
         }
         console.warn(
-          `[visualizer] restarting sandbox ${layerLabel}: ${reason}`,
+          `[visualizer] restarting sandbox ${layerLabel} in ${decision.delayMs}ms: ${reason}`,
         );
-        setSandboxGeneration((g) => g + 1);
+        restartTimer = setTimeout(() => {
+          restartTimer = null;
+          if (!cancelled) setSandboxGeneration((g) => g + 1);
+        }, decision.delayMs);
       },
       signal: abort.signal,
     })
@@ -263,6 +269,7 @@ function VizSceneLayerView({
 
     return () => {
       cancelled = true;
+      if (restartTimer !== null) clearTimeout(restartTimer);
       abort.abort();
       if (sandboxRef.current === sandbox) {
         sandboxRef.current = null;
@@ -303,7 +310,6 @@ function VizSceneLayerView({
     });
 
     sandbox.postFrame(frame);
-    restartPolicyRef.current.drew(Date.now());
     // sandboxEpoch intentionally busts this callback after sandbox restart so the
     // layout effect re-posts a frame; the body reads sandboxRef, not the epoch.
     // eslint-disable-next-line react-hooks/exhaustive-deps -- epoch triggers re-post

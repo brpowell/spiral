@@ -18,8 +18,10 @@ export {
 } from "./analyserFrame";
 export {
   HEALTHY_AFTER_MS,
+  LIFETIME_RESTART_LIMIT,
+  MAX_RESTART_BACKOFF_MS,
+  RESTART_BACKOFF_MS,
   RESTART_LIMIT,
-  RESTART_WINDOW_MS,
   VizRestartPolicy,
   type RestartDecision,
 } from "./restartPolicy";
