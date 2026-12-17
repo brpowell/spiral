@@ -369,9 +369,25 @@ async fn only_files_a_slot_names_intact_and_within_limits_are_served() {
     ))
     .await;
     // Larger than its kind takes.
-    let limit = SlotKind::visualizer().limits().unwrap().max_file_bytes;
+    let limits = SlotKind::visualizer().limits().unwrap();
+    let limit = limits.max_file_bytes("video/webm").unwrap();
     let big = vec![0u8; usize::try_from(limit).unwrap() + 1];
     not_found(set("big.webm", &big, SlotKind::visualizer(), "video/webm")).await;
+    // A script has the sandbox's cap, far below a video's.
+    let limit = limits.max_file_bytes("text/javascript").unwrap();
+    let script = vec![b' '; usize::try_from(limit).unwrap()];
+    let path = set("big.js", &script, SlotKind::visualizer(), "text/javascript");
+    let (status, _, body) = host.get(&path, &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body.len(), script.len());
+    let script = vec![b'/'; usize::try_from(limit).unwrap() + 1];
+    not_found(set(
+        "bigger.js",
+        &script,
+        SlotKind::visualizer(),
+        "text/javascript",
+    ))
+    .await;
     // Changed since it was hashed, or gone.
     let path = set("c.js", b"c", SlotKind::visualizer(), "text/javascript");
     std::fs::write(host.dir.path().join("c.js"), b"changed").unwrap();

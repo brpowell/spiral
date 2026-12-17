@@ -1076,26 +1076,29 @@ fn slots_are_checked_against_their_kind_limits() {
         size,
         media_type: media_type.into(),
     };
+    let media_max = limits.max_file_bytes("video/webm").unwrap();
     let mut big = wave.clone();
-    big.files = vec![file(
-        "assets/a.webm",
-        limits.max_file_bytes + 1,
-        "video/webm",
-    )];
+    big.files = vec![file("assets/a.webm", media_max + 1, "video/webm")];
     assert_eq!(
         big.check_limits(),
         Err(LimitError::FileTooLarge {
             path: "assets/a.webm".into()
         })
     );
-    big.files = (0..=limits.max_slot_bytes / limits.max_file_bytes)
-        .map(|i| {
-            file(
-                &format!("assets/{i}.mp4"),
-                limits.max_file_bytes,
-                "video/mp4",
-            )
+    // Scripts have a cap of their own, the sandbox's: far below the media one.
+    let script_max = limits.max_file_bytes("text/javascript").unwrap();
+    assert_eq!(script_max, 512 * 1024);
+    big.files = vec![file("index.js", script_max, "text/javascript")];
+    assert_eq!(big.check_limits(), Ok(()));
+    big.files = vec![file("index.js", script_max + 1, "text/javascript")];
+    assert_eq!(
+        big.check_limits(),
+        Err(LimitError::FileTooLarge {
+            path: "index.js".into()
         })
+    );
+    big.files = (0..=limits.max_slot_bytes / media_max)
+        .map(|i| file(&format!("assets/{i}.mp4"), media_max, "video/mp4"))
         .collect();
     assert_eq!(big.check_limits(), Err(LimitError::SlotTooLarge));
     big.files = vec![file("assets/x.svg", 10, "image/svg+xml")];

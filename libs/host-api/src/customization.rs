@@ -85,20 +85,20 @@ pub(crate) fn read_file(file: &CustomizationFile, sha256: &FileHash) -> Result<V
         .kind
         .limits()
         .ok_or_else(|| FileError::Refused(format!("unknown kind {}", file.kind)))?;
-    if !limits.media_types.contains(&file.media_type.as_str()) {
+    let Some(max_bytes) = limits.max_file_bytes(&file.media_type) else {
         return Err(FileError::Refused(format!(
             "{} files are not allowed for {}",
             file.media_type, file.kind
         )));
-    }
+    };
     let opened = std::fs::File::open(&file.path).map_err(FileError::Io)?;
     let mut bytes = Vec::new();
     // One byte past the limit tells a file that is too large.
     opened
-        .take(limits.max_file_bytes + 1)
+        .take(max_bytes + 1)
         .read_to_end(&mut bytes)
         .map_err(FileError::Io)?;
-    if bytes.len() as u64 > limits.max_file_bytes {
+    if bytes.len() as u64 > max_bytes {
         return Err(FileError::Refused(format!(
             "file over the {} limit",
             file.kind

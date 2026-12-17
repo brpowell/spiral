@@ -702,9 +702,6 @@ async fn device_live(
         }))
 }
 
-/// A download route's JSON body. A body over the route's limit is 413, as
-/// the size check before it would have said had the length been declared;
-/// anything else malformed is 400.
 /// `GET /v1/customization`: what the calling device should show, for what
 /// its last hello said it renders.
 async fn customization(
@@ -807,6 +804,9 @@ async fn customization_status(
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
+/// A download route's JSON body. A body over the route's limit is 413, as
+/// the size check before it would have said had the length been declared;
+/// anything else malformed is 400.
 fn downloads_body<T>(body: Result<Json<T>, JsonRejection>) -> Result<T, Box<Response>> {
     match body {
         Ok(Json(body)) => Ok(body),

@@ -173,33 +173,49 @@ impl SlotKind {
 /// The files one kind may carry: their media types and sizes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KindLimits {
-    /// The media types its files may have.
-    pub media_types: &'static [&'static str],
-    /// The largest one file may be, in bytes.
-    pub max_file_bytes: u64,
+    /// The media types its files may have, each with the largest one file of that type may
+    /// be, in bytes.
+    pub files: &'static [(&'static str, u64)],
     /// The largest all of one slot's files may be together, in bytes.
     pub max_slot_bytes: u64,
 }
 
+impl KindLimits {
+    /// The largest a file of `media_type` may be, in bytes, or `None` when the kind takes no
+    /// files of that type.
+    pub fn max_file_bytes(&self, media_type: &str) -> Option<u64> {
+        self.files
+            .iter()
+            .find(|(allowed, _)| *allowed == media_type)
+            .map(|&(_, max)| max)
+    }
+}
+
 /// A theme travels as its payload alone.
 const THEME_V1_LIMITS: KindLimits = KindLimits {
-    media_types: &[],
-    max_file_bytes: 0,
+    files: &[],
     max_slot_bytes: 0,
 };
+
+/// The largest a visualizer's script may be. Matches the visualizer sandbox's
+/// `MAX_RENDERER_SOURCE_BYTES` (desktop's `visualizer/sandbox/resourceBudgets.ts`), which
+/// refuses anything larger, so a device never downloads a script it can't run.
+const MAX_VISUALIZER_SCRIPT_BYTES: u64 = 512 * 1024;
+
+/// The largest a visualizer's image or video may be.
+const MAX_VISUALIZER_MEDIA_BYTES: u64 = 16 * 1024 * 1024;
 
 /// A visualizer's entry scripts and the media its layers show (see `spk_format`'s visualizer
 /// validation for the extensions a pack may hold).
 const VISUALIZER_V1_LIMITS: KindLimits = KindLimits {
-    media_types: &[
-        "text/javascript",
-        "image/png",
-        "image/webp",
-        "image/gif",
-        "video/webm",
-        "video/mp4",
+    files: &[
+        ("text/javascript", MAX_VISUALIZER_SCRIPT_BYTES),
+        ("image/png", MAX_VISUALIZER_MEDIA_BYTES),
+        ("image/webp", MAX_VISUALIZER_MEDIA_BYTES),
+        ("image/gif", MAX_VISUALIZER_MEDIA_BYTES),
+        ("video/webm", MAX_VISUALIZER_MEDIA_BYTES),
+        ("video/mp4", MAX_VISUALIZER_MEDIA_BYTES),
     ],
-    max_file_bytes: 16 * 1024 * 1024,
     max_slot_bytes: 64 * 1024 * 1024,
 };
 
@@ -235,12 +251,12 @@ impl Slot {
         let limits = self.kind.limits().ok_or(LimitError::UnknownKind)?;
         let mut total: u64 = 0;
         for file in &self.files {
-            if !limits.media_types.contains(&file.media_type.as_str()) {
+            let Some(max_bytes) = limits.max_file_bytes(&file.media_type) else {
                 return Err(LimitError::MediaType {
                     path: file.path.clone(),
                 });
-            }
-            if file.size > limits.max_file_bytes {
+            };
+            if file.size > max_bytes {
                 return Err(LimitError::FileTooLarge {
                     path: file.path.clone(),
                 });
