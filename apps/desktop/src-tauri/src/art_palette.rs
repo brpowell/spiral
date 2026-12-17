@@ -14,9 +14,11 @@ use std::time::UNIX_EPOCH;
 /// Covers whose swatches are kept.
 const CACHE_LIMIT: usize = 256;
 
-/// Covers larger than this on a side aren't decoded (a hostile or broken
-/// file shouldn't cost gigabytes).
-const MAX_SIDE: u32 = 8192;
+/// The most a cover's decode may allocate. Its RGBA copy is as large again,
+/// so a cover costs at most about twice this. 64 MB fits a 4096 px square,
+/// far beyond any real cover; a hostile or broken file is refused before
+/// its pixels are allocated.
+const MAX_DECODE_BYTES: u64 = 64 * 1024 * 1024;
 
 type Key = (String, u128);
 
@@ -70,22 +72,23 @@ pub fn art_swatches(path: &Path) -> Vec<String> {
     swatches
 }
 
+/// A reader for the cover that refuses to allocate past [`MAX_DECODE_BYTES`].
+fn reader(path: &Path) -> Option<image::ImageReader<std::io::BufReader<std::fs::File>>> {
+    let mut reader = image::ImageReader::open(path)
+        .ok()?
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(MAX_DECODE_BYTES);
+    reader.limits(limits);
+    Some(reader)
+}
+
 fn decode(path: &Path) -> Option<image::RgbaImage> {
-    let reader = image::ImageReader::open(path)
-        .ok()?
-        .with_guessed_format()
-        .ok()?;
-    let (width, height) = reader.into_dimensions().ok()?;
-    if width == 0 || height == 0 || width > MAX_SIDE || height > MAX_SIDE {
-        return None;
-    }
-    let image = image::ImageReader::open(path)
-        .ok()?
-        .with_guessed_format()
-        .ok()?
-        .decode()
-        .ok()?;
-    Some(image.into_rgba8())
+    let image = reader(path)?.decode().ok()?;
+    // RGBA from an RGB or grey decode is larger than the decode itself.
+    let rgba_bytes = u64::from(image.width()) * u64::from(image.height()) * 4;
+    (rgba_bytes <= MAX_DECODE_BYTES).then(|| image.into_rgba8())
 }
 
 #[cfg(test)]
@@ -131,6 +134,38 @@ mod tests {
             &RgbaImage::from_pixel(16, 16, Rgba([255; 4])),
         );
         assert!(art_swatches(&white).is_empty());
+    }
+
+    /// A header that claims a huge image is refused before its pixels are
+    /// allocated: 20000 × 20000 × 4 bytes would be 1.6 GB.
+    #[test]
+    fn a_cover_claiming_to_be_huge_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let (w, h): (u32, u32) = (20_000, 20_000);
+        let mut bmp = Vec::new();
+        bmp.extend_from_slice(b"BM");
+        bmp.extend_from_slice(&(54 + w * h * 4).to_le_bytes());
+        bmp.extend_from_slice(&[0; 4]);
+        bmp.extend_from_slice(&54u32.to_le_bytes());
+        bmp.extend_from_slice(&40u32.to_le_bytes());
+        bmp.extend_from_slice(&w.to_le_bytes());
+        bmp.extend_from_slice(&h.to_le_bytes());
+        bmp.extend_from_slice(&1u16.to_le_bytes());
+        bmp.extend_from_slice(&32u16.to_le_bytes());
+        bmp.extend_from_slice(&[0; 24]);
+        let path = dir.path().join("huge.bmp");
+        std::fs::write(&path, &bmp).unwrap();
+        // Refused for its size, not for its missing pixels.
+        let mut reader = image::ImageReader::open(&path)
+            .unwrap()
+            .with_guessed_format()
+            .unwrap();
+        let mut limits = image::Limits::default();
+        limits.max_alloc = Some(MAX_DECODE_BYTES);
+        reader.limits(limits);
+        assert!(matches!(reader.decode(), Err(image::ImageError::Limits(_))));
+        assert!(decode(&path).is_none());
+        assert!(art_swatches(&path).is_empty());
     }
 
     #[test]
