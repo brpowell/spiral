@@ -48,7 +48,10 @@ pub use skin::{
 pub use sound::{
     read_sound_manifest, validate_sound_contribution_at, SoundManifest, KNOWN_SOUND_CUES,
 };
-pub use theme::{validate_theme_contribution_at, REQUIRED_THEME_TOKEN_KEYS, THEME_FONT_IDS};
+pub use theme::{
+    validate_theme_contribution_at, REQUIRED_THEME_TOKEN_KEYS, THEME_COLOR_TOKEN_KEYS,
+    THEME_FONT_IDS,
+};
 pub use visualizer::{
     is_safe_media_asset_path, is_safe_pack_relative_js, validate_visualizer_contribution_at,
     VizManifest,

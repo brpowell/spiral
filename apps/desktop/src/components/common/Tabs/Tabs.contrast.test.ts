@@ -2,14 +2,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { builtinThemeColors } from "@/lib/theme/builtinThemeColors.testutil";
-import {
-  MIN_TEXT_CONTRAST,
-  accessibleSelectedText,
-  hexContrastRatio,
-  selectedTextSurfacesHex,
-} from "@/lib/ui/accessibleColor";
-import { windowAppearanceForBackground } from "@/lib/theme/theme";
 
 const TABS_CSS = readFileSync(join(__dirname, "Tabs.css"), "utf8");
 
@@ -34,23 +26,6 @@ describe("tab selected-state colors", () => {
     expect(body).not.toMatch(/var\(--color-accent\)/);
   });
 
-  // Tab strips sit on the page (About, item detail), modal surfaces (editors),
-  // and the raised surface inside the track editor.
-  it.each(builtinThemeColors())(
-    "selected label clears AA on every tab surface for $id",
-    ({ bg, ink, accent }) => {
-      const label = accessibleSelectedText(
-        bg,
-        ink,
-        accent,
-        windowAppearanceForBackground(bg),
-      )!;
-      for (const surface of selectedTextSurfacesHex(bg, ink, accent)!) {
-        // Hex rounding can shave a hair off the exact ratio.
-        expect(hexContrastRatio(label, surface)!).toBeGreaterThanOrEqual(
-          MIN_TEXT_CONTRAST - 0.02,
-        );
-      }
-    },
-  );
+  // That the label clears AA on every tab surface is checked where it is
+  // derived: `libs/appearance/tests/contrast.rs`.
 });

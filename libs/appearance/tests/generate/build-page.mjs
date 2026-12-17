@@ -1,5 +1,6 @@
 // Builds the page that writes `tests/spec.json` from the desktop's own colour code.
 //
+// Run it in a checkout of b476b8e1, the desktop before it used this crate (see the README).
 // The page inlines `apps/desktop/src/styles/theme.css` and bundles the desktop's
 // `accessibleColor.ts` and `theme.ts`, so the expected values are whatever the
 // app computes today: the browser resolves every `color-mix()`, and the two

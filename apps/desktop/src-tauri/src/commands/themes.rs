@@ -2,7 +2,7 @@ use crate::commands::items::{find_mutable_item, scaffold_item_dir};
 use crate::packs::{self, scan_contributions_of_type, PackZone};
 use crate::settings;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::Path;
 use tauri::AppHandle;
@@ -196,6 +196,39 @@ fn write_theme_contribution(path: &Path, theme: &Theme) -> Result<(), String> {
     fs::write(path, format!("{json}\n")).map_err(|e| format!("failed to write theme file: {e}"))
 }
 
+/// Every colour of a theme, derived from its authored tokens by `spiral-appearance`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThemePalette {
+    /// `light` or `dark`.
+    pub appearance: &'static str,
+    /// Derived colours by CSS custom property name, without `--`.
+    pub colors: BTreeMap<&'static str, String>,
+}
+
+fn theme_palette(tokens: &HashMap<String, String>) -> Result<ThemePalette, String> {
+    let tokens = spiral_appearance::ThemeTokens::from_pairs(
+        tokens.iter().map(|(k, v)| (k.as_str(), v.as_str())),
+    )
+    .map_err(|e| e.to_string())?;
+    let palette = spiral_appearance::derive(&tokens).map_err(|e| e.to_string())?;
+    Ok(ThemePalette {
+        appearance: palette.appearance.as_str(),
+        colors: palette
+            .derived()
+            .iter()
+            .map(|(name, color)| (*name, color.hex()))
+            .collect(),
+    })
+}
+
+/// Palettes for several token sets at once, in order. `None` where the tokens
+/// cannot be derived (a missing or non-hex colour); the page keeps what it has.
+#[tauri::command]
+pub fn derive_theme_palettes(tokens: Vec<HashMap<String, String>>) -> Vec<Option<ThemePalette>> {
+    tokens.iter().map(|t| theme_palette(t).ok()).collect()
+}
+
 #[tauri::command]
 pub fn get_builtin_themes(app: AppHandle) -> Result<Vec<Theme>, String> {
     let (builtin, _) = list_themes_from_scan(&app)?;
@@ -310,6 +343,24 @@ mod tests {
     use super::*;
     use crate::packs::scan::scan_zone_root;
     use std::path::PathBuf;
+
+    #[test]
+    fn derives_a_palette_per_token_set() {
+        let sprig_dark = HashMap::from([
+            ("color-bg".to_string(), "#1a1c12".to_string()),
+            ("color-text-primary".to_string(), "#eee8d4".to_string()),
+            ("color-accent".to_string(), "#96c836".to_string()),
+            ("color-danger".to_string(), "#e07868".to_string()),
+            ("font-ui".to_string(), "rubik".to_string()),
+        ]);
+        let broken = HashMap::from([("color-bg".to_string(), "tomato".to_string())]);
+        let palettes = derive_theme_palettes(vec![sprig_dark, broken]);
+        let first = palettes[0].as_ref().expect("sprig dark derives");
+        assert_eq!(first.appearance, "dark");
+        assert_eq!(first.colors["color-surface"], "#24261b");
+        assert_eq!(first.colors.len(), 28);
+        assert!(palettes[1].is_none());
+    }
 
     fn load_builtin_themes_from_disk() -> Vec<Theme> {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("packs/builtin");

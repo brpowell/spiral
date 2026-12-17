@@ -22,11 +22,15 @@ assert_eq!(palette.surface.hex(), "#24261b");
 `tests/spec.json` holds one case per built-in theme plus edge cases. `tests/spec.rs` checks the crate against it
 byte for byte and fails if a built-in theme in `apps/desktop/src-tauri/packs/builtin/themes` has no case.
 
-The expected values came from the desktop's CSS `color-mix()` and `accessibleColor.ts`, resolved by WebKit.
+The expected values came from the desktop's CSS `color-mix()` and `accessibleColor.ts`, resolved by WebKit,
+before the desktop switched to this crate. Both are gone now, so the spec is the contract: change it only on
+purpose, and check new values by hand.
 
 ### Regenerating it
 
-This needs macOS (for WKWebView) and `npm ci` in `apps/desktop`. From the repo root:
+The generator reads the desktop's old colour code, so run it in a checkout of `b476b8e1`, the last commit with
+that code. It needs macOS (for WKWebView) and `npm ci` in `apps/desktop`. From that checkout's root, with this
+folder copied in:
 
 ```bash
 node libs/appearance/tests/generate/build-page.mjs

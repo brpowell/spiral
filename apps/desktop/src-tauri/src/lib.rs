@@ -318,6 +318,7 @@ pub fn run() {
             commands::genre_settings::rename_genre_settings_key,
             commands::metadata::write_track_metadata,
             commands::metadata::rename_album_artwork,
+            commands::themes::derive_theme_palettes,
             commands::themes::get_builtin_themes,
             commands::themes::load_user_themes,
             commands::themes::save_active_theme_id,
