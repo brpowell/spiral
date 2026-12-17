@@ -63,6 +63,22 @@
 //!   whose hash doesn't match the host's copy after it is
 //!   `inventory_needed`, and changes nothing.
 //!
+//! - `GET /v1/customization`: the
+//!   [`CustomizationResponse`](spiral_sync::CustomizationResponse) for the
+//!   calling device: the slots its hello's
+//!   [`Capabilities`](spiral_sync::Capabilities) can render, from the
+//!   host's [`CustomizationSource`]. With an `ETag`; `If-None-Match` with it
+//!   answers 304.
+//! - `GET /v1/files/{sha256}`: a file a current slot names, checked against
+//!   its hash and its kind's limits. Immutable.
+//! - `PUT /v1/devices/self/customization/status`: a
+//!   [`CustomizationStatus`](spiral_sync::CustomizationStatus) the host keeps
+//!   for its device page. Optional.
+//!
+//! The live channel tells a device subscribed to `customization_changed` of
+//! each new revision. The customization routes answer 404 on a host without
+//! a [`CustomizationSource`].
+//!
 //! The device routes answer 404 on a host without [`Pairing`]. The download
 //! routes take bodies up to [`HostLimits::max_downloads_body_bytes`], read
 //! only once the request has authenticated; every other route takes
@@ -75,6 +91,7 @@ mod admission;
 pub mod advertise;
 mod artwork;
 mod auth;
+mod customization;
 mod devices;
 mod downloads;
 mod identity;
@@ -94,6 +111,7 @@ pub use admission::ConnectionTrust;
 #[cfg(feature = "bonjour")]
 pub use advertise::{AdvertiseConfig, AdvertiseError, Advertiser};
 pub use auth::{AuthFuture, AuthedDevice, Authenticator, DevTokenAuth};
+pub use customization::{CustomizationFile, CustomizationSource};
 pub use devices::{
     token_sha256, DeviceAuth, DeviceStore, DeviceStoreError, IssuedDevice, PairedDevice, Renamed,
     DEVICES_FILE,

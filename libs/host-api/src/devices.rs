@@ -34,7 +34,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use ring::rand::{SecureRandom, SystemRandom};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
-use spiral_sync::{DeviceInstallId, DeviceShape};
+use spiral_sync::{Capabilities, CustomizationStatus, DeviceInstallId, DeviceShape};
 use std::collections::HashMap;
 use std::fmt;
 use std::fs::{File, TryLockError};
@@ -48,7 +48,7 @@ use tokio::sync::watch;
 pub const DEVICES_FILE: &str = "devices.db";
 
 /// The schema version this build writes, in `PRAGMA user_version`.
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 
 /// `install_id` is the id a device sends when it pairs, so it can pair
 /// again in place.
@@ -65,7 +65,9 @@ CREATE TABLE devices (
     supports_downloads INTEGER NOT NULL DEFAULT 0,
     free_bytes INTEGER,
     total_bytes INTEGER,
-    shape TEXT
+    shape TEXT,
+    capabilities TEXT,
+    customization_status TEXT
 );
 CREATE UNIQUE INDEX devices_install_id ON devices (install_id)
     WHERE install_id IS NOT NULL;
@@ -123,6 +125,13 @@ const MIGRATE_4_TO_5: &str = "
 ALTER TABLE devices ADD COLUMN shape TEXT;
 ";
 
+/// Version 5 to 6: what each device can render, as its hello says, and how
+/// showing its customization last went, as it reports; both in JSON.
+const MIGRATE_5_TO_6: &str = "
+ALTER TABLE devices ADD COLUMN capabilities TEXT;
+ALTER TABLE devices ADD COLUMN customization_status TEXT;
+";
+
 /// How stale a device's stored last-seen time may get. Requests within
 /// this of the last write don't write again.
 const LAST_SEEN_EVERY: Duration = Duration::from_secs(60);
@@ -161,6 +170,10 @@ pub struct PairedDevice {
     pub total_bytes: Option<u64>,
     /// What its last hello said it looks like.
     pub shape: Option<DeviceShape>,
+    /// The customization kinds and fonts its last hello said it renders.
+    pub capabilities: Option<Capabilities>,
+    /// How showing its customization last went, as it reported.
+    pub customization_status: Option<CustomizationStatus>,
 }
 
 /// A device just added, with its token. The token exists only here: hand it
@@ -452,6 +465,8 @@ impl DeviceStore {
             free_bytes: None,
             total_bytes: None,
             shape: None,
+            capabilities: None,
+            customization_status: None,
         };
         let install_id = install_id.map(DeviceInstallId::as_str);
         if replacing.is_some() {
@@ -462,7 +477,7 @@ impl DeviceStore {
                 "UPDATE devices SET name = ?2, token_sha256 = ?3, created_at_ms = ?4, \
                  last_seen_at_ms = ?4, last_synced_at_ms = NULL, last_synced_rev = NULL, \
                  supports_downloads = 0, free_bytes = NULL, total_bytes = NULL, \
-                 shape = NULL \
+                 shape = NULL, capabilities = NULL, customization_status = NULL \
                  WHERE id = ?1",
                 params![device.id, device.name, &hash[..], device.created_at_ms],
             )?;
@@ -583,8 +598,8 @@ impl DeviceStore {
         let conn = self.conn();
         let mut statement = conn.prepare(
             "SELECT id, name, created_at_ms, last_seen_at_ms, last_synced_at_ms, \
-             last_synced_rev, supports_downloads, free_bytes, total_bytes, shape \
-             FROM devices ORDER BY created_at_ms, id",
+             last_synced_rev, supports_downloads, free_bytes, total_bytes, shape, \
+             capabilities, customization_status FROM devices ORDER BY created_at_ms, id",
         )?;
         let devices = statement
             .query_map([], |row| {
@@ -598,9 +613,9 @@ impl DeviceStore {
                     supports_downloads: row.get(6)?,
                     free_bytes: row.get(7)?,
                     total_bytes: row.get(8)?,
-                    shape: row
-                        .get::<_, Option<String>>(9)?
-                        .and_then(|json| serde_json::from_str(&json).ok()),
+                    shape: json_column(row, 9)?,
+                    capabilities: json_column(row, 10)?,
+                    customization_status: json_column(row, 11)?,
                 })
             })?
             .collect::<Result<_, _>>()?;
@@ -727,6 +742,63 @@ impl DeviceStore {
         let stored = self.conn().execute(
             "UPDATE devices SET shape = ?2 WHERE id = ?1 AND shape IS NOT ?2",
             params![device_id, shape],
+        )? > 0;
+        if stored {
+            self.changed();
+        }
+        Ok(stored)
+    }
+
+    /// Stores what a device's hello says it can render. `false` if that is
+    /// what was stored, or there is no such device; a change counts for
+    /// [`subscribe`](Self::subscribe).
+    pub fn store_capabilities(
+        &self,
+        device_id: &str,
+        capabilities: Option<&Capabilities>,
+    ) -> Result<bool, DeviceStoreError> {
+        self.store_json(device_id, "capabilities", capabilities)
+    }
+
+    /// What a device's last hello said it can render. `None` when there is
+    /// no such device or it never said; such a device renders nothing.
+    pub fn capabilities(&self, device_id: &str) -> Result<Option<Capabilities>, DeviceStoreError> {
+        let json: Option<Option<String>> = self
+            .conn()
+            .query_row(
+                "SELECT capabilities FROM devices WHERE id = ?1",
+                [device_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(json
+            .flatten()
+            .and_then(|json| serde_json::from_str(&json).ok()))
+    }
+
+    /// Stores how showing its customization went, as a device reports it.
+    /// `false` if that is what was stored, or there is no such device; a
+    /// change counts for [`subscribe`](Self::subscribe).
+    pub fn store_customization_status(
+        &self,
+        device_id: &str,
+        status: &CustomizationStatus,
+    ) -> Result<bool, DeviceStoreError> {
+        self.store_json(device_id, "customization_status", Some(status))
+    }
+
+    /// Stores `value` as JSON in `column` of a device's row. `column` is
+    /// one of ours, never input.
+    fn store_json<T: serde::Serialize>(
+        &self,
+        device_id: &str,
+        column: &'static str,
+        value: Option<&T>,
+    ) -> Result<bool, DeviceStoreError> {
+        let json = value.map(|value| serde_json::to_string(value).expect("serializes to JSON"));
+        let stored = self.conn().execute(
+            &format!("UPDATE devices SET {column} = ?2 WHERE id = ?1 AND {column} IS NOT ?2"),
+            params![device_id, json],
         )? > 0;
         if stored {
             self.changed();
@@ -911,7 +983,7 @@ fn migrate(conn: &Connection, path: &Path) -> Result<(), DeviceStoreError> {
             })?;
             Ok(())
         }
-        1..=4 => {
+        1..=5 => {
             let from_1 = if version == 1 { MIGRATE_1_TO_2 } else { "" };
             let (from_2, downloads) = if version <= 2 {
                 (MIGRATE_2_TO_3, DOWNLOADS_SCHEMA)
@@ -919,8 +991,9 @@ fn migrate(conn: &Connection, path: &Path) -> Result<(), DeviceStoreError> {
                 ("", "")
             };
             let from_3 = if version <= 3 { MIGRATE_3_TO_4 } else { "" };
+            let from_4 = if version <= 4 { MIGRATE_4_TO_5 } else { "" };
             conn.execute_batch(&format!(
-                "BEGIN IMMEDIATE; {from_1} {from_2} {downloads} {from_3} {MIGRATE_4_TO_5} \
+                "BEGIN IMMEDIATE; {from_1} {from_2} {downloads} {from_3} {from_4} {MIGRATE_5_TO_6} \
                  PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
             ))
             .inspect_err(|_| {
@@ -960,6 +1033,16 @@ fn load_index(conn: &Connection) -> Result<HashMap<[u8; 32], Indexed>, DeviceSto
         );
     }
     Ok(index)
+}
+
+/// A JSON column read back, or `None` when it is empty or no longer reads.
+fn json_column<T: serde::de::DeserializeOwned>(
+    row: &rusqlite::Row<'_>,
+    index: usize,
+) -> rusqlite::Result<Option<T>> {
+    Ok(row
+        .get::<_, Option<String>>(index)?
+        .and_then(|json| serde_json::from_str(&json).ok()))
 }
 
 pub(crate) fn now_ms() -> i64 {
@@ -1249,6 +1332,8 @@ mod tests {
                 free_bytes: None,
                 total_bytes: None,
                 shape: None,
+                capabilities: None,
+                customization_status: None,
             }]
         );
         assert_eq!(store.device_for_token_hash(&hash).as_deref(), Some("old"));
@@ -1310,6 +1395,8 @@ mod tests {
                 free_bytes: None,
                 total_bytes: None,
                 shape: None,
+                capabilities: None,
+                customization_status: None,
             }]
         );
         assert_eq!(
@@ -1344,7 +1431,10 @@ mod tests {
                 .conn()
                 .execute_batch(
                     "ALTER TABLE devices DROP COLUMN total_bytes; \
-                     ALTER TABLE devices DROP COLUMN shape; PRAGMA user_version = 3;",
+                     ALTER TABLE devices DROP COLUMN shape; \
+                     ALTER TABLE devices DROP COLUMN capabilities; \
+                     ALTER TABLE devices DROP COLUMN customization_status; \
+                     PRAGMA user_version = 3;",
                 )
                 .unwrap();
             id
@@ -1370,7 +1460,12 @@ mod tests {
             store.store_hello(&id, true, Some(42), Some(64)).unwrap();
             store
                 .conn()
-                .execute_batch("ALTER TABLE devices DROP COLUMN shape; PRAGMA user_version = 4;")
+                .execute_batch(
+                    "ALTER TABLE devices DROP COLUMN shape; \
+                     ALTER TABLE devices DROP COLUMN capabilities; \
+                     ALTER TABLE devices DROP COLUMN customization_status; \
+                     PRAGMA user_version = 4;",
+                )
                 .unwrap();
             id
         };
@@ -1381,6 +1476,86 @@ mod tests {
         assert_eq!(device.shape, None);
         assert!(store.store_shape(&id, Some(&shape())).unwrap());
         assert_eq!(store.list().unwrap()[0].shape, Some(shape()));
+    }
+
+    #[test]
+    fn a_version_5_database_gains_customization() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = {
+            let store = DeviceStore::open(dir.path()).unwrap();
+            let id = store.issue("Phone", None).unwrap().device.id;
+            store.store_shape(&id, Some(&shape())).unwrap();
+            store
+                .conn()
+                .execute_batch(
+                    "ALTER TABLE devices DROP COLUMN capabilities; \
+                     ALTER TABLE devices DROP COLUMN customization_status; \
+                     PRAGMA user_version = 5;",
+                )
+                .unwrap();
+            id
+        };
+
+        let store = DeviceStore::open(dir.path()).unwrap();
+        let device = &store.list().unwrap()[0];
+        assert_eq!(device.shape, Some(shape()));
+        assert_eq!(device.capabilities, None);
+        assert!(store
+            .store_capabilities(&id, Some(&capabilities()))
+            .unwrap());
+        assert_eq!(store.capabilities(&id).unwrap(), Some(capabilities()));
+    }
+
+    fn capabilities() -> Capabilities {
+        Capabilities {
+            kinds: [("theme".into(), [1].into())].into(),
+            fonts: ["inter".into()].into(),
+        }
+    }
+
+    #[test]
+    fn capabilities_and_status_are_stored_until_paired_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = DeviceStore::open(dir.path()).unwrap();
+        let install = DeviceInstallId::new("install-1").unwrap();
+        let id = store.issue("Phone", Some(&install)).unwrap().device.id;
+        let mut changes = store.subscribe();
+        changes.mark_unchanged();
+        assert_eq!(store.capabilities(&id).unwrap(), None);
+        assert_eq!(store.capabilities("nobody").unwrap(), None);
+        assert!(!store.store_capabilities(&id, None).unwrap());
+        assert!(!changes.has_changed().unwrap());
+        assert!(store
+            .store_capabilities(&id, Some(&capabilities()))
+            .unwrap());
+        assert!(changes.has_changed().unwrap());
+        assert!(!store
+            .store_capabilities(&id, Some(&capabilities()))
+            .unwrap());
+        assert!(!store
+            .store_capabilities("nobody", Some(&capabilities()))
+            .unwrap());
+
+        let status = CustomizationStatus {
+            revision: spiral_sync::CustomizationRevision(3),
+            slots: vec![spiral_sync::SlotStatus {
+                slot: "visualizer".into(),
+                item: None,
+                state: spiral_sync::SlotState::Failed,
+                detail: Some("stopped".into()),
+            }],
+        };
+        assert!(store.store_customization_status(&id, &status).unwrap());
+        assert!(!store.store_customization_status(&id, &status).unwrap());
+        let device = &store.list().unwrap()[0];
+        assert_eq!(device.capabilities, Some(capabilities()));
+        assert_eq!(device.customization_status, Some(status));
+
+        // Paired again, it may be another device: its next hello says.
+        store.issue("Phone", Some(&install)).unwrap();
+        let device = &store.list().unwrap()[0];
+        assert_eq!(device.capabilities, None);
+        assert_eq!(device.customization_status, None);
     }
 
     fn shape() -> DeviceShape {
