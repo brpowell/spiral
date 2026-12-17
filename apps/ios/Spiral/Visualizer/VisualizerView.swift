@@ -48,6 +48,7 @@ final class VisualizerHostView: UIView {
     private var making = false
     private var scene: VisualizerView.Scene?
     private var link: CADisplayLink?
+    private let hold = AnalyserFrameHold()
     /// Web process crashes, for every view: a pack can't reset them by being
     /// closed and opened again.
     static var crashes = VizCrashPolicy()
@@ -136,7 +137,8 @@ final class VisualizerHostView: UIView {
     @objc private func tick() {
         guard let stage, let player, window != nil else { return }
         let frame = player.visualizerFrame()
-        stage.push(frame: frame.bytes, playing: frame.playing)
+        // Never nothing: a gap decays like the desktop's analyser does.
+        stage.push(frame: hold.frame(frame: frame.bytes, now: CACurrentMediaTime()), playing: frame.playing)
     }
 
     func tearDown() {
