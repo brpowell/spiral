@@ -39,8 +39,15 @@ final class VizSchemeHandler: NSObject, WKURLSchemeHandler {
     private let files: [String: Entry]
     /// The visualizer's media on show, by hash. Set by `VizStage`.
     var media: [String: VizMedia] = [:]
-    /// What was asked for, for tests.
-    private(set) var refused: [String] = []
+    #if DEBUG
+        /// What was refused, for tests.
+        private(set) var refused: [String] = []
+    #endif
+    /// Media answers still streaming. `stop` ends one; WebKit forbids
+    /// touching a task after that.
+    private var streaming: Set<ObjectIdentifier> = []
+    /// Bytes read and sent at a time.
+    nonisolated static let chunkBytes = 1 << 20
 
     /// Nil when the runtime bundle is missing from this build. `testFiles`
     /// adds a test's probe scripts to the table; the app passes none.
@@ -81,12 +88,14 @@ final class VizSchemeHandler: NSObject, WKURLSchemeHandler {
         refuse(task, url)
     }
 
-    func webView(_ webView: WKWebView, stop task: any WKURLSchemeTask) {}
+    func webView(_ webView: WKWebView, stop task: any WKURLSchemeTask) {
+        streaming.remove(ObjectIdentifier(task))
+    }
 
-    /// Media, with byte ranges: WebKit's video player asks for them.
+    /// Media, with byte ranges: WebKit's video player asks for them. The file
+    /// is read off the main actor and sent a chunk at a time, so a large image
+    /// neither stalls the app nor sits in memory whole.
     private func serveMedia(_ task: any WKURLSchemeTask, url: URL, file: VizMedia, range: String?) {
-        guard let handle = try? FileHandle(forReadingFrom: file.url) else { return refuse(task, url) }
-        defer { try? handle.close() }
         let size = file.size
         guard size > 0 else { return refuse(task, url) }
         var start: UInt64 = 0
@@ -102,12 +111,60 @@ final class VizSchemeHandler: NSObject, WKURLSchemeHandler {
             (start, end) = (parsed.0, min(parsed.1, parsed.0 + 4 << 20 - 1))
             status = 206
         }
-        guard (try? handle.seek(toOffset: start)) != nil,
-            let body = try? handle.read(upToCount: Int(end - start + 1)), body.count == Int(end - start + 1)
-        else { return refuse(task, url) }
-        var extra = ["Accept-Ranges": "bytes"]
-        if status == 206 { extra["Content-Range"] = "bytes \(start)-\(end)/\(size)" }
-        respond(task, url: url, status: status, type: file.mediaType, csp: Self.otherCsp, body: body, extra: extra)
+        var headers = Self.headers(type: file.mediaType, csp: Self.otherCsp, length: end - start + 1)
+        headers["Accept-Ranges"] = "bytes"
+        if status == 206 { headers["Content-Range"] = "bytes \(start)-\(end)/\(size)" }
+        let id = ObjectIdentifier(task)
+        streaming.insert(id)
+        let source = file.url
+        let sendable = UncheckedTask(task)
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let handle = try? FileHandle(forReadingFrom: source)
+            defer { try? handle?.close() }
+            let opened = (try? handle?.seek(toOffset: start)) != nil
+            let went = await self?.begin(sendable, id: id, url: url, status: status, headers: headers, ok: opened)
+            guard went == true, let handle else { return }
+            var offset = start
+            while offset <= end {
+                let count = Int(min(UInt64(Self.chunkBytes), end - offset + 1))
+                let chunk = (try? handle.read(upToCount: count)) ?? Data()
+                let more = await self?.send(sendable, id: id, chunk: chunk, complete: chunk.count == count)
+                guard more == true else { return }
+                offset += UInt64(count)
+            }
+            await self?.finish(sendable, id: id)
+        }
+    }
+
+    private func begin(
+        _ task: UncheckedTask, id: ObjectIdentifier, url: URL, status: Int, headers: [String: String], ok: Bool
+    ) -> Bool {
+        guard streaming.contains(id) else { return false }
+        guard ok else {
+            streaming.remove(id)
+            refuse(task.task, url)
+            return false
+        }
+        task.task.didReceive(
+            HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!)
+        return true
+    }
+
+    /// Sends one chunk. A short read (the file changed under us) fails the task.
+    private func send(_ task: UncheckedTask, id: ObjectIdentifier, chunk: Data, complete: Bool) -> Bool {
+        guard streaming.contains(id) else { return false }
+        guard complete else {
+            streaming.remove(id)
+            task.task.didFailWithError(URLError(.cannotDecodeContentData))
+            return false
+        }
+        task.task.didReceive(chunk)
+        return true
+    }
+
+    private func finish(_ task: UncheckedTask, id: ObjectIdentifier) {
+        guard streaming.remove(id) != nil else { return }
+        task.task.didFinish()
     }
 
     /// `bytes=a-b`, `bytes=a-` or `bytes=-n`, within `size`.
@@ -129,20 +186,36 @@ final class VizSchemeHandler: NSObject, WKURLSchemeHandler {
         _ task: any WKURLSchemeTask, url: URL, status: Int, type: String, csp: String?, body: Data,
         extra: [String: String]
     ) {
-        var headers = extra
-        headers["Content-Type"] = type
-        headers["Content-Length"] = String(body.count)
-        headers["Content-Security-Policy"] = csp
-        headers["Cache-Control"] = "no-store"
-        headers["X-Content-Type-Options"] = "nosniff"
+        var headers = Self.headers(type: type, csp: csp, length: UInt64(body.count))
+        headers.merge(extra) { _, extra in extra }
         let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
         task.didReceive(response)
         task.didReceive(body)
         task.didFinish()
     }
 
+    private static func headers(type: String, csp: String?, length: UInt64) -> [String: String] {
+        var headers = [
+            "Content-Type": type,
+            "Content-Length": String(length),
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        ]
+        headers["Content-Security-Policy"] = csp
+        return headers
+    }
+
     private func refuse(_ task: any WKURLSchemeTask, _ url: URL?) {
-        refused.append(url?.absoluteString ?? "?")
+        #if DEBUG
+            if refused.count < 100 { refused.append(url?.absoluteString ?? "?") }
+        #endif
         task.didFailWithError(URLError(.fileDoesNotExist))
     }
+}
+
+/// A scheme task carried to the reading task and back. Only ever touched on
+/// the main actor.
+private struct UncheckedTask: @unchecked Sendable {
+    let task: any WKURLSchemeTask
+    init(_ task: any WKURLSchemeTask) { self.task = task }
 }

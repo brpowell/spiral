@@ -17,6 +17,11 @@ final class VizStageTests: XCTestCase {
         probeDir = FileManager.default.temporaryDirectory.appending(path: "vizprobe-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: probeDir, withIntermediateDirectories: true)
         try Data(Self.probe.utf8).write(to: probeDir.appending(path: "probe.js"))
+        // The pack attack as a bare module worker: no CSP, no lockdown.
+        let openPack = Self.packAttack.replacingOccurrences(
+            of: "throw new Error(out.join(\",\"));", with: "self.postMessage(out.join(\",\"));")
+        XCTAssertNotEqual(openPack, Self.packAttack)
+        try Data(openPack.utf8).write(to: probeDir.appending(path: "open-pack.js"))
     }
 
     override func tearDown() async throws {
@@ -35,6 +40,8 @@ final class VizStageTests: XCTestCase {
             await VizStage.make(testFiles: [
                 "/test/probe.js": .init(file: probe, type: "text/javascript", csp: VizSchemeHandler.workerCsp),
                 "/test/open-probe.js": .init(file: probe, type: "text/javascript", csp: nil),
+                "/test/open-pack.js": .init(
+                    file: probeDir.appending(path: "open-pack.js"), type: "text/javascript", csp: nil),
             ]))
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 320))
         window.addSubview(stage.webView)
@@ -318,6 +325,22 @@ final class VizStageTests: XCTestCase {
         }) else { return XCTFail("no report") }
         XCTAssertTrue(reason.contains("ran=yes"), reason)
         XCTAssertFalse(reason.contains("=open"), reason)
+
+        // Positive control: the same probes, in a worker without the CSP or
+        // the runtime's lockdown, get through.
+        let open = try await run(
+            stage,
+            """
+            const worker = new Worker("test/open-pack.js", { type: "module" });
+            return await new Promise((resolve, reject) => {
+              worker.onmessage = (event) => resolve(event.data);
+              worker.onerror = (event) => reject(new Error("worker error: " + event.message));
+              setTimeout(() => reject(new Error("timed out")), 8000);
+            });
+            """, in: .page) as? String
+        for probe in ["fetch", "xhr", "eval", "fn", "asyncfn", "blob", "indexeddb"] {
+            XCTAssertTrue(open?.contains("\(probe)=open") == true, "\(probe): \(open ?? "nil")")
+        }
     }
 
     static let packAttack = #"""
@@ -348,4 +371,107 @@ final class VizStageTests: XCTestCase {
         await tryIt("caches", async () => { await g["cac" + "hes"].open("x"); });
         throw new Error(out.join(","));
         """#
+}
+
+@MainActor
+final class VizCrashTests: XCTestCase {
+    func testCrashesStopAVisualizerAndAreNotForgotten() {
+        var policy = VizCrashPolicy()
+        let start = Date()
+        XCTAssertEqual(policy.crashed("a", at: start), .reload)
+        // Two within the window stop it.
+        XCTAssertEqual(policy.crashed("a", at: start + 30), .giveUp)
+        XCTAssertTrue(policy.gaveUp("a"))
+        XCTAssertFalse(policy.gaveUp("b"))
+
+        // Spread out, it still stops at the lifetime limit.
+        var slow = VizCrashPolicy()
+        let decisions = (0..<VizCrashPolicy.lifetimeLimit).map {
+            slow.crashed("a", at: start + Double($0) * 600)
+        }
+        XCTAssertEqual(decisions.last, .giveUp)
+        XCTAssertEqual(decisions.dropLast(), Array(repeating: .reload, count: VizCrashPolicy.lifetimeLimit - 1))
+    }
+
+    /// The web process dies twice under the host's visualizer: the page
+    /// reloads, the host is told, and the built-in bars run in the reloaded
+    /// page rather than a blank one.
+    func testAHostVisualizerThatCrashesThePageFallsBackToARunningPage() async throws {
+        try XCTSkipIf(VizRuntime.bundle == nil, "no VizRuntime.bundle")
+        let builtIn = VisualizerChoice.builtIn
+        let revision = UInt64.random(in: 1...UInt64.max / 2)
+        let host = VisualizerChoice(testItemId: "test.crasher", layers: builtIn.layers, revision: revision)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 320))
+        let view = VisualizerHostView(frame: window.bounds)
+        window.addSubview(view)
+        window.isHidden = false
+        defer {
+            view.tearDown()
+            window.isHidden = true
+        }
+        var failures: [String] = []
+        view.onFailed = { failures.append($0) }
+        let scene = { (choice: VisualizerChoice) in
+            VisualizerView.Scene(choice: choice, theme: .builtIn, track: VizTrack(), reducedMotion: false)
+        }
+
+        view.show(scene(host))
+        let stage = try await until("the stage loads") { view.stage?.loaded == true ? view.stage : nil }
+        stage.webViewWebContentProcessDidTerminate(stage.webView)
+        XCTAssertTrue(failures.isEmpty)
+        _ = try await until("it reloads") { stage.loaded ? true : nil }
+        stage.webViewWebContentProcessDidTerminate(stage.webView)
+        XCTAssertEqual(failures, ["the web content process stopped"])
+
+        // What Customization does next.
+        view.show(scene(builtIn))
+        _ = try await until("the built-in bars run in the reloaded page") {
+            stage.loaded ? true : nil
+        }
+        let canvases = try await until("a layer is on the page") {
+            let count = try? await stage.webView.callAsyncJavaScript(
+                "return document.querySelectorAll('#stage canvas').length", contentWorld: .page) as? Int
+            return (count ?? 0) > 0 ? count : nil
+        }
+        XCTAssertEqual(canvases, 1)
+    }
+
+    /// A new track reaches the running layers without starting them again,
+    /// so a pack's restart count and its media aren't reset by it.
+    func testANewTrackKeepsTheLayersRunning() async throws {
+        try XCTSkipIf(VizRuntime.bundle == nil, "no VizRuntime.bundle")
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 320))
+        let view = VisualizerHostView(frame: window.bounds)
+        window.addSubview(view)
+        window.isHidden = false
+        defer {
+            view.tearDown()
+            window.isHidden = true
+        }
+        let scene = { (title: String) in
+            VisualizerView.Scene(
+                choice: .builtIn, theme: .builtIn, track: VizTrack(title: title), reducedMotion: false)
+        }
+        view.show(scene("One"))
+        let stage = try await until("the stage loads") { view.stage?.loaded == true ? view.stage : nil }
+        let marked = "const c = document.querySelector('#stage canvas'); if (c) c.dataset.mark = 'kept'; return !!c"
+        _ = try await until("a layer is on the page") {
+            try? await stage.webView.callAsyncJavaScript(marked, contentWorld: .page) as? Bool == true ? true : nil
+        }
+
+        view.show(scene("Two"))
+        try await Task.sleep(for: .milliseconds(300))
+        let kept = try await stage.webView.callAsyncJavaScript(
+            "return document.querySelector('#stage canvas')?.dataset.mark ?? 'gone'", contentWorld: .page) as? String
+        XCTAssertEqual(kept, "kept")
+    }
+
+    private func until<T>(_ what: String, _ value: () async throws -> T?) async throws -> T {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while ContinuousClock.now < deadline {
+            if let value = try await value() { return value }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        throw NSError(domain: "VizCrashTests", code: 1, userInfo: [NSLocalizedDescriptionKey: "timed out: \(what)"])
+    }
 }

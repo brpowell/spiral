@@ -276,9 +276,14 @@ function frame(bytes: unknown, isPlaying: boolean): void {
   }
 }
 
+/** A new track: the layers keep running and see it in their next frame. */
+function track(next: SceneSpec["track"]): void {
+  if (scene) scene = { ...scene, track: next };
+}
+
 function resize(): void {
   for (const layer of layers) layer.resize();
 }
 
-const api = { start, frame, resize, stop };
+const api = { start, frame, track, resize, stop };
 Object.defineProperty(globalThis, "spiralViz", { value: Object.freeze(api) });

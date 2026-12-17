@@ -155,6 +155,15 @@ final class VizStage: NSObject {
         call("spiralViz.start(scene)", ["scene": scene])
     }
 
+    /// A new track for the scene on show. Its layers keep running.
+    func update(track: VizTrack) {
+        guard loaded else {
+            pendingScene?["track"] = track.json
+            return
+        }
+        call("spiralViz.track(track)", ["track": track.json])
+    }
+
     /// One frame: the analyser bytes for now, or nil for silence. Skipped while
     /// the last one is still on its way.
     func push(frame: Data?, playing: Bool) {

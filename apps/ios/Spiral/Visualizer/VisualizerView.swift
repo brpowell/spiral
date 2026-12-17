@@ -43,18 +43,33 @@ struct VisualizerView: UIViewRepresentable {
 final class VisualizerHostView: UIView {
     var player: Player?
     var onFailed: ((String) -> Void)?
-    private var stage: VizStage?
+    /// Read by tests.
+    private(set) var stage: VizStage?
     private var making = false
     private var scene: VisualizerView.Scene?
     private var link: CADisplayLink?
-    /// Process terminations in a row without a layer drawing in between.
-    private var terminations = 0
+    /// Web process crashes, for every view: a pack can't reset them by being
+    /// closed and opened again.
+    static var crashes = VizCrashPolicy()
 
     func show(_ scene: VisualizerView.Scene) {
         guard scene != self.scene else { return }
+        let old = self.scene
         self.scene = scene
+        // The built-in bars crashed the web process too often: draw nothing.
+        guard !Self.crashes.gaveUp(scene.choice.crashKey) else {
+            tearDown()
+            return
+        }
         if let stage {
-            present(scene, on: stage)
+            if let old, old.choice == scene.choice, old.theme == scene.theme,
+                old.reducedMotion == scene.reducedMotion
+            {
+                // Only the track changed: the layers keep running.
+                stage.update(track: scene.track)
+            } else {
+                present(scene, on: stage)
+            }
         } else if !making {
             making = true
             Task { await makeStage() }
@@ -62,7 +77,10 @@ final class VisualizerHostView: UIView {
     }
 
     private func makeStage() async {
-        guard let stage = await VizStage.make() else { return }
+        let stage = await VizStage.make()
+        // Torn down while it was being made.
+        guard making, let stage else { return }
+        making = false
         self.stage = stage
         stage.webView.frame = bounds
         stage.webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -82,22 +100,31 @@ final class VisualizerHostView: UIView {
     private func heard(_ status: VizStatus) {
         guard let scene else { return }
         switch status {
-        case .drawing:
-            terminations = 0
-        case .restarting:
+        case .drawing, .restarting:
             break
         case .failed(_, let reason):
             if scene.choice.fromHost { onFailed?(reason) }
         case .processTerminated:
-            // Counts as a failure: a visualizer that takes the web process
-            // down again and again is stopped like one that throws.
-            terminations += 1
-            if terminations >= 2, scene.choice.fromHost {
-                onFailed?("the web content process stopped")
-            } else if terminations < 3, let stage {
-                stage.reload()
-                present(scene, on: stage)
-            }
+            processTerminated(scene)
+        }
+    }
+
+    /// The page is gone. Reload it, and show the same scene again, or the
+    /// built-in one once the host's has crashed too often (the fallback
+    /// arrives through `show`, and waits for the reload). If the built-in one
+    /// crashes too often, draw nothing.
+    private func processTerminated(_ scene: VisualizerView.Scene) {
+        guard let stage else { return }
+        let decision = Self.crashes.crashed(scene.choice.crashKey, at: Date())
+        if decision == .giveUp, !scene.choice.fromHost {
+            tearDown()
+            return
+        }
+        stage.reload()
+        if decision == .giveUp {
+            onFailed?("the web content process stopped")
+        } else {
+            present(scene, on: stage)
         }
     }
 
@@ -113,6 +140,7 @@ final class VisualizerHostView: UIView {
     }
 
     func tearDown() {
+        making = false
         link?.invalidate()
         link = nil
         stage?.stop()

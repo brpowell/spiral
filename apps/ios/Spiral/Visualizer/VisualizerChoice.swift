@@ -54,16 +54,17 @@ struct VisualizerChoice: Equatable, Sendable {
         }
     }
 
-    /// Layers a test made, shown as if built in.
-    init(testItemId: String, layers: [Layer]) {
-        self.init(itemId: testItemId, name: testItemId, layers: layers)
+    /// Layers a test made: built in, or as if from the host when it gives a
+    /// revision.
+    init(testItemId: String, layers: [Layer], revision: UInt64? = nil) {
+        self.init(itemId: testItemId, name: testItemId, layers: layers, revision: revision)
     }
 
-    private init(itemId: String, name: String, layers: [Layer]) {
+    private init(itemId: String, name: String, layers: [Layer], revision: UInt64? = nil) {
         self.itemId = itemId
         self.name = name
-        fromHost = false
-        revision = nil
+        fromHost = revision != nil
+        self.revision = revision
         self.layers = layers
     }
 
