@@ -24,9 +24,13 @@
 //!   Both come from the filesystem itself, so case-insensitive volumes and
 //!   Unicode normalization can't make them disagree; no request string is
 //!   ever compared with a path;
-//! - opens it without following a symlink (`O_NOFOLLOW`, or a reparse
-//!   point on Windows), so one swapped in after the walk fails, and on Unix
-//!   refuses a file with other hard links, which could be one outside.
+//! - refuses anything but a regular file before opening it, so a FIFO or a
+//!   device can't block or act on the open;
+//! - opens it without following a symlink (`O_NOFOLLOW | O_NONBLOCK`, or
+//!   a reparse point on Windows), so one swapped in after the walk fails;
+//!   on Unix, refuses it unless it is the same file (device and inode) the
+//!   walk saw, and refuses a file with other hard links, which could be one
+//!   outside.
 //!
 //! A file is hashed as it is read, with its kind's per-type cap applied as
 //! it streams. [`file`](CustomizationSource::file) only looks a hash up in
@@ -58,8 +62,9 @@ const VISUALIZER_MANIFEST: &str = "viz.json";
 /// The most a manifest may be. The largest built-in one is under 1 KiB.
 const MAX_MANIFEST_BYTES: u64 = 256 * 1024;
 
-/// The layer fields a device gets; anything else in `viz.json` stays home.
-/// Mirrors `VizSceneLayer` in `src/components/visualizer/scene/types.ts`.
+/// The layer fields every layer kind may have. Anything else in `viz.json`
+/// stays home. Mirrors `VizSceneLayer` in
+/// `src/components/visualizer/scene/types.ts`.
 const LAYER_FIELDS: &[&str] = &[
     "id",
     "kind",
@@ -71,10 +76,21 @@ const LAYER_FIELDS: &[&str] = &[
     "translateX",
     "translateY",
     "rotation",
-    "entry",
-    "asset",
-    "loop",
 ];
+
+/// The fields only some layer kinds have: the file a layer names, and
+/// whether a video loops.
+fn kind_fields(kind: &str) -> &'static [&'static str] {
+    match kind {
+        "canvas" | "webgl" => &["entry"],
+        "image" => &["asset"],
+        "video" => &["asset", "loop"],
+        _ => &[],
+    }
+}
+
+/// The most layers a visualizer may have, and so the most files.
+const MAX_LAYERS: usize = 64;
 
 /// An installed item to show: where the scan found it and what it says it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -169,12 +185,23 @@ pub(crate) fn item_file(dir: &Path, relative: &str) -> Result<ItemFile, Refused>
         .canonicalize()
         .map_err(|e| Refused::Io(dir.to_owned(), e))?;
     let mut path = root.clone();
+    let mut walked = None;
     for part in relative.split('/') {
         path.push(part);
         let meta = std::fs::symlink_metadata(&path).map_err(|e| Refused::Io(path.clone(), e))?;
         if meta.file_type().is_symlink() {
             return Err(Refused::Symlink(path));
         }
+        walked = Some(meta);
+    }
+    // Checked before the open: opening a FIFO or a device can block, or do
+    // more than read.
+    let walked = walked.ok_or_else(|| Refused::Path(relative.to_owned()))?;
+    if !walked.file_type().is_file() {
+        return Err(Refused::File(format!(
+            "{} is not a regular file",
+            path.display()
+        )));
     }
     let canonical = path
         .canonicalize()
@@ -195,10 +222,18 @@ pub(crate) fn item_file(dir: &Path, relative: &str) -> Result<ItemFile, Refused>
             canonical.display()
         )));
     }
-    // A hard link is another name for a file that may live outside the item.
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
+        // A folder on the way swapped for a symlink between the walk and the
+        // open would open another file: it must be the one the walk saw.
+        if (meta.dev(), meta.ino()) != (walked.dev(), walked.ino()) {
+            return Err(Refused::File(format!(
+                "{} changed while it was opened",
+                canonical.display()
+            )));
+        }
+        // A hard link is another name for a file that may live outside the item.
         if meta.nlink() > 1 {
             return Err(Refused::File(format!(
                 "{} has other hard links",
@@ -221,13 +256,18 @@ fn open_no_follow(path: &Path) -> io::Result<File> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW);
+        // Non-blocking too, so a FIFO swapped in after the walk can't hang the
+        // open; the type check after it refuses one.
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
         // FILE_FLAG_OPEN_REPARSE_POINT: open a symlink itself, which then
-        // fails the regular-file check, instead of what it points to.
+        // fails the regular-file check, instead of what it points to. A
+        // folder on the way swapped for a junction between the walk and the
+        // open isn't caught here (no file id from `std`); the containment
+        // check and host-api's hash check still hold.
         options.custom_flags(0x0020_0000);
     }
     options.open(path)
@@ -412,6 +452,14 @@ fn visualizer_slot(
             )))
         }
     };
+    if layers.len() > MAX_LAYERS {
+        return Err(Refused::Manifest(format!(
+            "{VISUALIZER_MANIFEST} has {} layers, over {MAX_LAYERS}",
+            layers.len()
+        )));
+    }
+    // Bytes of the files so far, held under the slot's cap as they are read.
+    let mut total: u64 = 0;
     let mut children = Vec::with_capacity(layers.len());
     let mut files: Vec<SlotFile> = Vec::new();
     let mut served: Vec<(FileHash, CustomizationFile)> = Vec::new();
@@ -453,7 +501,17 @@ fn visualizer_slot(
         if !files.iter().any(|file| file.path == path) {
             let opened = item_file(&item.dir, path)?;
             let local = opened.path.clone();
-            let (sha256, size) = hashes.hash(opened, cap)?;
+            // The slot's room left, checked before any byte is read and held
+            // as the read's cap.
+            let left = limits.max_slot_bytes.saturating_sub(total);
+            if opened.meta.len() > left {
+                return Err(Refused::File(format!(
+                    "{path:?} takes the slot over its {} bytes",
+                    limits.max_slot_bytes
+                )));
+            }
+            let (sha256, size) = hashes.hash(opened, cap.min(left))?;
+            total += size;
             files.push(SlotFile {
                 path: path.to_owned(),
                 sha256: sha256.clone(),
@@ -465,9 +523,12 @@ fn visualizer_slot(
                 CustomizationFile::new(local, kind.clone(), media_type),
             ));
         }
+        // Only the fields of this layer's kind. A device finds files by hash
+        // in `files`, never by a layer's path.
+        let own = kind_fields(layer_kind);
         let cleaned: Map<String, Value> = layer
             .iter()
-            .filter(|(key, _)| LAYER_FIELDS.contains(&key.as_str()))
+            .filter(|(key, _)| LAYER_FIELDS.contains(&key.as_str()) || own.contains(&key.as_str()))
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect();
         children.push(Value::Object(cleaned));
@@ -600,10 +661,16 @@ impl DesktopCustomization {
         let active = (self.read_active)();
         let State { resolved, hashes } = &mut *state;
         let next = resolve(&active, hashes);
-        // Only the files still named are worth remembering.
+        // Keep hashes of files in the active items, including those of a slot
+        // refused this time, so the next refresh doesn't read them all again.
+        let dirs: Vec<PathBuf> = [&active.theme, &active.visualizer]
+            .into_iter()
+            .flatten()
+            .filter_map(|item| item.dir.canonicalize().ok())
+            .collect();
         hashes
             .0
-            .retain(|path, _| next.files.values().any(|file| &file.path == path));
+            .retain(|path, _| dirs.iter().any(|dir| path.starts_with(dir)));
         if next == *resolved {
             return;
         }

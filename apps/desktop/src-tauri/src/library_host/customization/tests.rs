@@ -485,3 +485,163 @@ async fn a_file_swapped_after_resolving_is_refused_when_served() {
     write(&viz.path().join("index.js"), b"swapped in after the hash");
     assert_eq!(get_from_host(shared.clone(), &path).await, 404);
 }
+
+#[cfg(unix)]
+fn mkfifo(path: &Path) {
+    let c = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_fifo_is_refused_without_blocking() {
+    let dir = viz_dir(json!([{ "kind": "image", "layout": "fill", "asset": "assets/bg.png" }]));
+    fs::create_dir_all(dir.path().join("assets")).unwrap();
+    mkfifo(&dir.path().join("assets/bg.png"));
+    // Nothing writes to the FIFO: an open that blocked would never return.
+    let (done, wait) = std::sync::mpsc::channel();
+    let path = dir.path().to_owned();
+    std::thread::spawn(move || {
+        let _ = done.send(matches!(refused(viz_slot(&path)), Refused::File(_)));
+    });
+    let refused_as_file = wait
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("the refresh hung on a FIFO");
+    assert!(refused_as_file);
+}
+
+#[test]
+fn a_slot_over_its_total_is_refused_before_the_rest_is_read() {
+    let video = 64 * 1024 * 1024;
+    let clip = |n: usize| json!({ "kind": "video", "layout": "fill", "asset": format!("assets/{n}.webm") });
+    let dir = viz_dir(json!([clip(0), clip(1), clip(2), clip(3)]));
+    for n in 0..4 {
+        let file = File::create(dir.path().join(format!("assets/{n}.webm")))
+            .or_else(|_| {
+                fs::create_dir_all(dir.path().join("assets")).unwrap();
+                File::create(dir.path().join(format!("assets/{n}.webm")))
+            })
+            .unwrap();
+        // Sparse: as large as the cap without writing it.
+        file.set_len(video).unwrap();
+    }
+    // The first two already hashed, as a refresh before would leave them:
+    // together they fill the slot's 128 MiB.
+    let mut hashes = HashCache::default();
+    for n in 0..2 {
+        let opened = item_file(dir.path(), &format!("assets/{n}.webm")).unwrap();
+        let modified = opened.meta.modified().ok();
+        hashes.0.insert(
+            opened.path.clone(),
+            (video, modified, FileHash::of(format!("{n}").as_bytes())),
+        );
+    }
+    let item = item(dir.path(), "v");
+    assert!(matches!(
+        refused(visualizer_slot(&item, &mut hashes)),
+        Refused::File(_)
+    ));
+    // Neither the third file, which went over, nor the fourth was read.
+    assert_eq!(hashes.0.len(), 2);
+}
+
+#[test]
+fn layers_are_capped() {
+    let layer = json!({ "kind": "canvas", "layout": "fill", "entry": "index.js" });
+    let dir = viz_dir(serde_json::Value::Array(vec![layer.clone(); MAX_LAYERS]));
+    let (slot, _) = viz_slot(dir.path()).unwrap();
+    assert_eq!(
+        slot.payload["children"].as_array().unwrap().len(),
+        MAX_LAYERS
+    );
+    assert_eq!(slot.files.len(), 1);
+
+    let dir = viz_dir(serde_json::Value::Array(vec![layer; MAX_LAYERS + 1]));
+    assert!(matches!(
+        refused(viz_slot(dir.path())),
+        Refused::Manifest(_)
+    ));
+}
+
+#[test]
+fn a_layer_keeps_only_its_own_kinds_fields() {
+    let dir = viz_dir(json!([
+        { "kind": "canvas", "layout": "fill", "entry": "index.js",
+          "asset": "assets/x.png", "loop": true },
+        { "kind": "image", "layout": "fill", "asset": "assets/bg.png",
+          "entry": "index.js", "loop": false },
+        { "kind": "video", "layout": "fill", "asset": "assets/clip.webm",
+          "entry": "index.js", "loop": false },
+    ]));
+    write(&dir.path().join("assets/bg.png"), b"png");
+    write(&dir.path().join("assets/clip.webm"), b"webm");
+    let (slot, _) = viz_slot(dir.path()).unwrap();
+    assert_eq!(
+        slot.payload["children"],
+        json!([
+            { "kind": "canvas", "layout": "fill", "entry": "index.js" },
+            { "kind": "image", "layout": "fill", "asset": "assets/bg.png" },
+            { "kind": "video", "layout": "fill", "asset": "assets/clip.webm", "loop": false },
+        ])
+    );
+    // Only the files the layers' own fields name.
+    let paths: Vec<_> = slot.files.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(paths, ["index.js", "assets/bg.png", "assets/clip.webm"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_item_folder_is_its_target() {
+    // The item folder is where the scan found it, so a link to it is
+    // trusted; everything is held to the folder it points to.
+    let real = viz_dir(canvas());
+    let links = tempfile::tempdir().unwrap();
+    let linked = links.path().join("linked-item");
+    std::os::unix::fs::symlink(real.path(), &linked).unwrap();
+    let (slot, served) = viz_slot(&linked).unwrap();
+    assert_eq!(slot.files[0].sha256, FileHash::of(SCRIPT));
+    let target = real.path().canonicalize().unwrap();
+    assert!(served
+        .iter()
+        .all(|(_, file)| file.path.starts_with(&target)));
+}
+
+#[test]
+fn a_case_variant_path_never_leaves_the_item() {
+    // On a case-insensitive volume `assets/BG.png` is `assets/bg.png`;
+    // elsewhere it is missing. Either way nothing outside the item is read.
+    let dir = viz_dir(json!([{ "kind": "image", "layout": "fill", "asset": "assets/BG.png" }]));
+    write(&dir.path().join("assets/bg.png"), b"png");
+    let root = dir.path().canonicalize().unwrap();
+    match item_file(dir.path(), "assets/BG.png") {
+        Ok(file) => {
+            assert!(file.path.starts_with(&root));
+            let (slot, served) = viz_slot(dir.path()).unwrap();
+            assert_eq!(slot.files[0].sha256, FileHash::of(b"png"));
+            assert!(served[0].1.path.starts_with(&root));
+        }
+        Err(Refused::Io(..)) => {
+            assert!(matches!(refused(viz_slot(dir.path())), Refused::Io(..)));
+        }
+        Err(other) => panic!("{other}"),
+    }
+}
+
+#[test]
+fn a_refused_slot_keeps_its_hashes() {
+    let theme = theme_dir(SPRIG);
+    let viz = viz_dir(json!([
+        { "kind": "canvas", "layout": "fill", "entry": "index.js" },
+        { "kind": "canvas", "layout": "fill", "entry": "missing.js" },
+    ]));
+    let (_active, shared) = source(ActiveItems {
+        theme: Some(item(theme.path(), "t")),
+        visualizer: Some(item(viz.path(), "v")),
+    });
+    shared.0.refresh();
+    // `index.js` was hashed before `missing.js` refused the slot; the next
+    // refresh needn't read it again.
+    let state = lock(&shared.0.state);
+    let script = viz.path().join("index.js").canonicalize().unwrap();
+    assert!(state.hashes.0.contains_key(&script));
+}
