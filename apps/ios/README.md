@@ -223,6 +223,10 @@ the view draws the one for the player's current time. Where there is none (a new
 audio arrives, a seek), `AnalyserFrameHold` decays the last frame through silence as the desktop's
 analyser does, with a flat waveform, so a visualizer never gets nothing between tracks.
 
+A visualizer's `artColors` are the cover's swatches, picked by `spiral_appearance` the way the
+desktop picks them, once per cover when the player loads it; with no usable cover they are shades
+of the theme's accent.
+
 A new track reaches the running layers without starting them again. A layer whose worker fails
 restarts after a delay that doubles each time. One that fails three times in a row (only 10 s of
 frames on screen clears that) or ten times in all, or that takes the web process down twice within
