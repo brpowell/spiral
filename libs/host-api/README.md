@@ -12,6 +12,7 @@ The HTTP API a Spiral library host serves to its clients, such as the iOS app.
 | `PairingWindow` | The closed-by-default window during which a device may pair. |
 | `PairingConfirm` | The host's "Pair <name>?" prompt. |
 | `Pairing` | The window, store and prompt, set with `HostApi::with_pairing`. |
+| `CustomizationSource` | What the host shows its devices (themes, visualizers), set with `HostApi::with_customization`. The host app implements it; this crate never opens a pack. |
 | `router(HostApi)` | Builds the API from a library and an authenticator. |
 | `HostLimits` | Per-request limits, set with `HostApi::with_limits`. |
 | `HostIdentity` | The host's TLS key and certificate. |
@@ -365,6 +366,9 @@ Sync routes (`/v1/sync/*`) let a client mirror the catalog. Content routes serve
 | `GET /v1/devices/self/downloads/plan` | The calling device's download plan, with an `ETag` (see below) |
 | `PATCH /v1/devices/self/downloads/plan` | The whole plan, after the device's edits |
 | `PUT /v1/devices/self/downloads` | `ok`, or `inventory_needed`: what the calling device holds |
+| `GET /v1/customization` | What the calling device should show, with an `ETag` (see below) |
+| `GET /v1/files/{sha256}` | A file a current customization slot names. Immutable. |
+| `PUT /v1/devices/self/customization/status` | 204: how showing its customization went, as the device reports it |
 
 ### Saying hello
 
@@ -388,6 +392,11 @@ It may also say roughly what the device looks like, for the host to draw a gener
 `tablet`, `screen` its width and height in pixels held upright, and `front` one of `pill` (a notch
 or island), `punch`, `home_button` or `plain`. It never names the model. Values the host doesn't
 know read as `phone` and `plain`; a shape it can't read counts as left out.
+
+And it may say which customization kinds and fonts it renders:
+`"capabilities": { "kinds": { "theme": [1], "visualizer": [1] }, "fonts": ["inter", "rubik"] }`.
+The host keeps them for `GET /v1/customization`. Leaving them out means the device renders none;
+capabilities the host can't read count as left out.
 
 ### Reporting a sync
 
@@ -429,6 +438,34 @@ the channel closes.
 The host sees for itself which tracks a device is downloading (`DeviceStore::transfers`): those it
 asks for whole, since playing a track asks for ranges of it. So this shows even while iOS downloads
 with the app suspended.
+
+### Customization
+
+Devices never receive `.spk` packs. The host app resolves what each device shows, slot by slot,
+and serves it through a `CustomizationSource`; without one, the routes below are 404.
+
+- `GET /v1/customization` answers `{ "revision": N, "slots": [...] }` (`spiral_sync::CustomizationResponse`)
+  for the capabilities in the device's last hello. The host drops slots of kinds the device didn't
+  list, and slots whose files are outside their kind's limits (`SlotKind::limits`: media types,
+  a size per file by media type, and one per slot). The `ETag` is a hash of the body, so it changes with the revision
+  and with the device's capabilities; `If-None-Match` with it is 304.
+- `GET /v1/files/{sha256}` serves a file only while a current slot names it, only within its kind's
+  limits, and only if its bytes still hash to the name. Anything else, a malformed hash included,
+  is 404. The host checks the hash reading the file in chunks, then streams it from disk, with
+  range requests; each range checks the whole file again, which is fine because devices download
+  files whole into their cache. The file can change between the check and the send, so a device
+  hashes what it downloads and discards a mismatch. The body is
+  `Cache-Control: private, max-age=31536000, immutable`. Four are
+  checked or sent at once across all devices; one more is 503.
+- The live channel sends `{ "v": 1, "type": "customization_changed", "revision": N }` to a device
+  subscribed to `customization_changed` when the revision moves on. A change while it isn't
+  subscribed is sent when it subscribes.
+- `PUT /v1/devices/self/customization/status` takes `spiral_sync::CustomizationStatus`: per slot,
+  `shown`, `fallback` or `failed`, with an optional `detail`. The host keeps the latest in
+  `devices.db` for its device page, with details cut to 200 characters and control characters
+  dropped. More than 16 slots is 400.
+
+Pairing again clears a device's capabilities and status.
 
 ### Offline downloads
 

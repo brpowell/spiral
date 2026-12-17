@@ -8,19 +8,20 @@ use axum::Router;
 use futures_util::{SinkExt, StreamExt};
 use rustls::pki_types::ServerName;
 use spiral_host_api::{
-    router, serve_tls, ApproveEveryDevice, DeviceAuth, DevicePresence, DeviceStore, HostApi,
-    HostFuture, HostIdentity, HostLibrary, HostLibraryError, IssuedDevice, Pairing, PairingWindow,
-    ServeConfig,
+    router, serve_tls, ApproveEveryDevice, CustomizationFile, CustomizationSource, DeviceAuth,
+    DevicePresence, DeviceStore, HostApi, HostFuture, HostIdentity, HostLibrary, HostLibraryError,
+    IssuedDevice, Pairing, PairingWindow, ServeConfig,
 };
 use spiral_sync::{
-    ChangesResponse, DeviceInstallId, HostState, LibraryId, PlanEdit, Rev, Snapshot, SyncCursor,
+    Capabilities, ChangesResponse, CustomizationResponse, CustomizationRevision, DeviceInstallId,
+    FileHash, HostState, LibraryId, PlanEdit, Rev, Snapshot, SyncCursor,
 };
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 use tempfile::TempDir;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio_rustls::client::TlsStream;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -56,8 +57,29 @@ impl HostLibrary for StateOnly {
     }
 }
 
+/// Customization that only ever moves its revision on.
+struct Revisions(Arc<watch::Sender<CustomizationRevision>>);
+
+impl CustomizationSource for Revisions {
+    fn customization<'a>(
+        &'a self,
+        _capabilities: &'a Capabilities,
+    ) -> HostFuture<'a, CustomizationResponse> {
+        Box::pin(async { Err(HostLibraryError::Unsupported) })
+    }
+
+    fn revisions(&self) -> watch::Receiver<CustomizationRevision> {
+        self.0.subscribe()
+    }
+
+    fn file<'a>(&'a self, _sha256: &'a FileHash) -> HostFuture<'a, Option<CustomizationFile>> {
+        Box::pin(async { Ok(None) })
+    }
+}
+
 struct Host {
     _dir: TempDir,
+    revisions: Arc<watch::Sender<CustomizationRevision>>,
     devices: Arc<DeviceStore>,
     app: Router,
     addr: SocketAddr,
@@ -71,6 +93,7 @@ impl Host {
         let dir = tempfile::tempdir().unwrap();
         let devices = Arc::new(DeviceStore::open(&dir.path().join("host")).unwrap());
         let identity = HostIdentity::load_or_create(&dir.path().join("host")).unwrap();
+        let revisions = Arc::new(watch::Sender::new(CustomizationRevision(1)));
         let app = router(
             HostApi::new(
                 StateOnly,
@@ -82,7 +105,8 @@ impl Host {
                 Arc::clone(&devices),
                 ApproveEveryDevice,
                 "Test host",
-            )),
+            ))
+            .with_customization(Revisions(Arc::clone(&revisions))),
         );
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -98,6 +122,7 @@ impl Host {
         });
         Host {
             _dir: dir,
+            revisions,
             devices,
             app,
             addr,
@@ -313,4 +338,23 @@ async fn a_device_hears_of_the_hosts_edits_but_not_its_own() {
     let heard = tokio::time::timeout(SOON, socket.next()).await.unwrap();
     let text = heard.unwrap().unwrap().into_text().unwrap();
     assert!(text.contains("plan_changed"), "{text}");
+}
+
+#[tokio::test]
+async fn a_device_hears_of_new_customization_revisions() {
+    let host = Host::start(ServeConfig::default()).await;
+    let phone = host.devices.issue("Phone", None).unwrap();
+    let mut socket = host.open(&phone.token).await.unwrap();
+    let hello = r#"{"v":1,"type":"subscribe","types":["customization_changed"]}"#;
+    socket.send(Message::text(hello)).await.unwrap();
+    host.until(&[&phone]).await;
+
+    host.revisions.send_replace(CustomizationRevision(2));
+    let heard = tokio::time::timeout(SOON, socket.next()).await.unwrap();
+    let text = heard.unwrap().unwrap().into_text().unwrap();
+    let notice: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        notice,
+        serde_json::json!({ "v": 1, "type": "customization_changed", "revision": 2 })
+    );
 }

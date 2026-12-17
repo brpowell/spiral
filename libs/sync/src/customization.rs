@@ -158,6 +158,121 @@ impl SlotKind {
     }
 }
 
+impl SlotKind {
+    /// The files this kind may carry, or `None` for a kind this build doesn't know. A host
+    /// serves only files within them, and a device accepts only those.
+    pub fn limits(&self) -> Option<&'static KindLimits> {
+        match self.as_str() {
+            spk_format::THEME_KIND_V1 => Some(&THEME_V1_LIMITS),
+            spk_format::VISUALIZER_KIND_V1 => Some(&VISUALIZER_V1_LIMITS),
+            _ => None,
+        }
+    }
+}
+
+/// The files one kind may carry: their media types and sizes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KindLimits {
+    /// The media types its files may have, each with the largest one file of that type may
+    /// be, in bytes.
+    pub files: &'static [(&'static str, u64)],
+    /// The largest all of one slot's files may be together, in bytes.
+    pub max_slot_bytes: u64,
+}
+
+impl KindLimits {
+    /// The largest a file of `media_type` may be, in bytes, or `None` when the kind takes no
+    /// files of that type.
+    pub fn max_file_bytes(&self, media_type: &str) -> Option<u64> {
+        self.files
+            .iter()
+            .find(|(allowed, _)| *allowed == media_type)
+            .map(|&(_, max)| max)
+    }
+}
+
+/// A theme travels as its payload alone.
+const THEME_V1_LIMITS: KindLimits = KindLimits {
+    files: &[],
+    max_slot_bytes: 0,
+};
+
+/// The largest a visualizer's script may be. Matches the visualizer sandbox's
+/// `MAX_RENDERER_SOURCE_BYTES` (desktop's `visualizer/sandbox/resourceBudgets.ts`), which
+/// refuses anything larger, so a device never downloads a script it can't run.
+const MAX_VISUALIZER_SCRIPT_BYTES: u64 = 512 * 1024;
+
+/// The largest a visualizer's image may be.
+const MAX_VISUALIZER_IMAGE_BYTES: u64 = 16 * 1024 * 1024;
+
+/// The largest a visualizer's video may be: room for about 20 s of 1080p.
+const MAX_VISUALIZER_VIDEO_BYTES: u64 = 64 * 1024 * 1024;
+
+/// A visualizer's entry scripts and the media its layers show (see `spk_format`'s visualizer
+/// validation for the extensions a pack may hold).
+const VISUALIZER_V1_LIMITS: KindLimits = KindLimits {
+    files: &[
+        ("text/javascript", MAX_VISUALIZER_SCRIPT_BYTES),
+        ("image/png", MAX_VISUALIZER_IMAGE_BYTES),
+        ("image/webp", MAX_VISUALIZER_IMAGE_BYTES),
+        ("image/gif", MAX_VISUALIZER_IMAGE_BYTES),
+        ("video/webm", MAX_VISUALIZER_VIDEO_BYTES),
+        ("video/mp4", MAX_VISUALIZER_VIDEO_BYTES),
+    ],
+    max_slot_bytes: 128 * 1024 * 1024,
+};
+
+/// Why a slot's files are outside its kind's [`KindLimits`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LimitError {
+    /// This build doesn't know the kind, so it knows no limits for it.
+    UnknownKind,
+    /// A file's media type isn't one the kind takes.
+    MediaType { path: String },
+    /// A file is larger than the kind takes.
+    FileTooLarge { path: String },
+    /// The slot's files are larger together than the kind takes.
+    SlotTooLarge,
+}
+
+impl fmt::Display for LimitError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            LimitError::UnknownKind => f.write_str("unknown kind"),
+            LimitError::MediaType { path } => write!(f, "{path}: media type not allowed"),
+            LimitError::FileTooLarge { path } => write!(f, "{path}: file too large"),
+            LimitError::SlotTooLarge => f.write_str("files too large together"),
+        }
+    }
+}
+
+impl std::error::Error for LimitError {}
+
+impl Slot {
+    /// Whether the slot's files are within its kind's [`KindLimits`].
+    pub fn check_limits(&self) -> Result<(), LimitError> {
+        let limits = self.kind.limits().ok_or(LimitError::UnknownKind)?;
+        let mut total: u64 = 0;
+        for file in &self.files {
+            let Some(max_bytes) = limits.max_file_bytes(&file.media_type) else {
+                return Err(LimitError::MediaType {
+                    path: file.path.clone(),
+                });
+            };
+            if file.size > max_bytes {
+                return Err(LimitError::FileTooLarge {
+                    path: file.path.clone(),
+                });
+            }
+            total = total.saturating_add(file.size);
+        }
+        if total > limits.max_slot_bytes {
+            return Err(LimitError::SlotTooLarge);
+        }
+        Ok(())
+    }
+}
+
 impl fmt::Display for SlotKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)

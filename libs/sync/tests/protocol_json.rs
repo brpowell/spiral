@@ -1051,3 +1051,66 @@ fn customization_status() {
         serde_json::from_value(json!({ "slot": "appearance", "state": "dimmed" })).unwrap();
     assert_eq!(read.state, SlotState::Unknown);
 }
+
+#[test]
+fn slots_are_checked_against_their_kind_limits() {
+    let response = customization();
+    let (theme, wave) = (&response.slots[0], &response.slots[1]);
+    assert_eq!(theme.check_limits(), Ok(()));
+    assert_eq!(wave.check_limits(), Ok(()));
+
+    // A theme carries no files.
+    let mut with_file = theme.clone();
+    with_file.files = wave.files.clone();
+    assert_eq!(
+        with_file.check_limits(),
+        Err(LimitError::MediaType {
+            path: "index.js".into()
+        })
+    );
+
+    let limits = SlotKind::visualizer().limits().unwrap();
+    let file = |path: &str, size: u64, media_type: &str| SlotFile {
+        path: path.into(),
+        sha256: file_hash('b'),
+        size,
+        media_type: media_type.into(),
+    };
+    let media_max = limits.max_file_bytes("video/webm").unwrap();
+    let mut big = wave.clone();
+    big.files = vec![file("assets/a.webm", media_max + 1, "video/webm")];
+    assert_eq!(
+        big.check_limits(),
+        Err(LimitError::FileTooLarge {
+            path: "assets/a.webm".into()
+        })
+    );
+    // Room for about 20 s of 1080p video.
+    big.files = vec![file("assets/clip.mp4", 24_000_000, "video/mp4")];
+    assert_eq!(big.check_limits(), Ok(()));
+    // Scripts have a cap of their own, the sandbox's: far below the media one.
+    let script_max = limits.max_file_bytes("text/javascript").unwrap();
+    assert_eq!(script_max, 512 * 1024);
+    big.files = vec![file("index.js", script_max, "text/javascript")];
+    assert_eq!(big.check_limits(), Ok(()));
+    big.files = vec![file("index.js", script_max + 1, "text/javascript")];
+    assert_eq!(
+        big.check_limits(),
+        Err(LimitError::FileTooLarge {
+            path: "index.js".into()
+        })
+    );
+    big.files = (0..=limits.max_slot_bytes / media_max)
+        .map(|i| file(&format!("assets/{i}.mp4"), media_max, "video/mp4"))
+        .collect();
+    assert_eq!(big.check_limits(), Err(LimitError::SlotTooLarge));
+    big.files = vec![file("assets/x.svg", 10, "image/svg+xml")];
+    assert!(matches!(
+        big.check_limits(),
+        Err(LimitError::MediaType { .. })
+    ));
+
+    let mut unknown = wave.clone();
+    unknown.kind = SlotKind::new("visualizer@2");
+    assert_eq!(unknown.check_limits(), Err(LimitError::UnknownKind));
+}
