@@ -5959,6 +5959,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "spiral-appearance"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "spiral-ffi"
 version = "0.1.0"
 dependencies = [

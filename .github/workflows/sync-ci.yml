@@ -4,6 +4,9 @@ on:
   pull_request:
     paths: &paths
       - "libs/grouping/**"
+      - "libs/appearance/**"
+      # The appearance spec has a case per built-in theme and checks none is missing.
+      - "apps/desktop/src-tauri/packs/builtin/themes/**"
       - "libs/ffi/**"
       - "libs/sync/**"
       - "libs/host-api/**"
@@ -38,13 +41,13 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: sync
-      - run: cargo fmt -p spiral-grouping -p spiral-sync -p spiral-host-api -p spiral-ffi -- --check
-      - run: cargo clippy -p spiral-grouping -p spiral-sync -p spiral-host-api -p spiral-ffi --all-targets -- -D warnings
-      - run: cargo clippy -p spiral-grouping -p spiral-sync -p spiral-host-api -p spiral-ffi --all-targets --all-features -- -D warnings
+      - run: cargo fmt -p spiral-grouping -p spiral-appearance -p spiral-sync -p spiral-host-api -p spiral-ffi -- --check
+      - run: cargo clippy -p spiral-grouping -p spiral-appearance -p spiral-sync -p spiral-host-api -p spiral-ffi --all-targets -- -D warnings
+      - run: cargo clippy -p spiral-grouping -p spiral-appearance -p spiral-sync -p spiral-host-api -p spiral-ffi --all-targets --all-features -- -D warnings
       # What a client links: the replica without the host readers.
       - run: cargo clippy -p spiral-sync --all-targets --features client -- -D warnings
-      - run: cargo test -p spiral-grouping -p spiral-sync -p spiral-host-api -p spiral-ffi
-      - run: cargo test -p spiral-grouping -p spiral-sync -p spiral-host-api -p spiral-ffi --all-features
+      - run: cargo test -p spiral-grouping -p spiral-appearance -p spiral-sync -p spiral-host-api -p spiral-ffi
+      - run: cargo test -p spiral-grouping -p spiral-appearance -p spiral-sync -p spiral-host-api -p spiral-ffi --all-features
       - run: cargo test -p spiral-sync --features client
       # Advertising goes through the OS's mDNS responder; no in-process responder may come back.
       - name: No in-process mDNS responder
