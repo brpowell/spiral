@@ -408,6 +408,12 @@ impl Inner {
     }
 
     /// Whether every file of `slot` is in the cache.
+    ///
+    /// This checks sizes only, never re-hashes. A file reaches `files/` only
+    /// through `finish()`, after its size and hash matched, by fsync and
+    /// rename. The folder is app-private, and the threat is a pack author,
+    /// not someone with local access. Hashing up to `MAX_CACHE_BYTES` at
+    /// every launch would cost more than it guards.
     fn complete(&self, slot: &Slot) -> bool {
         slot.files.iter().all(|file| {
             fs::metadata(self.file_path(&file.sha256))
