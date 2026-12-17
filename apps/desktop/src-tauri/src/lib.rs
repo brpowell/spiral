@@ -8,6 +8,7 @@ mod activity_log;
 mod agent_bridge;
 mod app_windows;
 mod art_cache;
+mod art_palette;
 mod art_thumb;
 mod artist_art_fetch;
 mod artist_tags;
@@ -319,6 +320,7 @@ pub fn run() {
             commands::metadata::write_track_metadata,
             commands::metadata::rename_album_artwork,
             commands::themes::derive_theme_palettes,
+            commands::visualizers::art_palette_swatches,
             commands::themes::get_builtin_themes,
             commands::themes::load_user_themes,
             commands::themes::save_active_theme_id,

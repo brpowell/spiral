@@ -1173,6 +1173,11 @@ export async function deriveThemePalettes(
   return invoke<(ThemePalette | null)[]>("derive_theme_palettes", { tokens });
 }
 
+/** A cover's colours for visualizers; empty when it has none usable. */
+export async function artPaletteSwatches(artPath: string): Promise<string[]> {
+  return invoke<string[]>("art_palette_swatches", { artPath });
+}
+
 export async function getBuiltinThemes(): Promise<Theme[]> {
   return invoke<Theme[]>("get_builtin_themes");
 }

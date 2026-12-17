@@ -52,10 +52,13 @@ usable. Art larger than `ART_SAMPLE_SIDE` (128 px) on its longest side is sample
 same for any cover.
 
 The swatches are picked as node-vibrant 4.0.4 picks them (its MMCQ quantizer and default generator are ported in
-`src/art.rs`, MIT, attributed there), then ordered and evened out as the desktop's
-`extractPaletteFromImageUrl` does. `tests/art_spec.json` holds what node-vibrant and that code give for fixed
-pixels, and `tests/art_spec.rs` checks the crate against it byte for byte. Regenerate it, while the desktop still
-uses node-vibrant, from the repo root:
+`src/art.rs`, MIT, attributed there and in the desktop NOTICE), then ordered and evened out as the desktop's old
+`extractPaletteFromImageUrl` did. The desktop now calls this crate (`art_palette_swatches`), so the spec is the
+contract: `tests/art_spec.json` holds what node-vibrant and that code gave for fixed pixels, and
+`tests/art_spec.rs` checks the crate against it byte for byte.
+
+To regenerate it, use a checkout of `a8fb9f5e`, the last commit where the desktop used node-vibrant, with `npm ci`
+in `apps/desktop`. From its root:
 
 ```bash
 D=apps/desktop G=libs/appearance/tests/generate/art

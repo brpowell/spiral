@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { toAssetUrl } from "@/lib/art/assetUrl";
 import { findPlaybackTrack } from "@/lib/playback/playbackTrack";
 import {
-  extractPaletteFromImageUrl,
+  artPalette as readArtPalette,
   getDefaultPalette,
 } from "@/lib/ui/palette";
 import { evaluateSkinBind, useSkinBindState } from "@/lib/skin/skinBinds";
@@ -71,13 +70,11 @@ export function useVisualizerPalette(): string[] {
       return;
     }
 
-    void toAssetUrl(artPath).then((url) =>
-      extractPaletteFromImageUrl(url, accentRef.current).then((colors) => {
-        if (!cancelled) {
-          setArtPalette(colors);
-        }
-      }),
-    );
+    void readArtPalette(artPath, accentRef.current).then((colors) => {
+      if (!cancelled) {
+        setArtPalette(colors);
+      }
+    });
 
     return () => {
       cancelled = true;
