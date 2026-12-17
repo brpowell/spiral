@@ -5,6 +5,7 @@ on:
     paths:
       - "apps/desktop/**"
       - "libs/spk-format/**"
+      - "libs/analyser/**"
       - "libs/sync/tests/fixtures/**"
       - "Cargo.toml"
       - "Cargo.lock"
@@ -18,6 +19,7 @@ on:
     paths:
       - "apps/desktop/**"
       - "libs/spk-format/**"
+      - "libs/analyser/**"
       - "libs/sync/tests/fixtures/**"
       - "Cargo.toml"
       - "Cargo.lock"
