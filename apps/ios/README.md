@@ -169,8 +169,9 @@ slot of `GET /v1/customization`, and the Rust `CustomizationCache` (`libs/ffi`) 
 next launch. Rust checks it and derives every colour with `spiral-appearance`, exactly as the
 desktop does; Swift (`Customization/Customization.swift`) only fetches, after each sync and on a
 live `customization_changed`, and reports how it went (`PUT /v1/devices/self/customization/status`).
-A theme with a colour that isn't hex, a missing token or an unknown font falls back to Sprig Dark,
-and the report says why.
+A theme with a colour that isn't hex or a missing token falls back to Sprig Dark, and the report
+says why. A font this phone doesn't have is replaced with Rubik; the theme still shows, and the
+report says the font was replaced.
 
 `Theme` (`Brand/Brand.swift`) is in the SwiftUI environment (`@Environment(\.theme)`), set once at
 the root: the accent tint, the default font and light or dark. The splash and the welcome stay in

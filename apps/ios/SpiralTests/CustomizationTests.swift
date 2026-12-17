@@ -104,6 +104,20 @@ final class CustomizationTests: XCTestCase {
         XCTAssertTrue((slot?["detail"] as? String)?.contains("color-accent") == true)
     }
 
+    func testAFontThisPhoneLacksIsReplacedWithRubik() async {
+        let host = FakeCustomizationHost()
+        await host.answer([theme(paper, font: "comic-sans")], revision: 5)
+        let customization = Customization(host: host, folder: folder)
+        await customization.refresh()
+
+        XCTAssertTrue(customization.theme.fromHost)
+        XCTAssertEqual(customization.theme.colorScheme, .light)
+        XCTAssertEqual(customization.theme.typeface, Theme.builtIn.typeface)
+        let slot = (await reports(host).first?["slots"] as? [[String: Any]])?.first
+        XCTAssertEqual(slot?["state"] as? String, "shown")
+        XCTAssertTrue((slot?["detail"] as? String)?.contains("comic-sans") == true)
+    }
+
     func testTheThemeLastsARelaunchWithoutTheHost() async {
         let host = FakeCustomizationHost()
         await host.answer([theme(paper)], revision: 1)

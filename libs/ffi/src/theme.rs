@@ -4,13 +4,14 @@
 //! The host's payload is read here and nowhere else. Swift gets a typed
 //! [`AppTheme`] and never parses `payload_json`. A theme is shown only if:
 //!
-//! - its payload reads as `theme@1` (`spiral_sync::ThemePayload`),
+//! - its payload reads as `theme@1` (`spiral_sync::ThemePayload`), and
 //! - every colour token the derivation reads is `#rgb` or `#rrggbb`, and the
-//!   required ones are there (`spiral_appearance::derive`), and
-//! - its font id is one this device said it has.
+//!   required ones are there (`spiral_appearance::derive`).
 //!
 //! Anything else shows Sprig Dark, with a [`SlotReport`] saying why, for
-//! `PUT /v1/devices/self/customization/status`.
+//! `PUT /v1/devices/self/customization/status`. A font this device didn't
+//! list doesn't stop a theme: it is shown in the default font, Rubik, and the
+//! report says so (`spiral_sync::ThemePayload`).
 
 use crate::customization::CustomizationCache;
 use spiral_appearance::{Appearance, Color, Palette, ThemeTokens};
@@ -267,9 +268,6 @@ pub(crate) fn theme_for(slot: &Slot, capabilities: &Capabilities) -> AppTheme {
     let Some(payload) = slot.theme() else {
         return fallback("the theme's payload doesn't read".to_owned());
     };
-    if !capabilities.has_font(&payload.font) {
-        return fallback(format!("this device has no font {:?}", payload.font));
-    }
     let pairs = payload
         .tokens
         .iter()
@@ -278,17 +276,27 @@ pub(crate) fn theme_for(slot: &Slot, capabilities: &Capabilities) -> AppTheme {
         Ok(palette) => palette,
         Err(e) => return fallback(e.to_string()),
     };
+    // A device without the theme's font uses its default one.
+    let (font, detail) = if capabilities.has_font(&payload.font) {
+        (payload.font, None)
+    } else {
+        let detail = format!(
+            "font {:?} isn't on this device; shown in {BUILTIN_FONT}",
+            payload.font
+        );
+        (BUILTIN_FONT.to_owned(), Some(detail))
+    };
     AppTheme {
         item_id: item_id.clone(),
         item_name: slot.item.name.clone(),
         from_host: true,
-        font: payload.font,
+        font,
         palette: (&palette).into(),
         report: Some(SlotReport {
             slot: slot.slot.clone(),
             item_id: Some(item_id),
             state: SlotReportState::Shown,
-            detail: None,
+            detail,
         }),
     }
 }
@@ -417,13 +425,24 @@ mod tests {
     }
 
     #[test]
-    fn a_font_the_device_lacks_falls_back() {
+    fn a_font_the_device_lacks_is_replaced_not_refused() {
         let mut payload = paper();
         payload["font"] = json!("georgia");
         let theme = theme_for(&slot(payload), &capabilities());
-        assert!(!theme.from_host);
+        assert!(theme.from_host);
+        assert_eq!(theme.item_id, "acme.theme.paper");
+        assert_eq!(
+            theme.palette,
+            theme_for(&slot(paper()), &capabilities()).palette
+        );
         assert_eq!(theme.font, BUILTIN_FONT);
-        assert!(theme.report.unwrap().detail.unwrap().contains("georgia"));
+        let report = theme.report.unwrap();
+        assert_eq!(report.state, SlotReportState::Shown);
+        let detail = report.detail.unwrap();
+        assert!(
+            detail.contains("georgia") && detail.contains("rubik"),
+            "{detail}"
+        );
     }
 
     #[test]
