@@ -678,7 +678,8 @@ fn a_junction_deeper_in_the_path_drops_the_slot() {
     let dir =
         viz_dir(json!([{ "kind": "image", "layout": "fill", "asset": "assets/clips/bg.png" }]));
     fs::create_dir_all(dir.path().join("assets")).unwrap();
-    junction(&dir.path().join("assets/clips"), outside.path());
+    // Joined part by part: cmd reads "/clips" as a switch.
+    junction(&dir.path().join("assets").join("clips"), outside.path());
     assert!(matches!(refused(viz_slot(dir.path())), Refused::Symlink(_)));
 }
 
