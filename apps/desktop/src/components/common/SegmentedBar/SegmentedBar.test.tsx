@@ -58,4 +58,22 @@ describe("SegmentedBar", () => {
     );
     expect(sizes(container)).toEqual([]);
   });
+
+  it("leaves a segment with no value out of the key", () => {
+    render(
+      <SegmentedBar
+        label="Storage"
+        segments={[
+          { ...parts[0], value: 0, valueLabel: "0 byte" },
+          ...parts.slice(1),
+        ]}
+      />,
+    );
+    const key = screen.getByRole("list", { name: "Storage" });
+    expect(
+      within(key)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    ).toEqual(["Other 50 GB", "Free 25 GB"]);
+  });
 });

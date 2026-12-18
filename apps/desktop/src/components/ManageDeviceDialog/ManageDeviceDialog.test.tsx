@@ -182,12 +182,7 @@ describe("ManageDeviceDialog", () => {
         within(bar)
           .getAllByRole("listitem")
           .map((item) => item.textContent),
-      ).toEqual([
-        expect.stringMatching(/^Spiral 0/),
-        "To download 8.1 GB",
-        "Other 108 GB",
-        "Free after 11.9 GB",
-      ]);
+      ).toEqual(["To download 8.1 GB", "Other 108 GB", "Free after 11.9 GB"]);
     });
 
     it("leaves the bar out for a device that hasn't said its size", async () => {
