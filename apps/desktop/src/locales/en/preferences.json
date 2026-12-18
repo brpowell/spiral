@@ -3,7 +3,6 @@
   "categoriesAria": "Preference categories",
   "sections": {
     "library": "Library",
-    "cd": "CD",
     "playback": "Playback",
     "listening": "Privacy",
     "devices": "Devices",
@@ -126,14 +125,6 @@
       "disabled": "Devices aren't available in this version of Spiral.",
       "other": "Spiral couldn't start: {{message}}"
     },
-    "paired": "Paired devices",
-    "lastSeen": "Last seen {{date}}",
-    "connectedNow": "Connected now",
-    "unpair": "Unpair…",
-    "unpairAria": "Unpair {{name}}",
-    "unpairTitle": "Unpair this device?",
-    "unpairBody": "<name></name> will no longer be able to connect. To use it again, pair it again.",
-    "unpairConfirm": "Unpair",
     "connectDevice": "Connect a device…"
   },
   "metadata": {

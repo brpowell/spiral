@@ -3,7 +3,6 @@ import {
   describeDevicesCommandError,
   describeLibraryHostError,
   formatCountdown,
-  formatDeviceTime,
   isLibraryHostError,
   sortDevices,
 } from "./libraryHost";
@@ -51,14 +50,6 @@ describe("describeDevicesCommandError", () => {
     );
     expect(describeDevicesCommandError(new Error("bad"))).toBe("bad");
     expect(describeDevicesCommandError("worse")).toBe("worse");
-  });
-});
-
-describe("formatDeviceTime", () => {
-  it("formats a date and time, or a dash for nonsense", () => {
-    const when = Date.UTC(2026, 2, 3, 12, 0);
-    expect(formatDeviceTime(when, "en-US")).toMatch(/Mar 3, 2026/);
-    expect(formatDeviceTime(Number.NaN, "en-US")).toBe("—");
   });
 });
 

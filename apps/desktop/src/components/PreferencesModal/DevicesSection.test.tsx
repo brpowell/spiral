@@ -4,7 +4,6 @@ import {
   render,
   screen,
   waitFor,
-  within,
 } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { LibraryHostStatus, PairedDevice } from "@/types/libraryHost";
@@ -251,17 +250,12 @@ describe("DevicesSection", () => {
     } as const;
     expect(toasts.showDeviceHostFailedToast).toHaveBeenCalledTimes(1);
     expect(toasts.showDeviceHostFailedToast).toHaveBeenCalledWith(missing);
-    // Each status change reloads the device list too.
-    await waitFor(() =>
-      expect(tauri.listPairedDevices).toHaveBeenCalledTimes(3),
-    );
-
     // The same error again doesn't toast again.
     emitStatus({ ...off, enabled: true, error: missing });
     expect(toasts.showDeviceHostFailedToast).toHaveBeenCalledTimes(1);
   });
 
-  it("adds a device while the host runs, then shows it seen when paired", async () => {
+  it("connects a device while the host runs", async () => {
     tauri.getLibraryHostStatus.mockResolvedValue(running);
     tauri.openPairingWindow.mockResolvedValue({
       generation: 1,
@@ -282,7 +276,7 @@ describe("DevicesSection", () => {
       await screen.findByRole("img", { name: "Connection code" }),
     ).toBeInTheDocument();
 
-    // The device pairs; the host says the list changed, and it reloads.
+    // The device pairs: the code closes, and no list appears here.
     tauri.listPairedDevices.mockResolvedValue([neverSeen]);
     const handler = events.handlers.get("library-host://pairing");
     act(() =>
@@ -290,75 +284,11 @@ describe("DevicesSection", () => {
         payload: { generation: 1, state: "closed", reason: "paired" },
       }),
     );
-    act(() =>
-      events.handlers.get("library-host://devices")?.({ payload: null }),
-    );
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    const list = await screen.findByRole("list", { name: "Paired devices" });
-    expect(list).toHaveTextContent(/Last seen Mar 5, 2026/);
-    expect(list).not.toHaveTextContent(/Paired|Never seen/);
-  });
-
-  it("lists devices with their times, as plain text", async () => {
-    tauri.listPairedDevices.mockResolvedValue([phone, neverSeen]);
-    await renderSection();
-    const list = await screen.findByRole("list", { name: "Paired devices" });
-    const rows = within(list).getAllByRole("listitem");
-    expect(rows).toHaveLength(2);
-    // By name: "<b>iPad</b>" sorts before "Bryan's iPhone".
-
-    expect(within(rows[1]).getByText("Bryan's iPhone")).toBeInTheDocument();
-    // Long names are cut with an ellipsis; the full name is in the tooltip.
-    expect(within(rows[1]).getByText("Bryan's iPhone")).toHaveAttribute(
-      "title",
-      "Bryan's iPhone",
-    );
-    // Only when it was last seen, not when it paired.
-    expect(rows[1]).toHaveTextContent(/Last seen Mar 4, 2026/);
-    expect(rows[1]).not.toHaveTextContent(/Paired/);
-
-    // A name that looks like markup is shown as typed.
-    expect(within(rows[0]).getByText("<b>iPad</b>")).toBeInTheDocument();
-    expect(rows[0].querySelector("b")).toBeNull();
-    // Not connected since pairing: last seen when it paired.
-    expect(rows[0]).toHaveTextContent(/Last seen Mar 5, 2026/);
-  });
-
-  it("lights up a connected device and says so", async () => {
-    tauri.listPairedDevices.mockResolvedValue([phone, neverSeen]);
-    tauri.getConnectedDevices.mockResolvedValue({
-      connected: ["dev-1"],
-      syncing: {},
-      downloading: {},
-    });
-    await renderSection();
-    const list = await screen.findByRole("list", { name: "Paired devices" });
-    const [ipadRow, phoneRow] = within(list).getAllByRole("listitem");
-
-    await waitFor(() => expect(phoneRow).toHaveTextContent("Connected now"));
-    expect(phoneRow).not.toHaveTextContent(/Last seen/);
-    expect(
-      within(phoneRow).getByTestId("device-connected-light"),
-    ).toBeInTheDocument();
-    expect(ipadRow).toHaveTextContent(/Last seen/);
-    expect(
-      within(ipadRow).queryByTestId("device-connected-light"),
-    ).not.toBeInTheDocument();
-
-    // It leaves: the light goes, and the list reloads for its last-seen time.
-    const loads = tauri.listPairedDevices.mock.calls.length;
-    const handler = events.handlers.get("library-host://presence");
-    if (!handler) throw new Error("not listening for presence");
-    act(() =>
-      handler({ payload: { connected: [], syncing: {}, downloading: {} } }),
-    );
-    expect(phoneRow).toHaveTextContent(/Last seen Mar 4, 2026/);
-    expect(
-      within(phoneRow).queryByTestId("device-connected-light"),
-    ).not.toBeInTheDocument();
     await waitFor(() =>
-      expect(tauri.listPairedDevices.mock.calls.length).toBe(loads + 1),
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
     );
+    expect(screen.queryByRole("list")).not.toBeInTheDocument();
   });
 
   it("closes Connect a device when a paired device reconnects with its code", async () => {
@@ -403,68 +333,22 @@ describe("DevicesSection", () => {
     expect(toasts.showDevicePairedToast).not.toHaveBeenCalled();
   });
 
-  it("reloads the list when a device unpairs itself", async () => {
-    tauri.listPairedDevices.mockResolvedValue([phone, neverSeen]);
-    await renderSection();
-    expect(await screen.findByText("<b>iPad</b>")).toBeInTheDocument();
-    tauri.listPairedDevices.mockResolvedValue([phone]);
-    const handler = events.handlers.get("library-host://devices");
-    if (!handler) throw new Error("not listening for devices");
-    act(() => handler({ payload: null }));
-    await waitFor(() =>
-      expect(screen.queryByText("<b>iPad</b>")).not.toBeInTheDocument(),
-    );
-  });
-
-  it("revokes a device only after it is confirmed", async () => {
-    tauri.listPairedDevices.mockResolvedValue([phone, neverSeen]);
-    await renderSection();
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Unpair Bryan's iPhone" }),
-    );
-    const dialog = await screen.findByRole("dialog");
-    expect(dialog).toHaveTextContent(
-      "Bryan's iPhone will no longer be able to connect.",
-    );
-    // The name is isolated and cut to one line, as plain text.
-    const name = within(dialog).getByTestId("device-name");
-    expect(name.tagName).toBe("BDI");
-    expect(name).toHaveClass("device-name--truncate");
-    expect(name).toHaveAttribute("title", "Bryan's iPhone");
-
-    // Cancel revokes nothing.
-    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
-    await waitFor(() =>
-      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
-    );
-    expect(tauri.revokePairedDevice).not.toHaveBeenCalled();
-
-    fireEvent.click(
-      screen.getByRole("button", { name: "Unpair Bryan's iPhone" }),
-    );
-    tauri.listPairedDevices.mockResolvedValue([neverSeen]);
-    fireEvent.click(
-      within(await screen.findByRole("dialog")).getByRole("button", {
-        name: "Unpair",
-      }),
-    );
-    await waitFor(() =>
-      expect(tauri.revokePairedDevice).toHaveBeenCalledWith("dev-1"),
-    );
-    await waitFor(() =>
-      expect(screen.queryByText("Bryan's iPhone")).not.toBeInTheDocument(),
-    );
-    expect(screen.getByText("<b>iPad</b>")).toBeInTheDocument();
-  });
-
-  it("explains a device list it can't open", async () => {
-    tauri.listPairedDevices.mockRejectedValue({
+  it("explains a host status it can't read", async () => {
+    tauri.getLibraryHostStatus.mockRejectedValue({
       kind: "devicesInUse",
       path: "/x/devices.db",
     });
-    await renderSection();
+    render(<DevicesSection />);
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Another program has Spiral's paired devices open.",
     );
+  });
+
+  it("lists no paired devices: each is managed from its own page", async () => {
+    tauri.listPairedDevices.mockResolvedValue([phone, neverSeen]);
+    await renderSection();
+    expect(screen.queryByRole("list")).not.toBeInTheDocument();
+    expect(screen.queryByText("Bryan's iPhone")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Unpair/ })).toBeNull();
   });
 });

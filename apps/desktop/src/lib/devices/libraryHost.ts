@@ -59,19 +59,6 @@ export function describeDevicesCommandError(err: unknown): string {
   return String(err);
 }
 
-/** When a device paired or was last seen, such as "Mar 3, 2026, 9:41 PM". */
-export function formatDeviceTime(
-  ms: number,
-  locale: string = getIntlLocale(),
-): string {
-  const date = new Date(ms);
-  if (Number.isNaN(date.getTime())) return "—";
-  return date.toLocaleString(locale, {
-    dateStyle: "medium",
-    timeStyle: "short",
-  });
-}
-
 /** Why a pairing window closed without a device to show for it. */
 export type PairingEndReason = Exclude<
   PairingCloseReason,
