@@ -30,6 +30,8 @@ struct Theme: Equatable, Sendable {
     let warning: Color
     /// `color-alert-info`: tips and notes.
     let info: Color
+    /// `color-alert-success`.
+    let success: Color
 
     // MARK: Colour (derived)
 
@@ -67,6 +69,7 @@ struct Theme: Equatable, Sendable {
         danger = Color(p.danger)
         warning = Color(p.alertWarning)
         info = Color(p.alertInfo)
+        success = Color(p.alertSuccess)
         surface = Color(p.surface)
         surfaceRaised = Color(p.surfaceRaised)
         border = Color(p.border)
@@ -113,6 +116,16 @@ struct Theme: Equatable, Sendable {
         return Font(UIFontMetrics(forTextStyle: style).scaledFont(for: font))
     }
 
+    /// The theme's font at a text style's size, as the text size setting
+    /// `size` makes it: the size SF has at that style, scaled as SF scales.
+    func uiFont(_ style: UIFont.TextStyle, weight: CGFloat = 400, size: DynamicTypeSize) -> UIFont {
+        let standard = UITraitCollection(preferredContentSizeCategory: .large)
+        let base = UIFont.preferredFont(forTextStyle: style, compatibleWith: standard).pointSize
+        return UIFontMetrics(forTextStyle: style).scaledFont(
+            for: typeface.uiFont(size: base, weight: weight),
+            compatibleWith: UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(size)))
+    }
+
     /// Text with markdown's bold runs at weight 500. SwiftUI's own bold
     /// can't reach a weight on a variable axis, so each run is its own
     /// styled Text.
@@ -152,9 +165,10 @@ extension View {
     /// Draws the app in `theme`: its colours, light or dark, its accent and
     /// its font, easing from the last theme over 200 ms as on the desktop.
     func theme(_ theme: Theme) -> some View {
-        environment(\.theme, theme)
+        // The font reads the theme from the environment, so it goes inside it.
+        themeFont(.body)
+            .environment(\.theme, theme)
             .tint(theme.accent)
-            .font(theme.font(17))
             .preferredColorScheme(theme.colorScheme)
             .animation(.easeInOut(duration: 0.2), value: theme)
     }
@@ -162,6 +176,80 @@ extension View {
     /// A page of a navigation stack on the theme's page colour.
     func themedPage() -> some View {
         modifier(ThemedPage())
+    }
+
+    /// The theme's font at an SF text style's size, following Dynamic Type.
+    func themeFont(_ style: UIFont.TextStyle, weight: CGFloat = 400) -> some View {
+        modifier(ThemeFont(style: style, weight: weight))
+    }
+
+    /// Form or list rows on the theme's surface, with its ink and borders,
+    /// in place of iOS's grouped greys, and buttons in its accent. Apply to
+    /// the rows or their sections; title them with `RowsHeader`.
+    func themedRows() -> some View {
+        modifier(ThemedRows())
+    }
+}
+
+private struct ThemeFont: ViewModifier {
+    let style: UIFont.TextStyle
+    let weight: CGFloat
+    @Environment(\.theme) private var theme
+    @Environment(\.dynamicTypeSize) private var size
+
+    func body(content: Content) -> some View {
+        content.font(Font(theme.uiFont(style, weight: weight, size: size)))
+    }
+}
+
+private struct ThemedRows: ViewModifier {
+    @Environment(\.theme) private var theme
+
+    func body(content: Content) -> some View {
+        content
+            .listRowBackground(theme.surface)
+            .listRowSeparatorTint(theme.border)
+            .foregroundStyle(theme.text)
+            .buttonStyle(RowButtonStyle())
+    }
+}
+
+/// A button filling a form row: the accent, or the danger colour for a
+/// destructive one, dimmed while pressed or disabled.
+private struct RowButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        RowButton(configuration: configuration)
+    }
+
+    private struct RowButton: View {
+        let configuration: Configuration
+        @Environment(\.theme) private var theme
+        @Environment(\.isEnabled) private var isEnabled
+
+        var body: some View {
+            configuration.label
+                .foregroundStyle(!isEnabled ? theme.textMuted
+                    : configuration.role == .destructive ? theme.danger : theme.accent)
+                .opacity(configuration.isPressed ? 0.5 : 1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+    }
+}
+
+/// A form section's title or note, in the theme's secondary ink at the
+/// footnote size.
+struct RowsHeader: View {
+    private let text: Text
+    @Environment(\.theme) private var theme
+
+    init(_ key: LocalizedStringKey) { text = Text(key) }
+    init(verbatim: String) { text = Text(verbatim: verbatim) }
+
+    var body: some View {
+        text
+            .themeFont(.footnote, weight: 500)
+            .foregroundStyle(theme.textSecondary)
     }
 }
 
