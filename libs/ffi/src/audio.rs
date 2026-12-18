@@ -52,6 +52,18 @@ impl AudioFrameTimeline {
     pub fn reset(&self) {
         self.lock().reset();
     }
+
+    /// Pauses analysis while no visualizer is on screen, or resumes it. Paused, pushes keep
+    /// only the samples from just before the playhead on (see `drop_before`).
+    pub fn set_analysing(&self, analysing: bool) {
+        self.lock().set_analysing(analysing);
+    }
+
+    /// After a resume, analyses up to `max_frames` frames of the samples kept while paused,
+    /// holding the lock only that long. Returns whether there is more to do.
+    pub fn catch_up(&self, max_frames: u32) -> bool {
+        self.lock().catch_up(max_frames as usize)
+    }
 }
 
 impl AudioFrameTimeline {

@@ -18,7 +18,18 @@ final class Player {
     }
     /// Waiting for audio: starting, after a seek, or stalled.
     private(set) var isBuffering = false
+    /// Where playback is, for views. Frozen while the app is in the background,
+    /// where nothing shows it (a locked phone still drew the scrubber twice a
+    /// second), and caught up when it comes back. The lock screen's position
+    /// comes from Now Playing info, not from this.
     private(set) var elapsed: Double = 0
+    /// Where playback is, in seconds.
+    @ObservationIgnored private var playhead: Double = 0 {
+        didSet { showPlayhead() }
+    }
+    @ObservationIgnored private var inBackground = UIApplication.shared.applicationState == .background
+    /// Visualizers on screen. While there are none, the audio feeds don't analyse.
+    @ObservationIgnored private var visualizers = 0
     private(set) var duration: Double = 0
     /// Why playback stopped, until the user plays again or dismisses it.
     private(set) var failure: PlaybackFailure?
@@ -114,7 +125,7 @@ final class Player {
             // After a failure or the end of the queue: start the current track
             // again from where it stopped. Only the user's tap gets here, so
             // there is never more than one try per tap.
-            load(at: failure != nil ? elapsed : 0, autoplay: true)
+            load(at: failure != nil ? playhead : 0, autoplay: true)
             return
         }
         activateSession()
@@ -147,7 +158,7 @@ final class Player {
 
     func previous() {
         guard var queue else { return }
-        switch queue.previousAction(elapsed: elapsed) {
+        switch queue.previousAction(elapsed: playhead) {
         case .restart:
             seek(to: 0)
         case .back:
@@ -159,11 +170,11 @@ final class Player {
 
     func seek(to seconds: Double) {
         guard player.currentItem != nil else {
-            elapsed = seconds
+            playhead = seconds
             return
         }
         let target = max(0, duration > 0 ? min(seconds, duration) : seconds)
-        elapsed = target
+        playhead = target
         player.seek(to: CMTime(seconds: target, preferredTimescale: 600)) { @Sendable [weak self] _ in
             Task { @MainActor in self?.updateNowPlaying() }
         }
@@ -204,7 +215,7 @@ final class Player {
         loading?.cancel()
         stopItems()
         failure = nil
-        elapsed = seconds
+        playhead = seconds
         duration = queue.current.durationSeconds ?? 0
         isBuffering = autoplay
         isPlaying = autoplay
@@ -332,11 +343,21 @@ final class Player {
     /// set once the asset knows its audio track.
     private func tapAudio(of item: AVPlayerItem, asset: AVURLAsset) {
         let feed = AudioFeed()
+        feed.setAnalysing(visualizers > 0)
         feeds[ObjectIdentifier(item)] = feed
         Task { @MainActor in
             guard let track = try? await asset.loadTracks(withMediaType: .audio).first else { return }
             item.audioMix = feed.mix(for: track)
         }
+    }
+
+    /// A visualizer came on screen (`true`) or left it. Each call to show one
+    /// is matched by one to hide it.
+    func visualizerShown(_ shown: Bool) {
+        let was = visualizers > 0
+        visualizers = max(0, visualizers + (shown ? 1 : -1))
+        guard was != (visualizers > 0) else { return }
+        for feed in feeds.values { feed.setAnalysing(visualizers > 0) }
     }
 
     /// The analyser frame to draw now, and whether music is playing. Nil
@@ -384,7 +405,7 @@ final class Player {
         if position != queue.position {
             queue.move(to: position)
             self.queue = queue
-            elapsed = 0
+            playhead = 0
             duration = queue.current.durationSeconds ?? 0
         }
         // Forget items the player has moved past.
@@ -404,7 +425,7 @@ final class Player {
         feeds.removeAll()
         isPlaying = false
         isBuffering = false
-        elapsed = 0
+        playhead = 0
         updateNowPlaying()
         onEnded?()
     }
@@ -446,7 +467,7 @@ final class Player {
             Self.log.error("downloaded file failed, streaming: \(error, privacy: .public)")
             streamOnly.insert(trackId)
             if position == queue.position {
-                load(at: elapsed, autoplay: isPlaying)
+                load(at: playhead, autoplay: isPlaying)
             } else if let item = player.items().first(where: { ObjectIdentifier($0) == id }) {
                 player.remove(item)
                 positions[id] = nil
@@ -465,9 +486,9 @@ final class Player {
     /// Stops cleanly and shows why. The queue stays, so play tries again.
     private func fail(_ failure: PlaybackFailure) {
         loading?.cancel()
-        let at = elapsed
+        let at = playhead
         stopItems()
-        elapsed = at
+        playhead = at
         isPlaying = false
         isBuffering = false
         self.failure = failure
@@ -495,7 +516,13 @@ final class Player {
 
     private func tick(_ time: CMTime) {
         guard player.currentItem != nil else { return }
-        if time.seconds.isFinite { elapsed = time.seconds }
+        if time.seconds.isFinite {
+            playhead = time.seconds
+            // Nothing draws the current item's frames, which would drop the old audio.
+            if visualizers == 0, let item = player.currentItem {
+                feeds[ObjectIdentifier(item)]?.played(to: time.seconds)
+            }
+        }
         if let seconds = player.currentItem?.duration.seconds, seconds.isFinite, seconds > 0, seconds != duration {
             duration = seconds
             updateNowPlaying()
@@ -522,8 +549,25 @@ final class Player {
         updateNowPlaying()
     }
 
+    private func showPlayhead() {
+        if !inBackground, elapsed != playhead { elapsed = playhead }
+    }
+
     private func observeSession() {
         let center = NotificationCenter.default
+        notificationTokens.append(center.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.inBackground = true }
+        })
+        notificationTokens.append(center.addObserver(
+            forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.inBackground = false
+                self?.showPlayhead()
+            }
+        })
         notificationTokens.append(center.addObserver(
             forName: AVAudioSession.interruptionNotification, object: nil, queue: .main
         ) { [weak self] note in
@@ -627,7 +671,7 @@ final class Player {
             MPMediaItemPropertyArtist: DisplayName.artist(track.artist),
             MPMediaItemPropertyAlbumTitle: DisplayName.album(track.album),
             MPMediaItemPropertyPlaybackDuration: duration,
-            MPNowPlayingInfoPropertyElapsedPlaybackTime: elapsed,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: playhead,
             MPNowPlayingInfoPropertyPlaybackRate: isPlaying && !isBuffering ? 1.0 : 0.0,
             MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
         ]

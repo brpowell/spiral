@@ -13,15 +13,46 @@ import os
 /// early on the speaker, and over AirPlay up to two minutes early, in bursts.
 /// That is why frames are keyed by time, and why the tap runs whether or not
 /// a visualizer is on screen: one opened mid-song over AirPlay would otherwise
-/// have nothing to draw until the tap caught up.
+/// have nothing to draw until the tap caught up. With no visualizer on screen
+/// the feed only keeps the audio from just before the playhead on, and
+/// analyses it when one appears.
 final class AudioFeed: Sendable {
     private struct Format {
         var sampleRate: Double = 0
         var interleaved = false
         var timeline: AudioFrameTimeline?
+        var analysing = true
     }
 
     private let state = OSAllocatedUnfairLock(initialState: Format())
+    /// Analyses what a feed kept while no visualizer was on screen, off the main thread.
+    private static let catchUpQueue = DispatchQueue(label: "com.spiralpowered.music.audio-feed", qos: .userInitiated)
+
+    /// Whether a visualizer is on screen to draw this feed. Off, the analyser
+    /// (the FFT, a few ms a second) doesn't run; on again, the audio kept
+    /// meanwhile is analysed in pieces, so the frames for what's playing come
+    /// back within a moment.
+    func setAnalysing(_ analysing: Bool) {
+        let timeline = state.withLock {
+            $0.analysing = analysing
+            return $0.timeline
+        }
+        guard let timeline else { return }
+        timeline.setAnalysing(analysing: analysing)
+        if analysing { Self.catchUp(timeline) }
+    }
+
+    /// Playback reached `time` while no visualizer is on screen: audio from
+    /// more than a moment before it needn't be kept.
+    func played(to time: Double) {
+        guard time.isFinite, let timeline = state.withLock({ $0.timeline }) else { return }
+        timeline.dropBefore(time: time)
+    }
+
+    private static func catchUp(_ timeline: AudioFrameTimeline) {
+        // A few frames at a time, so the tap and the visualizer never wait long for the lock.
+        catchUpQueue.async { while timeline.catchUp(maxFrames: 30) {} }
+    }
 
     /// The frame to draw at `time` seconds into the item. Drops frames more
     /// than a second behind, which can't be drawn again.
@@ -38,7 +69,9 @@ final class AudioFeed: Sendable {
             $0.sampleRate = format.mSampleRate
             $0.interleaved = format.mFormatFlags & kAudioFormatFlagIsNonInterleaved == 0
             // Anything but float PCM isn't analysed: the visualizer draws silence.
-            $0.timeline = float ? AudioFrameTimeline(sampleRate: format.mSampleRate) : nil
+            let timeline = float ? AudioFrameTimeline(sampleRate: format.mSampleRate) : nil
+            timeline?.setAnalysing(analysing: $0.analysing)
+            $0.timeline = timeline
         }
     }
 
