@@ -16,7 +16,10 @@ pub use art::{
     ART_SAMPLE_SIDE,
 };
 pub use color::Color;
-use color::{contrast_ratio, mix_oklch, mix_srgb, mix_srgb_clipped, parse_hex, Linear, Srgba};
+use color::{
+    contrast_ratio, mix_oklch, mix_oklch_over_alpha, mix_srgb, mix_srgb_clipped, parse_hex, Linear,
+    Srgba,
+};
 use std::fmt;
 
 /// Whether a theme reads as light or dark, from its page colour. Drives form
@@ -200,12 +203,36 @@ pub struct Palette {
     // Scrollbar thumb: secondary text over the raised surface, in sRGB.
     pub scrollbar_thumb: Color,
     pub scrollbar_thumb_hover: Color,
+
+    /// Ink 75% over the page: small-caps section labels, which keep 4.5:1
+    /// on every built-in theme's rail.
+    pub text_label: Color,
+    /// Accent at 24% and 34%: a selected choice in a grid of options, and
+    /// that choice hovered.
+    pub interactive_selected_strong: Color,
+    pub interactive_selected_strong_hover: Color,
+
+    // The pairing QR code's card. Scanners need dark modules on a light
+    // ground, so these stay dark-on-white in every theme, tinted by the accent.
+    /// The modules' gradient: the accent deepened until it reads dark on white,
+    /// into a near-black with a touch of the accent.
+    pub qr_module: Color,
+    pub qr_module_end: Color,
+    /// The card's face (white with a little accent), lit from above.
+    pub qr_card: Color,
+    pub qr_card_top: Color,
+    pub qr_card_bottom: Color,
+    /// The card's side, darker than its face.
+    pub qr_edge: Color,
+    /// The drop shadow under the card: black on a dark theme, a warmer
+    /// accent-tinted shade on a light one.
+    pub qr_lift: Color,
 }
 
 impl Palette {
     /// The derived colours under the desktop's CSS custom property names
     /// (without `--`), in a stable order.
-    pub fn derived(&self) -> [(&'static str, Color); 28] {
+    pub fn derived(&self) -> [(&'static str, Color); 38] {
         [
             ("color-surface", self.surface),
             ("color-surface-raised", self.surface_raised),
@@ -238,6 +265,22 @@ impl Palette {
             ("color-alert-warning-border", self.alert_warning_border),
             ("scrollbar-thumb-bg", self.scrollbar_thumb),
             ("scrollbar-thumb-hover-bg", self.scrollbar_thumb_hover),
+            ("color-text-label", self.text_label),
+            (
+                "color-interactive-selected-strong",
+                self.interactive_selected_strong,
+            ),
+            (
+                "color-interactive-selected-strong-hover",
+                self.interactive_selected_strong_hover,
+            ),
+            ("color-qr-module", self.qr_module),
+            ("color-qr-module-end", self.qr_module_end),
+            ("color-qr-card", self.qr_card),
+            ("color-qr-card-top", self.qr_card_top),
+            ("color-qr-card-bottom", self.qr_card_bottom),
+            ("color-qr-edge", self.qr_edge),
+            ("color-qr-lift", self.qr_lift),
         ]
     }
 }
@@ -315,6 +358,13 @@ pub fn derive(tokens: &ThemeTokens) -> Result<Palette, Error> {
     let wash = |color: Linear, weight: f64| mix_oklch(color, surface, weight).opaque();
 
     let control_border = mix_srgb(Srgba::opaque(ink), None, 0.05);
+    let light = appearance == Appearance::Light;
+    let qr_card = mix_oklch(accent, Linear::WHITE, if light { 0.04 } else { 0.06 });
+    let qr_lift = if light {
+        mix_oklch_over_alpha(accent, Linear::BLACK, 0.3, 0.25)
+    } else {
+        Linear::BLACK.with_alpha(0.55)
+    };
     let thumb = |weight: f64| {
         mix_srgb(
             Srgba::opaque(text_secondary),
@@ -368,6 +418,23 @@ pub fn derive(tokens: &ThemeTokens) -> Result<Palette, Error> {
 
         scrollbar_thumb: thumb(0.35),
         scrollbar_thumb_hover: thumb(0.55),
+
+        text_label: mix_oklch(ink, bg, 0.75).opaque(),
+        interactive_selected_strong: accent.with_alpha(0.24),
+        interactive_selected_strong_hover: accent.with_alpha(0.34),
+
+        qr_module: mix_oklch(accent, Linear::BLACK, 0.65).opaque(),
+        qr_module_end: mix_oklch(accent, Linear::from_bytes([0x05, 0x05, 0x0a]), 0.22).opaque(),
+        qr_card: qr_card.opaque(),
+        qr_card_top: mix_oklch(qr_card, Linear::WHITE, 0.4).opaque(),
+        qr_card_bottom: mix_oklch(qr_card, Linear::BLACK, 0.9).opaque(),
+        qr_edge: mix_oklch(
+            mix_oklch(qr_card, Linear::BLACK, if light { 0.82 } else { 0.62 }),
+            accent,
+            0.85,
+        )
+        .opaque(),
+        qr_lift,
     })
 }
 

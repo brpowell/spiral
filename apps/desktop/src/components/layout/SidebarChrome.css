@@ -53,7 +53,7 @@
   letter-spacing: 0.04em;
   text-transform: uppercase;
   /* 75% ink keeps these small caps at 4.5:1 or better on every built-in theme's rail. */
-  color: color-mix(in oklch, var(--color-text-primary) 75%, var(--color-bg));
+  color: var(--color-text-label);
 }
 
 .sidebar__footer {

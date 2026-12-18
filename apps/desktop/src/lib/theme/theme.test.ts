@@ -302,6 +302,16 @@ describe("theme.css derived fallbacks", () => {
     expect(css).not.toContain("color-mix");
   });
 
+  it.each([
+    "src/components/layout/SidebarChrome.css",
+    "src/components/ConnectDeviceDialog/HostQrCode.css",
+    "src/components/PlaylistEditorModal/PlaylistIconPicker.css",
+  ])("are what %s paints with, not its own mixes", (path) => {
+    expect(readFileSync(join(process.cwd(), path), "utf8")).not.toContain(
+      "color-mix",
+    );
+  });
+
   it("cover exactly the colours Rust derives", () => {
     expect([...DERIVED_THEME_COLOR_KEYS].sort()).toEqual(
       Object.keys(specCase("spiral.obsidian").expect.colors).sort(),
