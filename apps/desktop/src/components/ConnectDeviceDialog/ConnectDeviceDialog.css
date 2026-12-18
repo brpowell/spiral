@@ -261,6 +261,22 @@
   --result-border: var(--color-alert-warning-border);
 }
 
+/*
+ * Devices aren't allowed yet: nothing went wrong, so the icon stays grey,
+ * and the message and its button get more room.
+ */
+.connect-device__result--host-off {
+  gap: 1.25rem;
+  --result-fg: var(--color-text-secondary);
+  --result-bg: var(--color-surface-raised);
+  --result-border: var(--color-border);
+}
+
+.connect-device__result--host-off .connect-device__result-message {
+  margin: 0;
+  line-height: 1.5;
+}
+
 .connect-device__result--error {
   --result-fg: var(--color-danger);
   --result-bg: var(--color-danger-bg);
