@@ -44,6 +44,16 @@
   --color-alert-warning-border: #6b4f5c;
   --scrollbar-thumb-bg: #4b4b4d;
   --scrollbar-thumb-hover-bg: #636364;
+  --color-text-label: #b0b0b1;
+  --color-interactive-selected-strong: #7b8cde3d;
+  --color-interactive-selected-strong-hover: #7b8cde57;
+  --color-qr-module: #424c7c;
+  --color-qr-module-end: #1c1c30;
+  --color-qr-card: #f7f8fe;
+  --color-qr-card-top: #fcfcfe;
+  --color-qr-card-bottom: #d6d8dc;
+  --color-qr-edge: #808493;
+  --color-qr-lift: #0000008c;
 }
 
 /*

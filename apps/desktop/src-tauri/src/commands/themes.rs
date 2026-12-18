@@ -357,11 +357,25 @@ mod tests {
             ("font-ui".to_string(), "rubik".to_string()),
         ]);
         let broken = HashMap::from([("color-bg".to_string(), "tomato".to_string())]);
-        let palettes = derive_theme_palettes(vec![sprig_dark, broken]);
+        let palettes = derive_theme_palettes(vec![sprig_dark.clone(), broken]);
         let first = palettes[0].as_ref().expect("sprig dark derives");
         assert_eq!(first.appearance, "dark");
         assert_eq!(first.colors["color-surface"], "#24261b");
-        assert_eq!(first.colors.len(), 28);
+        // Every colour the crate derives, under its own name.
+        let tokens = spiral_appearance::ThemeTokens::from_pairs(
+            sprig_dark.iter().map(|(k, v)| (k.as_str(), v.as_str())),
+        )
+        .unwrap();
+        let derived = spiral_appearance::derive(&tokens).unwrap().derived();
+        assert_eq!(
+            first.colors.keys().copied().collect::<Vec<_>>(),
+            derived
+                .iter()
+                .map(|(name, _)| *name)
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .collect::<Vec<_>>()
+        );
         assert!(palettes[1].is_none());
     }
 

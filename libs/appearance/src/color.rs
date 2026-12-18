@@ -185,6 +185,37 @@ pub(crate) fn mix_oklch(a: Linear, b: Linear, weight: f64) -> Linear {
     .to_linear()
 }
 
+/// `color-mix(in oklch, a <weight>, b)` where `b` has alpha `b_alpha` and `a`
+/// is opaque: lightness and chroma premultiplied by alpha, hue not, as CSS
+/// mixes alpha in a polar space.
+pub(crate) fn mix_oklch_over_alpha(a: Linear, b: Linear, b_alpha: f64, weight: f64) -> Color {
+    let x = a.to_oklch();
+    let y = b.to_oklch();
+    let alpha = weight + b_alpha * (1.0 - weight);
+    let premultiplied = |p: f64, q: f64| (p * weight + q * b_alpha * (1.0 - weight)) / alpha;
+    let hue = if y.c < ACHROMATIC_CHROMA {
+        x.h
+    } else if x.c < ACHROMATIC_CHROMA {
+        y.h
+    } else {
+        let mut delta = y.h - x.h;
+        if delta > 180.0 {
+            delta -= 360.0;
+        }
+        if delta < -180.0 {
+            delta += 360.0;
+        }
+        x.h + delta * (1.0 - weight)
+    };
+    Oklch {
+        l: premultiplied(x.l, y.l),
+        c: premultiplied(x.c, y.c),
+        h: hue,
+    }
+    .to_linear()
+    .with_alpha(alpha)
+}
+
 /// A colour with alpha, gamma-encoded sRGB channels, for `in srgb` mixes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Srgba {

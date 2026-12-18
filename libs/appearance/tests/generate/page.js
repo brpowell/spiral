@@ -95,6 +95,35 @@ const DERIVED = {
     "color-mix(in srgb, var(--color-text-secondary) 55%, var(--color-surface-raised))",
 };
 
+// Mixes component CSS wrote inline before they became tokens, as it spelled
+// them at dff1f625: SidebarChrome.css, PlaylistIconPicker.css and
+// HostQrCode.css. A function takes the theme's appearance, for the QR card's
+// `:root[data-appearance="light"]` rules.
+const qrCard = (light) =>
+  `color-mix(in oklch, var(--color-accent) ${light ? 4 : 6}%, #fff)`;
+const COMPONENT = {
+  "color-text-label":
+    "color-mix(in oklch, var(--color-text-primary) 75%, var(--color-bg))",
+  "color-interactive-selected-strong":
+    "color-mix(in srgb, var(--color-accent) 24%, transparent)",
+  "color-interactive-selected-strong-hover":
+    "color-mix(in srgb, var(--color-accent) 34%, transparent)",
+  "color-qr-module": "color-mix(in oklch, var(--color-accent) 65%, #000)",
+  "color-qr-module-end":
+    "color-mix(in oklch, var(--color-accent) 22%, #05050a)",
+  "color-qr-card": (light) => qrCard(light),
+  "color-qr-card-top": (light) =>
+    `color-mix(in oklch, ${qrCard(light)} 40%, #fff)`,
+  "color-qr-card-bottom": (light) =>
+    `color-mix(in oklch, ${qrCard(light)} 90%, #000)`,
+  "color-qr-edge": (light) =>
+    `color-mix(in oklch, color-mix(in oklch, ${qrCard(light)} ${light ? 82 : 62}%, #000) 85%, var(--color-accent))`,
+  "color-qr-lift": (light) =>
+    light
+      ? "color-mix(in oklch, var(--color-accent) 25%, rgb(0 0 0 / 30%))"
+      : "rgb(0 0 0 / 55%)",
+};
+
 // CSS Color 4 conversions, the ones the browser uses.
 function oklabToLinearSrgb(L, a, b) {
   const l = (L + 0.3963377773761749 * a + 0.2158037573099136 * b) ** 3;
@@ -164,7 +193,13 @@ function run({ name, about, tokens }) {
 
   const colors = {};
   const raw = {};
-  for (const [key, expr] of Object.entries(DERIVED)) {
+  const light =
+    desktop.windowAppearanceForBackground(resolved["color-bg"]) === "light";
+  const component = Object.entries(COMPONENT).map(([key, expr]) => [
+    key,
+    typeof expr === "function" ? expr(light) : expr,
+  ]);
+  for (const [key, expr] of [...Object.entries(DERIVED), ...component]) {
     probe.style.color = "";
     probe.style.color = expr;
     const text = getComputedStyle(probe).color;

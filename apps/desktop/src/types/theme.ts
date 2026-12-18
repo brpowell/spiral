@@ -81,6 +81,16 @@ export const DERIVED_THEME_COLOR_KEYS = [
   "color-alert-warning-border",
   "scrollbar-thumb-bg",
   "scrollbar-thumb-hover-bg",
+  "color-text-label",
+  "color-interactive-selected-strong",
+  "color-interactive-selected-strong-hover",
+  "color-qr-module",
+  "color-qr-module-end",
+  "color-qr-card",
+  "color-qr-card-top",
+  "color-qr-card-bottom",
+  "color-qr-edge",
+  "color-qr-lift",
 ] as const;
 
 /**
