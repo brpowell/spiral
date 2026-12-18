@@ -3,8 +3,10 @@
 use crate::admission::ConnectionTrust;
 use crate::artwork::{self, ResizedBody};
 use crate::auth::{require_auth, unauthorized, AuthedDevice, Authenticator};
+use crate::customization::{self as custom, CustomizationSource, FileError};
 use crate::devices::{now_ms, DeviceStore, Renamed};
 use crate::downloads::plan_etag;
+use crate::file_body;
 use crate::library::{is_artwork_hash, ArtworkOriginal, HostLibrary, HostLibraryError};
 use crate::limits::{self, BodyLimits, HostLimits};
 use crate::live;
@@ -24,9 +26,9 @@ use axum::routing::{get, patch, post, put, MethodRouter};
 use axum::{middleware, Json, Router};
 use serde::{Deserialize, Serialize};
 use spiral_sync::{
-    clean_device_name, DeviceHello, HeldReport, HeldReportResponse, LibraryId, PairRefused,
-    PairRefusedReason, PairRequest, PairResponse, PairWaitRequest, PlanPatch, ReconnectRequest,
-    Rev, SyncCursor,
+    clean_device_name, CustomizationStatus, DeviceHello, FileHash, HeldReport, HeldReportResponse,
+    LibraryId, PairRefused, PairRefusedReason, PairRequest, PairResponse, PairWaitRequest,
+    PlanPatch, ReconnectRequest, Rev, SyncCursor,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -55,6 +57,9 @@ pub struct HostApi {
     /// `PUT /v1/devices/self` takes the caller's name and
     /// `DELETE /v1/devices/self` removes the caller from its store.
     pub pairing: Option<Pairing>,
+    /// What the host shows its devices. Without it, or without
+    /// [`pairing`](Self::pairing), the customization routes answer 404.
+    pub customization: Option<Arc<dyn CustomizationSource>>,
 }
 
 impl HostApi {
@@ -72,6 +77,17 @@ impl HostApi {
             cache_dir: cache_dir.into(),
             limits: HostLimits::default(),
             pairing: None,
+            customization: None,
+        }
+    }
+
+    /// The same API with `GET /v1/customization`, `GET /v1/files/{sha256}`,
+    /// `PUT /v1/devices/self/customization/status` and the live channel's
+    /// `customization_changed` notice, served from `source`.
+    pub fn with_customization(self, source: impl CustomizationSource) -> Self {
+        HostApi {
+            customization: Some(Arc::new(source)),
+            ..self
         }
     }
 
@@ -105,6 +121,10 @@ struct AppState {
     devices: Option<Arc<DeviceStore>>,
     /// The pairing window, when the host pairs.
     window: Option<Arc<PairingWindow>>,
+    /// What the host shows its devices, when it does.
+    customization: Option<Arc<dyn CustomizationSource>>,
+    /// Customization files being read and sent (see [`FILE_PERMITS`]).
+    file_permits: Arc<Semaphore>,
     /// When each device's name last changed (see
     /// [`HostLimits::rename_interval`]).
     renames: Arc<RenameLimiter>,
@@ -158,6 +178,10 @@ impl RenameLimiter {
 /// How many images may be decoded and resized at once.
 const RESIZE_PERMITS: usize = 2;
 
+/// How many customization files may be checked and sent at once, across all
+/// devices. Each counts until its body is sent or dropped.
+const FILE_PERMITS: usize = 4;
+
 /// The host API. Authentication wraps every route and the fallback, so an
 /// unknown path answers 401 to a request without a valid token, not 404.
 /// `POST /v1/pair` and `POST /v1/pair/wait`, when [`HostApi::pairing`] is
@@ -184,6 +208,13 @@ pub fn router(api: HostApi) -> Router {
         .route("/devices/self/reconnect", post(reconnect_self))
         .route("/devices/self/sync", put(device_synced))
         .route("/devices/self/live", get(device_live))
+        // Customization: what the device shows, and the files it needs.
+        .route("/customization", get(customization))
+        .route("/files/{sha256}", get(customization_file))
+        .route(
+            "/devices/self/customization/status",
+            put(customization_status),
+        )
         // Offline downloads: what the device should hold, and what it does.
         .route(
             "/devices/self/downloads/plan",
@@ -202,6 +233,8 @@ pub fn router(api: HostApi) -> Router {
         devices: api.pairing.as_ref().map(|p| Arc::clone(&p.devices)),
         window: api.pairing.as_ref().map(|p| Arc::clone(&p.window)),
         renames: Arc::new(RenameLimiter::new(limits.rename_interval)),
+        customization: api.customization,
+        file_permits: Arc::new(Semaphore::new(FILE_PERMITS)),
     };
     let in_flight = Arc::new(Semaphore::new(limits.max_in_flight));
     let mut app = Router::new()
@@ -558,6 +591,9 @@ async fn device_hello(
                 devices
                     .store_shape(&id, hello.shape.as_ref())
                     .map_err(HostLibraryError::storage)?;
+                devices
+                    .store_capabilities(&id, hello.capabilities.as_ref())
+                    .map_err(HostLibraryError::storage)?;
             }
             Ok(renamed)
         }
@@ -650,6 +686,8 @@ async fn device_live(
     }
     let sync = devices.sync_progress().reporter(&device.device_id);
     let plan = live::PlanEdits::new(devices.plan_edits.subscribe(), device.device_id);
+    let customization =
+        live::CustomizationChanges::new(state.customization.as_ref().map(|c| c.revisions()));
     Ok(upgrade
         .max_message_size(live::MAX_MESSAGE_BYTES)
         .max_frame_size(live::MAX_MESSAGE_BYTES)
@@ -661,8 +699,124 @@ async fn device_live(
                     None => std::future::pending().await,
                 }
             };
-            live::run(socket, hold, presence, sync, plan, stopping).await;
+            live::run(socket, hold, presence, sync, plan, customization, stopping).await;
         }))
+}
+
+/// `GET /v1/customization`: what the calling device should show, for what
+/// its last hello said it renders.
+async fn customization(
+    State(state): State<AppState>,
+    Extension(device): Extension<AuthedDevice>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let source = state.customization.ok_or(ApiError::NotFound)?;
+    let devices = state.devices.ok_or(ApiError::NotFound)?;
+    let capabilities = blocking(move || {
+        devices
+            .capabilities(&device.device_id)
+            .map_err(HostLibraryError::storage)
+    })
+    .await?
+    // A device that never said renders nothing.
+    .unwrap_or_default();
+    let response = custom::servable(source.customization(&capabilities).await?, &capabilities);
+    let etag = HeaderValue::try_from(custom::etag(&response)).expect("hex makes a valid header");
+    let mut response = if if_none_match(&headers, &etag) {
+        StatusCode::NOT_MODIFIED.into_response()
+    } else {
+        Json(response).into_response()
+    };
+    response.headers_mut().insert(ETAG, etag);
+    response
+        .headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
+    Ok(response)
+}
+
+/// Files never change under their hash.
+const FILE_CACHE_CONTROL: &str = "private, max-age=31536000, immutable";
+
+/// `GET /v1/files/{sha256}`: a file a current slot names, within its kind's
+/// limits and checked against its hash.
+///
+/// The file is opened once, hashed, and that same handle is streamed (see
+/// [`file_body`]), so a file replaced after the check isn't what is sent,
+/// and a whole file rewritten in place mid-send ends short. Devices still
+/// hash every download and discard any that doesn't match.
+///
+/// A range request checks the whole file again, so every range of a 64 MiB
+/// video costs a 64 MiB read. That is accepted rather than cached: devices
+/// download each file whole into their cache and play it from there, so
+/// they don't ask in ranges. Ranges work for any client that does, at that
+/// cost, and the file permits bound how many such checks run at once.
+async fn customization_file(
+    State(state): State<AppState>,
+    hash: Result<UrlPath<String>, PathRejection>,
+    request: Request,
+) -> Result<Response, ApiError> {
+    let source = state.customization.ok_or(ApiError::NotFound)?;
+    let UrlPath(hash) = hash.map_err(|_| ApiError::NotFound)?;
+    // A malformed hash names nothing, like an unknown one.
+    let hash = FileHash::parse(&hash).ok_or(ApiError::NotFound)?;
+    let file = source.file(&hash).await?.ok_or(ApiError::NotFound)?;
+    let etag = HeaderValue::try_from(format!("\"{hash}\"")).expect("hex makes a valid header");
+    let cache_control = HeaderValue::from_static(FILE_CACHE_CONTROL);
+    if if_none_match(request.headers(), &etag) {
+        let mut response = StatusCode::NOT_MODIFIED.into_response();
+        response.headers_mut().insert(ETAG, etag);
+        response.headers_mut().insert(CACHE_CONTROL, cache_control);
+        return Ok(response);
+    }
+    let permit = limits::try_permit(&state.file_permits).ok_or(ApiError::Busy)?;
+    let content_type = HeaderValue::try_from(file.media_type.as_str()).ok();
+    let checked_hash = hash.clone();
+    let checked = blocking(move || match custom::check_file(&file, &checked_hash) {
+        Ok(opened) => Ok(Some(opened)),
+        Err(FileError::Refused(reason)) => {
+            tracing::warn!(hash = %checked_hash, %reason, "refused a customization file");
+            Ok(None)
+        }
+        Err(FileError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(FileError::Io(e)) => Err(HostLibraryError::storage(e)),
+    })
+    .await?;
+    let (opened, len) = checked.ok_or(ApiError::NotFound)?;
+    // Streamed from the handle just hashed, with range requests, like audio.
+    let mut response = file_body::file_response(opened, len, request.headers(), &etag, hash)
+        .map_err(|e| ApiError::Library(HostLibraryError::storage(e)))?;
+    let status = response.status();
+    if status.is_success() || status == StatusCode::NOT_MODIFIED {
+        if let Some(content_type) = content_type {
+            response.headers_mut().insert(CONTENT_TYPE, content_type);
+        }
+        response.headers_mut().insert(ETAG, etag);
+        response.headers_mut().insert(CACHE_CONTROL, cache_control);
+    }
+    Ok(limits::hold_until_sent(response, permit))
+}
+
+/// `PUT /v1/devices/self/customization/status`: how showing its
+/// customization went, as the calling device reports it.
+async fn customization_status(
+    State(state): State<AppState>,
+    Extension(device): Extension<AuthedDevice>,
+    body: Result<Json<CustomizationStatus>, JsonRejection>,
+) -> Result<Response, ApiError> {
+    let devices = state.devices.ok_or(ApiError::NotFound)?;
+    if state.customization.is_none() {
+        return Err(ApiError::NotFound);
+    }
+    let Json(status) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    let status = custom::clean_status(status)
+        .ok_or_else(|| ApiError::BadRequest("the status has too many slots".into()))?;
+    blocking(move || {
+        devices
+            .store_customization_status(&device.device_id, &status)
+            .map_err(HostLibraryError::storage)
+    })
+    .await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 /// A download route's JSON body. A body over the route's limit is 413, as

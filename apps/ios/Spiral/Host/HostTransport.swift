@@ -41,7 +41,7 @@ protocol ArtworkTransport: Sendable {
 /// `libs/host-api/README.md` › Reconnecting describes. One `URLSession` for
 /// everything, so sync and artwork share connections (HTTP/2) and stay within
 /// the host's per-device connection limit.
-actor HostTransport: SyncTransport, ArtworkTransport, DownloadHost {
+actor HostTransport: SyncTransport, ArtworkTransport, DownloadHost, CustomizationHost {
     private var host: SavedHost
     private var client: HostClient
     /// The address that last answered.
@@ -150,6 +150,23 @@ actor HostTransport: SyncTransport, ArtworkTransport, DownloadHost {
 
     func reportHeld(_ body: Data) async throws(TransportError) -> Data {
         try await send("PUT", "/v1/devices/self/downloads", body: body, timeout: 30)
+    }
+
+    // MARK: Customization
+
+    func customization(ifNoneMatch etag: String?) async throws(TransportError) -> (body: Data, etag: String?)? {
+        let (response, data) = try await exchange(
+            "GET", "/v1/customization", headers: etag.map { ["If-None-Match": $0] } ?? [:], timeout: 10)
+        if response.statusCode == 304 { return nil }
+        return (try Self.check(response, data), response.value(forHTTPHeaderField: "ETag"))
+    }
+
+    func reportCustomization(_ body: Data) async throws(TransportError) {
+        _ = try await send("PUT", "/v1/devices/self/customization/status", body: body, timeout: 10)
+    }
+
+    func customizationFile(sha256: String) async throws(TransportError) -> Data {
+        try await get("/v1/files/\(sha256)", timeout: 60)
     }
 
     func downloadEndpoint() async throws(TransportError) -> (base: URL, token: String) {

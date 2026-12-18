@@ -33,7 +33,9 @@ struct LibraryTabs: View {
         }
         .environment(session.downloadsModel)
         .sheet(isPresented: $showsNowPlaying) {
-            NowPlayingView(player: session.player, library: session.library, hostName: session.host.hostName)
+            NowPlayingView(
+                player: session.player, library: session.library, customization: session.customization,
+                hostName: session.host.hostName)
                 .environment(\.artworkStore, session.artwork)
                 .environment(session.downloadsModel)
         }
@@ -64,18 +66,19 @@ struct LibraryStack<Content: View>: View {
                     FirstSyncView(session: session)
                 }
             }
+            .themedPage()
             .refreshable { await session.sync() }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) { SyncStatusMenu(session: session) }
             }
             .navigationDestination(for: AlbumRoute.self) { route in
-                AlbumDetailView(library: session.library, albumKey: route.key)
+                AlbumDetailView(library: session.library, albumKey: route.key).themedPage()
             }
             .navigationDestination(for: ArtistRoute.self) { route in
-                ArtistDetailView(library: session.library, artistKey: route.key)
+                ArtistDetailView(library: session.library, artistKey: route.key).themedPage()
             }
             .navigationDestination(for: PlaylistRoute.self) { route in
-                PlaylistDetailView(library: session.library, playlistId: route.id)
+                PlaylistDetailView(library: session.library, playlistId: route.id).themedPage()
             }
         }
     }
@@ -156,6 +159,7 @@ enum SyncStatusText {
 /// failure, else a quiet icon. Its menu says when it last synced and syncs now.
 struct SyncStatusMenu: View {
     let session: LibrarySession
+    @Environment(\.theme) private var theme
 
     var body: some View {
         Menu {
@@ -182,15 +186,15 @@ struct SyncStatusMenu: View {
                 ProgressView().accessibilityLabel("Syncing")
             case .failed:
                 Image(systemName: "exclamationmark.arrow.triangle.2.circlepath")
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(theme.warning)
                     .accessibilityLabel("Sync failed")
             case .idle where session.library.readError != nil:
                 Image(systemName: "exclamationmark.triangle")
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(theme.warning)
                     .accessibilityLabel("Couldn't read the library")
             case .idle:
                 Image(systemName: "arrow.triangle.2.circlepath")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(theme.textSecondary)
                     .accessibilityLabel("Synced")
             }
         }
@@ -201,14 +205,15 @@ struct SyncStatusMenu: View {
 /// The Computer tab's library summary.
 struct LibraryStatusSection: View {
     let session: LibrarySession
+    @Environment(\.theme) private var theme
 
     var body: some View {
-        Section("Library") {
+        Section {
             LabeledContent("Songs", value: session.library.songs.count.formatted())
             LabeledContent("Albums", value: session.library.albums.count.formatted())
             if let readError = session.library.readError {
                 Label(readError, systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(theme.warning)
             }
             switch session.status {
             case .syncing:
@@ -216,7 +221,7 @@ struct LibraryStatusSection: View {
             case .failed(let failure):
                 Label(SyncStatusText.failure(failure, host: session.host.hostName),
                       systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(theme.warning)
             case .idle:
                 TimelineView(.periodic(from: .now, by: 30)) { _ in
                     Text(SyncStatusText.lastSynced(session.lastSynced))
@@ -229,6 +234,8 @@ struct LibraryStatusSection: View {
             }
             Button("Sync Now") { Task { await session.sync() } }
                 .disabled(session.status == .syncing)
+        } header: {
+            RowsHeader("Library")
         }
     }
 }

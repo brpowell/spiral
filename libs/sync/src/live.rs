@@ -8,6 +8,7 @@
 //! {"v":1,"type":"subscribe","types":[]}
 //! {"v":1,"type":"sync","percent":42}
 //! {"v":1,"type":"plan_changed"}
+//! {"v":1,"type":"customization_changed","revision":42}
 //! ```
 //!
 //! Data never travels on it: a notice says something happened, and the
@@ -17,6 +18,7 @@
 //! can be updated first. A host sends a device only the types it subscribed
 //! to ([`HostMessage`]).
 
+use crate::customization::CustomizationRevision;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -47,19 +49,36 @@ pub enum DeviceMessage {
 pub enum HostMessage {
     /// The device's download plan was edited on the host. Time to sync.
     PlanChanged,
+    /// What the host shows its devices moved on to `revision`. Time to fetch
+    /// `/v1/customization` again; a device already there can skip it.
+    CustomizationChanged { revision: CustomizationRevision },
 }
 
 impl HostMessage {
+    /// The `type` of [`HostMessage::PlanChanged`], and its subscription name.
+    pub const PLAN_CHANGED: &'static str = "plan_changed";
+    /// The `type` of [`HostMessage::CustomizationChanged`], and its
+    /// subscription name.
+    pub const CUSTOMIZATION_CHANGED: &'static str = "customization_changed";
+
     /// The name in `type`, and in a subscription.
     pub fn kind(self) -> &'static str {
         match self {
-            HostMessage::PlanChanged => "plan_changed",
+            HostMessage::PlanChanged => Self::PLAN_CHANGED,
+            HostMessage::CustomizationChanged { .. } => Self::CUSTOMIZATION_CHANGED,
         }
     }
 
     /// The text message.
     pub fn to_text(self) -> String {
-        serde_json::json!({ "v": LIVE_VERSION, "type": self.kind() }).to_string()
+        let mut message = serde_json::json!({ "v": LIVE_VERSION, "type": self.kind() });
+        match self {
+            HostMessage::PlanChanged => {}
+            HostMessage::CustomizationChanged { revision } => {
+                message["revision"] = serde_json::json!(revision);
+            }
+        }
+        message.to_string()
     }
 }
 
@@ -110,6 +129,19 @@ mod tests {
         let text: serde_json::Value =
             serde_json::from_str(&HostMessage::PlanChanged.to_text()).unwrap();
         assert_eq!(text, serde_json::json!({ "v": 1, "type": "plan_changed" }));
+    }
+
+    #[test]
+    fn writes_a_customization_notice() {
+        let notice = HostMessage::CustomizationChanged {
+            revision: CustomizationRevision(42),
+        };
+        assert_eq!(notice.kind(), "customization_changed");
+        let text: serde_json::Value = serde_json::from_str(&notice.to_text()).unwrap();
+        assert_eq!(
+            text,
+            serde_json::json!({ "v": 1, "type": "customization_changed", "revision": 42 })
+        );
     }
 
     #[test]

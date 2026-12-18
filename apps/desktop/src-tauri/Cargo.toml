@@ -88,6 +88,10 @@ rtrb = "0.3"
 same-file = "1"
 unicode-normalization = "0.1"
 trash = "5"
+# Theme colours: the derivation every Spiral app shares.
+spiral-appearance = { path = "../../../libs/appearance" }
+# Visualizer audio frames: the analysis every Spiral app shares.
+spiral-analyser = { path = "../../../libs/analyser" }
 # Albums and artists: the grouping rules every Spiral app shares.
 spiral-grouping = { path = "../../../libs/grouping" }
 # The library host (Settings › Devices): serves the library to paired devices on the LAN.
@@ -154,3 +158,7 @@ tauri-plugin-updater = "2.14.1"
 [dev-dependencies]
 # Reads back the pairing QR code in tests, with the brandmark over it.
 rqrr = "0.10"
+# Item folders for the customization tests.
+tempfile = "3"
+# Requests to the host's router in the customization tests.
+tower = { version = "0.5", features = ["util"] }

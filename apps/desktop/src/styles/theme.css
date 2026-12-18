@@ -10,30 +10,59 @@
 }
 
 /*
- * Derived from the authorable tokens. A nested scope that sets those tokens
- * (theme card swatch, theme editor preview) must redeclare these mixes:
- * custom properties inherit already substituted, so the :root values stay
- * locked to the active theme.
+ * Derived colours (surface and text ladders, washes, borders, contrast-safe
+ * labels) come from Rust: `libs/appearance`, set inline by `applyTheme` and on
+ * preview scopes. These are Obsidian's, for the first paint before that.
+ * `theme.test.ts` keeps them equal to the crate's spec.
+ */
+:root {
+  --color-surface: #18191b;
+  --color-surface-raised: #222224;
+  --color-border: #2b2b2d;
+  --color-chrome: #1d1d1f;
+  --color-rail-end: #1d1d1f;
+  --color-raised-sheen: #272729;
+  --color-text-secondary: #989899;
+  --color-text-muted: #69696a;
+  --color-text-muted-on-raised: #89898a;
+  --color-accent-muted: #393b59;
+  --color-accent-text: #ffffff;
+  --color-interactive-selected-text: #8192e0;
+  --color-interactive-hover: #7b8cde12;
+  --color-interactive-selected: #7b8cde1f;
+  --color-control: #f0f0f017;
+  --color-control-border: #f0f0f00d;
+  --color-control-hover: #7b8cde1f;
+  --color-control-border-hover: #8393df6e;
+  --color-danger-bg: #2f2939;
+  --color-danger-border: #563b5a;
+  --color-alert-info-bg: #2e2f3a;
+  --color-alert-info-border: #4a4c64;
+  --color-alert-success-bg: #2b3340;
+  --color-alert-success-border: #355a6c;
+  --color-alert-warning-bg: #38313c;
+  --color-alert-warning-border: #6b4f5c;
+  --scrollbar-thumb-bg: #4b4b4d;
+  --scrollbar-thumb-hover-bg: #636364;
+  --color-text-label: #b0b0b1;
+  --color-interactive-selected-strong: #7b8cde3d;
+  --color-interactive-selected-strong-hover: #7b8cde57;
+  --color-qr-module: #424c7c;
+  --color-qr-module-end: #1c1c30;
+  --color-qr-card: #f7f8fe;
+  --color-qr-card-top: #fcfcfe;
+  --color-qr-card-bottom: #d6d8dc;
+  --color-qr-edge: #808493;
+  --color-qr-lift: #0000008c;
+}
+
+/*
+ * Gradients and aliases over the colours. A nested scope that sets its own
+ * colours (theme card swatch, theme editor preview) must redeclare these:
+ * custom properties inherit already substituted.
  */
 :root,
 .theme-derived {
-  /* Surface ladder — page stepped toward ink */
-  --color-surface: color-mix(
-    in oklch,
-    var(--color-text-primary) 6%,
-    var(--color-bg)
-  );
-  --color-surface-raised: color-mix(
-    in oklch,
-    var(--color-text-primary) 11%,
-    var(--color-bg)
-  );
-  --color-border: color-mix(
-    in oklch,
-    var(--color-text-primary) 16%,
-    var(--color-bg)
-  );
-
   /*
    * App-owned chrome depth — quiet gradients from the surface ladder.
    * Themes keep solid tokens; these fills are engine material, not authorable.
@@ -47,12 +76,6 @@
     var(--color-bg) 38%,
     var(--color-bg) 100%
   );
-  /* Solid top stop of the chrome gradient (header, in-app title bar). */
-  --color-chrome: color-mix(
-    in oklch,
-    var(--color-surface-raised) 45%,
-    var(--color-surface)
-  );
   --fill-chrome: linear-gradient(
     180deg,
     var(--color-chrome) 0%,
@@ -61,123 +84,17 @@
   --fill-rail: linear-gradient(
     180deg,
     var(--color-surface) 0%,
-    color-mix(in oklch, var(--color-surface-raised) 50%, var(--color-surface))
-      100%
+    var(--color-rail-end) 100%
   );
   /* Raised chips — light top sheen over surface. */
   --fill-raised: linear-gradient(
     180deg,
-    color-mix(in oklch, white 8%, var(--color-surface)) 0%,
+    var(--color-raised-sheen) 0%,
     var(--color-surface) 100%
   );
 
-  /* Text ladder — ink diluted with the page */
-  --color-text-secondary: color-mix(
-    in oklch,
-    var(--color-text-primary) 65%,
-    var(--color-bg)
-  );
-  --color-text-muted: color-mix(
-    in oklch,
-    var(--color-text-primary) 45%,
-    var(--color-bg)
-  );
-
-  /* Accent companions */
-  --color-accent-muted: color-mix(
-    in oklch,
-    var(--color-accent) 40%,
-    var(--color-bg)
-  );
-  /* Black or white label from accent lightness (threshold ~0.71) */
-  --color-accent-text: oklch(
-    from var(--color-accent) clamp(0, (0.71 - l) * 999, 1) 0 0
-  );
-
-  /* Danger washes */
-  --color-danger-bg: color-mix(
-    in oklch,
-    var(--color-danger) 18%,
-    var(--color-surface)
-  );
-  --color-danger-border: color-mix(
-    in oklch,
-    var(--color-danger) 40%,
-    var(--color-surface)
-  );
-
-  /* Interactive washes — sourced from accent */
-  --color-interactive-hover: color-mix(
-    in srgb,
-    var(--color-accent) 7%,
-    transparent
-  );
-  --color-interactive-selected: color-mix(
-    in srgb,
-    var(--color-accent) 12%,
-    transparent
-  );
-  --color-interactive-selected-text: var(--color-accent);
-  /* Link text: the accent, washed per theme so it clears AA on page surfaces. */
+  /* Link text: the selected-label accent, which clears AA on page surfaces. */
   --color-link: var(--color-interactive-selected-text);
-
-  /*
-   * Control material — adaptive washes for form fields + secondary/outline
-   * buttons. Surfaces (bg / surface / surface-raised) stay for layout chrome;
-   * controls must not paint a solid surface token or they collide with cards.
-   */
-  --color-control: color-mix(
-    in srgb,
-    var(--color-text-primary) 9%,
-    transparent
-  );
-  --color-control-border: color-mix(
-    in srgb,
-    var(--color-text-primary) 5%,
-    transparent
-  );
-  --color-control-hover: color-mix(
-    in srgb,
-    var(--color-accent) 12%,
-    transparent
-  );
-  --color-control-border-hover: color-mix(
-    in srgb,
-    var(--color-accent) 40%,
-    var(--color-control-border)
-  );
-
-  /* Alert washes — foreground diluted into surface */
-  --color-alert-info-bg: color-mix(
-    in oklch,
-    var(--color-alert-info) 18%,
-    var(--color-surface)
-  );
-  --color-alert-info-border: color-mix(
-    in oklch,
-    var(--color-alert-info) 40%,
-    var(--color-surface)
-  );
-  --color-alert-success-bg: color-mix(
-    in oklch,
-    var(--color-alert-success) 18%,
-    var(--color-surface)
-  );
-  --color-alert-success-border: color-mix(
-    in oklch,
-    var(--color-alert-success) 40%,
-    var(--color-surface)
-  );
-  --color-alert-warning-bg: color-mix(
-    in oklch,
-    var(--color-alert-warning) 18%,
-    var(--color-surface)
-  );
-  --color-alert-warning-border: color-mix(
-    in oklch,
-    var(--color-alert-warning) 40%,
-    var(--color-surface)
-  );
 }
 
 :root {
@@ -239,30 +156,6 @@
   --scrollbar-size: 12px;
   --scrollbar-track-bg: var(--color-surface);
   --scrollbar-track-border: var(--color-border);
-  --scrollbar-thumb-bg: color-mix(
-    in srgb,
-    var(--color-text-secondary) 35%,
-    var(--color-surface-raised)
-  );
-  --scrollbar-thumb-hover-bg: color-mix(
-    in srgb,
-    var(--color-text-secondary) 55%,
-    var(--color-surface-raised)
-  );
-}
-
-/*
- * Highlighted labels use the accent on a pale wash of itself. A bright
- * accent (Sprig lime, Parchment amber) falls near 2:1 there. On light pages,
- * mix toward black in the accent hue so the label clears the wash (~4.7:1)
- * and stays inside sRGB. Dark pages keep the accent.
- */
-:root[data-appearance="light"] {
-  --color-interactive-selected-text: color-mix(
-    in oklch,
-    var(--color-accent) 68%,
-    black
-  );
 }
 
 /* Keyboard focus ring — theme accent instead of browser default */

@@ -13,6 +13,8 @@
 //! [`DownloadPlan`], [`wanted_set`] and [`HeldSet`] are offline downloads:
 //! which tracks a device should store, and which it does; [`download_status`]
 //! says where one track stands on one device.
+//! [`customization`] is what a host shows on its devices: themes and
+//! visualizers resolved per slot, and the files they need by hash.
 //! `DeviceMessage` is what a device says on the live channel it holds open to
 //! its host.
 //! [`discovery`] is how a paired client finds its host again on the LAN: a
@@ -25,6 +27,7 @@
 //! client's own SQLite copy of the catalog, which applies them; hosts leave it
 //! off.
 
+pub mod customization;
 pub mod discovery;
 mod download_status;
 mod downloads;
@@ -40,6 +43,11 @@ mod records;
 #[cfg(feature = "client")]
 pub mod replica;
 
+pub use customization::{
+    Capabilities, CustomizationResponse, CustomizationRevision, CustomizationStatus, FileHash,
+    FileHasher, ItemId, KindLimits, LimitError, Slot, SlotFile, SlotItem, SlotKind, SlotState,
+    SlotStatus, ThemePayload, APPEARANCE_SLOT, VISUALIZER_SLOT,
+};
 pub use download_status::{download_status, DownloadStatus, GroupCoverage, GroupDownloadStatus};
 pub use downloads::{
     wanted_set, DownloadPlan, EditTimeMs, HeldDelta, HeldInventory, HeldReport, HeldReportResponse,

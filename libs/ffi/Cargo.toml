@@ -13,9 +13,17 @@ publish = false
 bindgen = ["uniffi/cli"]
 
 [dependencies]
+# Visualizer audio frames, analysed the same way as on the desktop.
+spiral-analyser = { path = "../analyser" }
+# Theme colours, derived the same way as on the desktop.
+spiral-appearance = { path = "../appearance" }
+# The theme font ids a theme may name.
+spk-format = { path = "../spk-format", default-features = false }
 spiral-grouping = { path = "../grouping" }
 # Clients link the protocol and the replica only, never the host readers.
 spiral-sync = { path = "../sync", features = ["client"] }
+# The customization cache's state file.
+serde = { version = "1", features = ["derive"] }
 # Request bodies for the download endpoints. Already linked through spiral-sync's `client`.
 serde_json = "1"
 thiserror = "2"

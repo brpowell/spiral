@@ -10,9 +10,9 @@ publish = false
 [features]
 # Reading snapshots and change sets from a host's SQLite library. Hosts only:
 # clients (iOS links this crate) keep the default, serde-only build.
-host = ["dep:rusqlite", "dep:serde_json"]
+host = ["dep:rusqlite"]
 # The client's replica of a host's catalog, in its own SQLite file. Clients only.
-client = ["dep:rusqlite", "dep:serde_json"]
+client = ["dep:rusqlite"]
 
 [dependencies]
 # Pairing invites and secrets are unpadded base64url.
@@ -28,10 +28,12 @@ sha2 = "0.10"
 serde = { version = "1", features = ["derive"] }
 # Must match the desktop crate's version: two bundled `libsqlite3-sys` can't link in one workspace.
 rusqlite = { version = "0.32", features = ["bundled"], optional = true }
-serde_json = { version = "1", optional = true }
+# Slot payloads are JSON whose shape depends on the slot's kind.
+serde_json = "1"
+# Item ids and kind strings. Archives stay out: phones link this crate.
+spk-format = { path = "../spk-format", default-features = false }
 
 [dev-dependencies]
-serde_json = "1"
 tempfile = "3"
 
 [lib]

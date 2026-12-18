@@ -528,6 +528,14 @@ fn device_hello_with_and_without_downloads() {
                 screen: [1206, 2622],
                 front: DeviceFront::Pill,
             }),
+            capabilities: Some(Capabilities {
+                kinds: [
+                    ("theme".into(), [1].into()),
+                    ("visualizer".into(), [1].into()),
+                ]
+                .into(),
+                fonts: ["inter".into(), "rubik".into()].into(),
+            }),
         },
         json!({
             "device_name": "iPhone",
@@ -535,6 +543,10 @@ fn device_hello_with_and_without_downloads() {
             "free_bytes": 64000000000u64,
             "total_bytes": 128000000000u64,
             "shape": { "kind": "phone", "screen": [1206, 2622], "front": "pill" },
+            "capabilities": {
+                "kinds": { "theme": [1], "visualizer": [1] },
+                "fonts": ["inter", "rubik"],
+            },
         }),
     );
     // An older client sends only its name: no downloads, storage unknown.
@@ -545,6 +557,7 @@ fn device_hello_with_and_without_downloads() {
             free_bytes: None,
             total_bytes: None,
             shape: None,
+            capabilities: None,
         },
         json!({ "device_name": "iPhone" }),
     );
@@ -729,4 +742,380 @@ fn a_held_set_round_trips_through_an_inventory_and_a_delta() {
     host.apply_delta(&delta);
     assert_eq!(host.hash(), delta.hash);
     assert_eq!(host, device);
+}
+
+#[test]
+fn capabilities_from_a_newer_client_never_fail_the_hello() {
+    let capabilities = |capabilities: Value| {
+        serde_json::from_value::<DeviceHello>(
+            json!({ "device_name": "iPhone", "capabilities": capabilities }),
+        )
+        .unwrap()
+        .capabilities
+    };
+    // Kinds and fields it doesn't know are kept or ignored.
+    assert_eq!(
+        capabilities(json!({ "kinds": { "theme": [1, 2], "hologram": [1] }, "haptics": true })),
+        Some(Capabilities {
+            kinds: [
+                ("theme".into(), [1, 2].into()),
+                ("hologram".into(), [1].into())
+            ]
+            .into(),
+            fonts: Default::default(),
+        })
+    );
+    assert_eq!(capabilities(json!({})), Some(Capabilities::default()));
+    // One it can't read is left out.
+    for unreadable in [
+        json!(null),
+        json!("all"),
+        json!({ "kinds": ["theme"] }),
+        json!({ "kinds": { "theme": ["1"] } }),
+        json!({ "fonts": "inter" }),
+    ] {
+        assert_eq!(capabilities(unreadable.clone()), None, "{unreadable}");
+    }
+}
+
+fn file_hash(byte: char) -> FileHash {
+    FileHash::parse(&byte.to_string().repeat(64)).unwrap()
+}
+
+fn customization() -> CustomizationResponse {
+    CustomizationResponse {
+        revision: CustomizationRevision(42),
+        slots: vec![
+            Slot {
+                slot: APPEARANCE_SLOT.into(),
+                kind: SlotKind::theme(),
+                item: SlotItem {
+                    id: ItemId::new("spiral", "theme", "sprig-dark"),
+                    version: "1.2.0".into(),
+                    name: "Sprig Dark".into(),
+                },
+                payload: json!({
+                    "tokens": { "color-bg": "#1a1c12", "color-accent": "#96c836" },
+                    "font": "rubik",
+                }),
+                files: vec![],
+            },
+            Slot {
+                slot: VISUALIZER_SLOT.into(),
+                kind: SlotKind::visualizer(),
+                item: SlotItem {
+                    id: ItemId::new("spiral", "visualizer", "wave"),
+                    version: "1.0.0".into(),
+                    name: "Wave".into(),
+                },
+                payload: json!({ "children": [{ "kind": "canvas", "entry": "index.js" }] }),
+                files: vec![SlotFile {
+                    path: "index.js".into(),
+                    sha256: file_hash('a'),
+                    size: 8123,
+                    media_type: "text/javascript".into(),
+                }],
+            },
+        ],
+    }
+}
+
+#[test]
+fn customization_response() {
+    pins(
+        &customization(),
+        json!({
+            "revision": 42,
+            "slots": [
+                {
+                    "slot": "appearance",
+                    "kind": "theme@1",
+                    "item": { "id": "spiral.theme.sprig-dark", "version": "1.2.0", "name": "Sprig Dark" },
+                    "payload": {
+                        "tokens": { "color-bg": "#1a1c12", "color-accent": "#96c836" },
+                        "font": "rubik",
+                    },
+                    "files": [],
+                },
+                {
+                    "slot": "visualizer",
+                    "kind": "visualizer@1",
+                    "item": { "id": "spiral.visualizer.wave", "version": "1.0.0", "name": "Wave" },
+                    "payload": { "children": [{ "kind": "canvas", "entry": "index.js" }] },
+                    "files": [{
+                        "path": "index.js",
+                        "sha256": "a".repeat(64),
+                        "size": 8123,
+                        "type": "text/javascript",
+                    }],
+                },
+            ],
+        }),
+    );
+}
+
+#[test]
+fn reads_a_theme_payload() {
+    let response = customization();
+    let theme = response.slot(APPEARANCE_SLOT).unwrap().theme().unwrap();
+    assert_eq!(theme.font, "rubik");
+    assert_eq!(theme.tokens["color-bg"], "#1a1c12");
+    // Only a theme slot has one.
+    assert_eq!(response.slot(VISUALIZER_SLOT).unwrap().theme(), None);
+}
+
+#[test]
+fn slots_of_unknown_kinds_still_read_and_are_skipped() {
+    let mut body = serde_json::to_value(customization()).unwrap();
+    body["slots"].as_array_mut().unwrap().extend([
+        json!({
+            "slot": "appearance",
+            "kind": "theme@2",
+            "item": { "id": "spiral.theme.sprig-dark", "version": "2.0.0", "name": "Sprig Dark" },
+            "payload": { "palette": [1, 2, 3] },
+            "files": [],
+            "fonts": [],
+        }),
+        json!({
+            "slot": "sounds",
+            "kind": "a kind with no major",
+            "item": { "id": "spiral.sound.click", "version": "1.0.0", "name": "Click" },
+            "payload": null,
+        }),
+    ]);
+    let read: CustomizationResponse = serde_json::from_value(body).unwrap();
+    assert_eq!(read.slots.len(), 4);
+    assert_eq!(read.slots[3].files, []);
+
+    let phone = Capabilities {
+        kinds: [("theme".into(), [1].into())].into(),
+        fonts: Default::default(),
+    };
+    let shown: Vec<_> = read
+        .renderable(&phone)
+        .map(|slot| slot.kind.as_str())
+        .collect();
+    assert_eq!(shown, ["theme@1"]);
+    assert_eq!(
+        read.renderable(&Capabilities::default()).count(),
+        0,
+        "a device that says nothing renders nothing"
+    );
+}
+
+#[test]
+fn a_slot_that_does_not_read_is_dropped_alone() {
+    let mut body = serde_json::to_value(customization()).unwrap();
+    let slots = body["slots"].as_array_mut().unwrap();
+    // A malformed hash sinks the visualizer slot only.
+    slots[1]["files"][0]["sha256"] = json!("AB12");
+    slots.extend([
+        // Missing its payload.
+        json!({
+            "slot": "sounds",
+            "kind": "sound@1",
+            "item": { "id": "spiral.sound.click", "version": "1.0.0", "name": "Click" },
+        }),
+        // A newer host's shape.
+        json!({ "slot": "appearance", "kind": "theme@9", "item": "spiral.theme.x" }),
+        json!("not a slot"),
+    ]);
+    let read: CustomizationResponse = serde_json::from_value(body).unwrap();
+    assert_eq!(read.revision, CustomizationRevision(42));
+    assert_eq!(read.slots, [customization().slots[0].clone()]);
+    assert!(read.slot(APPEARANCE_SLOT).unwrap().theme().is_some());
+
+    // The response itself must still be one.
+    for bad in [
+        json!({ "revision": 1 }),
+        json!({ "revision": 1, "slots": {} }),
+        json!({ "slots": [] }),
+    ] {
+        assert!(
+            serde_json::from_value::<CustomizationResponse>(bad.clone()).is_err(),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn file_hashes_are_each_file_once() {
+    let mut response = customization();
+    let wave = response.slots[1].clone();
+    response.slots.push(wave);
+    assert_eq!(
+        response.file_hashes().into_iter().collect::<Vec<_>>(),
+        [&file_hash('a')]
+    );
+}
+
+#[test]
+fn file_hashes_are_canonical_sha256() {
+    let hash = FileHash::of(b"hello");
+    assert_eq!(
+        hash.as_str(),
+        "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+    );
+    assert!(hash.matches(b"hello"));
+    let mut pieces = FileHasher::new();
+    pieces.update(b"he");
+    pieces.update(b"");
+    pieces.update(b"llo");
+    assert_eq!(pieces.finish(), hash);
+    assert!(!hash.matches(b"hello!"));
+    assert_eq!(FileHash::parse(hash.as_str()), Some(hash.clone()));
+    for bad in [
+        String::new(),
+        "a".repeat(63),
+        "a".repeat(65),
+        hash.as_str().to_uppercase(),
+        format!("{}g", "a".repeat(63)),
+        format!("../{}", "a".repeat(61)),
+    ] {
+        assert_eq!(FileHash::parse(&bad), None, "{bad}");
+        assert!(serde_json::from_value::<FileHash>(json!(bad)).is_err());
+    }
+}
+
+#[test]
+fn item_ids_are_effective_ids() {
+    assert_eq!(
+        ItemId::new("bryan", "theme", "neon").as_str(),
+        spk_format::effective_item_id("bryan", "theme", "neon")
+    );
+}
+
+#[test]
+fn slot_kinds_use_the_format_crate_strings() {
+    assert_eq!(SlotKind::theme().as_str(), spk_format::THEME_KIND_V1);
+    assert_eq!(
+        SlotKind::visualizer().as_str(),
+        spk_format::VISUALIZER_KIND_V1
+    );
+    assert_eq!(SlotKind::theme().parts(), Some(("theme", 1)));
+    assert_eq!(SlotKind::new("theme").parts(), None);
+}
+
+#[test]
+fn capabilities_match_kinds_by_type_and_major() {
+    let caps = Capabilities {
+        kinds: [("theme".into(), [1, 3].into())].into(),
+        fonts: ["inter".into()].into(),
+    };
+    assert!(caps.supports(&SlotKind::theme()));
+    assert!(caps.supports(&SlotKind::new("theme@3")));
+    assert!(!caps.supports(&SlotKind::new("theme@2")));
+    assert!(!caps.supports(&SlotKind::visualizer()));
+    assert!(!caps.supports(&SlotKind::new("theme@01")));
+    assert!(caps.has_font("inter"));
+    assert!(!caps.has_font("rubik"));
+}
+
+#[test]
+fn customization_status() {
+    pins(
+        &CustomizationStatus {
+            revision: CustomizationRevision(42),
+            slots: vec![
+                SlotStatus {
+                    slot: APPEARANCE_SLOT.into(),
+                    item: Some(ItemId::new("spiral", "theme", "sprig-dark")),
+                    state: SlotState::Shown,
+                    detail: None,
+                },
+                SlotStatus {
+                    slot: VISUALIZER_SLOT.into(),
+                    item: Some(ItemId::new("spiral", "visualizer", "wave")),
+                    state: SlotState::Failed,
+                    detail: Some("visualizer stopped by watchdog".into()),
+                },
+                SlotStatus {
+                    slot: "sounds".into(),
+                    item: None,
+                    state: SlotState::Fallback,
+                    detail: None,
+                },
+            ],
+        },
+        json!({
+            "revision": 42,
+            "slots": [
+                { "slot": "appearance", "item": "spiral.theme.sprig-dark", "state": "shown" },
+                {
+                    "slot": "visualizer",
+                    "item": "spiral.visualizer.wave",
+                    "state": "failed",
+                    "detail": "visualizer stopped by watchdog",
+                },
+                { "slot": "sounds", "state": "fallback" },
+            ],
+        }),
+    );
+    // A state from a newer client reads as unknown.
+    let read: SlotStatus =
+        serde_json::from_value(json!({ "slot": "appearance", "state": "dimmed" })).unwrap();
+    assert_eq!(read.state, SlotState::Unknown);
+}
+
+#[test]
+fn slots_are_checked_against_their_kind_limits() {
+    let response = customization();
+    let (theme, wave) = (&response.slots[0], &response.slots[1]);
+    assert_eq!(theme.check_limits(), Ok(()));
+    assert_eq!(wave.check_limits(), Ok(()));
+
+    // A theme carries no files.
+    let mut with_file = theme.clone();
+    with_file.files = wave.files.clone();
+    assert_eq!(
+        with_file.check_limits(),
+        Err(LimitError::MediaType {
+            path: "index.js".into()
+        })
+    );
+
+    let limits = SlotKind::visualizer().limits().unwrap();
+    let file = |path: &str, size: u64, media_type: &str| SlotFile {
+        path: path.into(),
+        sha256: file_hash('b'),
+        size,
+        media_type: media_type.into(),
+    };
+    let media_max = limits.max_file_bytes("video/webm").unwrap();
+    let mut big = wave.clone();
+    big.files = vec![file("assets/a.webm", media_max + 1, "video/webm")];
+    assert_eq!(
+        big.check_limits(),
+        Err(LimitError::FileTooLarge {
+            path: "assets/a.webm".into()
+        })
+    );
+    // Room for about 20 s of 1080p video.
+    big.files = vec![file("assets/clip.mp4", 24_000_000, "video/mp4")];
+    assert_eq!(big.check_limits(), Ok(()));
+    // Scripts have a cap of their own, the sandbox's: far below the media one.
+    let script_max = limits.max_file_bytes("text/javascript").unwrap();
+    assert_eq!(script_max, 512 * 1024);
+    big.files = vec![file("index.js", script_max, "text/javascript")];
+    assert_eq!(big.check_limits(), Ok(()));
+    big.files = vec![file("index.js", script_max + 1, "text/javascript")];
+    assert_eq!(
+        big.check_limits(),
+        Err(LimitError::FileTooLarge {
+            path: "index.js".into()
+        })
+    );
+    big.files = (0..=limits.max_slot_bytes / media_max)
+        .map(|i| file(&format!("assets/{i}.mp4"), media_max, "video/mp4"))
+        .collect();
+    assert_eq!(big.check_limits(), Err(LimitError::SlotTooLarge));
+    big.files = vec![file("assets/x.svg", 10, "image/svg+xml")];
+    assert!(matches!(
+        big.check_limits(),
+        Err(LimitError::MediaType { .. })
+    ));
+
+    let mut unknown = wave.clone();
+    unknown.kind = SlotKind::new("visualizer@2");
+    assert_eq!(unknown.check_limits(), Err(LimitError::UnknownKind));
 }

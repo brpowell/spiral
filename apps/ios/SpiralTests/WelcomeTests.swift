@@ -262,9 +262,28 @@ final class LaunchScreenTests: XCTestCase {
 }
 
 final class BrandTests: XCTestCase {
-    func testTheBrandFontsRegister() {
-        Brand.registerFonts(in: Bundle(for: AppModel.self))
+    func testTheThemeFontsRegister() {
+        Theme.registerFonts(in: Bundle(for: AppModel.self))
         XCTAssertNotNil(UIFont(name: "Rubik-Light", size: 17), "Sprig Dark's font, Rubik")
+        XCTAssertNotNil(UIFont(name: "Inter-Regular", size: 17))
+        XCTAssertNotNil(UIFont(name: "Outfit-Thin", size: 17))
+        for name in ["RoundedMplus1c-Medium", "RoundedMplus1c-Bold", "RoundedMplus1c-ExtraBold"] {
+            XCTAssertNotNil(UIFont(name: name, size: 17), name)
+        }
+    }
+
+    func testThemeFontsTakeTextStyleSizesAndFollowDynamicType() {
+        Theme.registerFonts(in: Bundle(for: AppModel.self))
+        let theme = Theme.builtIn
+        let standard = UITraitCollection(preferredContentSizeCategory: .large)
+        for style: UIFont.TextStyle in [.body, .headline, .footnote, .caption1] {
+            let sf = UIFont.preferredFont(forTextStyle: style, compatibleWith: standard)
+            let font = theme.uiFont(style, size: .large)
+            XCTAssertEqual(font.pointSize, sf.pointSize, accuracy: 0.01, "\(style.rawValue)")
+            XCTAssertTrue(font.familyName.hasPrefix("Rubik"), "Sprig Dark's typeface")
+            XCTAssertGreaterThan(theme.uiFont(style, size: .accessibility3).pointSize, sf.pointSize * 1.5)
+            XCTAssertLessThan(theme.uiFont(style, size: .xSmall).pointSize, sf.pointSize)
+        }
     }
 }
 

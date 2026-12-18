@@ -49,6 +49,33 @@ Android can use it through Kotlin bindings later.
     (downloaded, wanted, held, and all/some/none). `switchOnPreview()` gives the track count and
     size "Download Everything" would still download. `heldSummary()`
     counts the held files and their bytes without reading each one.
+- Customization, in its own folder: `CustomizationCache.open(dir:capabilities:)`. Swift fetches;
+  Rust checks what arrives and decides what shows.
+  - Send `capabilitiesJson(capabilities:)` as the hello's `capabilities`, with the same
+    capabilities the cache was opened with.
+  - At launch, before connecting, apply `state().slots`: each slot's `payloadJson` and its files'
+    `localPath`. A slot not there shows the built-in item.
+  - Hand the body of `GET /v1/customization` to `storeResponseJson(json:)`. The device filters it
+    again: kinds it doesn't render and files outside their kind's limits are dropped.
+  - For each of `state().missing`, call `beginDownload(sha256:)` and stream
+    `GET /v1/files/{sha256}` into it with `write(chunk:)`, then `finish()`. Download files whole:
+    the host checks the whole file again for every range request. A body past the slot's
+    declared size stops at its first extra byte, whatever `Content-Length` said, and a short body
+    or a wrong hash is refused (`fileRejected`) and deleted. `cancel()` or dropping it deletes an
+    unfinished download.
+  - `state().revision` is the latest stored. A live `customization_changed` notice with that
+    revision needs no fetch.
+  - Files are stored under `files/<sha256>` only; a slot's `path` never reaches the disk. Only
+    files the latest response or the slots on show name are kept, 512 MiB in all (`cacheFull`
+    past that).
+  - `appearance()` is the theme to show, as an `AppTheme`: never read the `appearance` slot's
+    `payloadJson` yourself. Rust checks it (it reads as `theme@1`, every colour token is `#rgb`
+    or `#rrggbb` and the required ones are there) and derives the whole `ThemePalette` with
+    `spiral-appearance`, as the desktop does. Anything else gives `builtinTheme()`, Sprig Dark.
+    A font id not in the capabilities is replaced with Rubik, and the theme still shows. Its
+    `report` says how the slot went: send it with
+    `customizationStatusJson(revision:slots:)` as `PUT /v1/devices/self/customization/status`.
+  - `themeFontIds()` lists every font id a theme may name.
 - Errors are `SpiralError`. Bad input throws and never panics.
 
 ## Building the XCFramework

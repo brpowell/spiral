@@ -265,12 +265,14 @@ final class LiveConnectionTests: XCTestCase {
     func testTheSubscriptionIsWhatTheHostReads() throws {
         // As in `libs/sync/src/live.rs`.
         let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(LiveMessage.subscribe)) as? NSDictionary
-        XCTAssertEqual(json, ["v": 1, "type": "subscribe", "types": ["plan_changed"]])
+        XCTAssertEqual(json, ["v": 1, "type": "subscribe", "types": ["plan_changed", "customization_changed"]])
     }
 
     func testReadsOnlyTheNoticesItKnows() {
         // As in `libs/sync/src/live.rs`.
         XCTAssertEqual(HostNotice(text: #"{"v":1,"type":"plan_changed"}"#), .planChanged)
+        XCTAssertEqual(
+            HostNotice(text: #"{"v":1,"type":"customization_changed","revision":4}"#), .customizationChanged)
         for text in [#"{"v":2,"type":"plan_changed"}"#, #"{"v":1,"type":"later"}"#, "hi"] {
             XCTAssertNil(HostNotice(text: text), text)
         }

@@ -3,3 +3,5 @@ DerivedData/
 xcuserdata/
 *.xcuserstate
 *.xcresult
+# Built by scripts/build-viz-runtime.sh
+/Spiral/Visualizer/VizRuntime.bundle/

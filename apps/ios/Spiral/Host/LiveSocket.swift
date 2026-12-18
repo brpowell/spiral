@@ -46,6 +46,8 @@ enum LiveMessage: Encodable, Equatable {
 enum HostNotice: String, CaseIterable, Sendable {
     /// This phone's downloads were changed on the host.
     case planChanged = "plan_changed"
+    /// What the host shows this phone (its theme) changed.
+    case customizationChanged = "customization_changed"
 
     /// Nil for a message this app doesn't know.
     init?(text: String) {

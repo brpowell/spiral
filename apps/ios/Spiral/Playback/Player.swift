@@ -18,7 +18,18 @@ final class Player {
     }
     /// Waiting for audio: starting, after a seek, or stalled.
     private(set) var isBuffering = false
+    /// Where playback is, for views. Frozen while the app is in the background,
+    /// where nothing shows it (a locked phone still drew the scrubber twice a
+    /// second), and caught up when it comes back. The lock screen's position
+    /// comes from Now Playing info, not from this.
     private(set) var elapsed: Double = 0
+    /// Where playback is, in seconds.
+    @ObservationIgnored private var playhead: Double = 0 {
+        didSet { showPlayhead() }
+    }
+    @ObservationIgnored private var inBackground = UIApplication.shared.applicationState == .background
+    /// Visualizers on screen. While there are none, the audio feeds don't analyse.
+    @ObservationIgnored private var visualizers = 0
     private(set) var duration: Double = 0
     /// Why playback stopped, until the user plays again or dismisses it.
     private(set) var failure: PlaybackFailure?
@@ -49,6 +60,8 @@ final class Player {
     private var positions: [ObjectIdentifier: Int] = [:]
     /// The queued items that play a downloaded file.
     private var localItems: Set<ObjectIdentifier> = []
+    /// Each queued item's visualizer audio.
+    private var feeds: [ObjectIdentifier: AudioFeed] = [:]
     /// Tracks whose downloaded file failed to play: they stream instead,
     /// until the next queue.
     private var streamOnly: Set<String> = []
@@ -70,6 +83,11 @@ final class Player {
     /// The cover `artTask` was started for. Updates while it's on its way
     /// don't restart it, and one that found no image isn't asked for again.
     private var artRequested: String?
+    /// The cover's own colours for visualizers, picked once when it loads.
+    private(set) var artSwatches: (hash: String, colors: [String])?
+    /// Swatches already picked, by cover hash, so a cover seen again isn't
+    /// read again.
+    private var swatchCache = SwatchCache()
     private var closed = false
 
     private static let log = Logger(subsystem: "com.spiralpowered.music", category: "playback")
@@ -107,7 +125,7 @@ final class Player {
             // After a failure or the end of the queue: start the current track
             // again from where it stopped. Only the user's tap gets here, so
             // there is never more than one try per tap.
-            load(at: failure != nil ? elapsed : 0, autoplay: true)
+            load(at: failure != nil ? playhead : 0, autoplay: true)
             return
         }
         activateSession()
@@ -140,7 +158,7 @@ final class Player {
 
     func previous() {
         guard var queue else { return }
-        switch queue.previousAction(elapsed: elapsed) {
+        switch queue.previousAction(elapsed: playhead) {
         case .restart:
             seek(to: 0)
         case .back:
@@ -152,11 +170,11 @@ final class Player {
 
     func seek(to seconds: Double) {
         guard player.currentItem != nil else {
-            elapsed = seconds
+            playhead = seconds
             return
         }
         let target = max(0, duration > 0 ? min(seconds, duration) : seconds)
-        elapsed = target
+        playhead = target
         player.seek(to: CMTime(seconds: target, preferredTimescale: 600)) { @Sendable [weak self] _ in
             Task { @MainActor in self?.updateNowPlaying() }
         }
@@ -197,7 +215,7 @@ final class Player {
         loading?.cancel()
         stopItems()
         failure = nil
-        elapsed = seconds
+        playhead = seconds
         duration = queue.current.durationSeconds ?? 0
         isBuffering = autoplay
         isPlaying = autoplay
@@ -317,7 +335,38 @@ final class Player {
             let error = item.error.map { String(describing: $0) } ?? "unknown"
             Task { @MainActor in self?.itemFailed(id, error: error) }
         }
+        tapAudio(of: item, asset: asset)
         player.insert(item, after: nil)
+    }
+
+    /// Feeds the visualizer from `item`'s decoded audio. The mix can only be
+    /// set once the asset knows its audio track.
+    private func tapAudio(of item: AVPlayerItem, asset: AVURLAsset) {
+        let feed = AudioFeed()
+        feed.setAnalysing(visualizers > 0)
+        feeds[ObjectIdentifier(item)] = feed
+        Task { @MainActor in
+            guard let track = try? await asset.loadTracks(withMediaType: .audio).first else { return }
+            item.audioMix = feed.mix(for: track)
+        }
+    }
+
+    /// A visualizer came on screen (`true`) or left it. Each call to show one
+    /// is matched by one to hide it.
+    func visualizerShown(_ shown: Bool) {
+        let was = visualizers > 0
+        visualizers = max(0, visualizers + (shown ? 1 : -1))
+        guard was != (visualizers > 0) else { return }
+        for feed in feeds.values { feed.setAnalysing(visualizers > 0) }
+    }
+
+    /// The analyser frame to draw now, and whether music is playing. Nil
+    /// bytes when nothing has been analysed for this moment.
+    func visualizerFrame() -> (bytes: Data?, playing: Bool) {
+        guard let item = player.currentItem, let feed = feeds[ObjectIdentifier(item)] else { return (nil, false) }
+        let time = item.currentTime().seconds
+        guard time.isFinite else { return (nil, isPlaying) }
+        return (feed.frame(at: time), isPlaying)
     }
 
     /// Empties the player and lets go of the loader, which cancels its requests.
@@ -327,6 +376,7 @@ final class Player {
         positions.removeAll()
         itemObservations.removeAll()
         localItems.removeAll()
+        feeds.removeAll()
         preparing = nil
         if let loader {
             let streams = loader.loader
@@ -355,7 +405,7 @@ final class Player {
         if position != queue.position {
             queue.move(to: position)
             self.queue = queue
-            elapsed = 0
+            playhead = 0
             duration = queue.current.durationSeconds ?? 0
         }
         // Forget items the player has moved past.
@@ -363,6 +413,7 @@ final class Player {
         positions = positions.filter { live.contains($0.key) }
         itemObservations = itemObservations.filter { live.contains($0.key) }
         localItems.formIntersection(live)
+        feeds = feeds.filter { live.contains($0.key) }
         queueNext()
         updateNowPlaying()
     }
@@ -371,9 +422,10 @@ final class Player {
         positions.removeAll()
         itemObservations.removeAll()
         localItems.removeAll()
+        feeds.removeAll()
         isPlaying = false
         isBuffering = false
-        elapsed = 0
+        playhead = 0
         updateNowPlaying()
         onEnded?()
     }
@@ -415,7 +467,7 @@ final class Player {
             Self.log.error("downloaded file failed, streaming: \(error, privacy: .public)")
             streamOnly.insert(trackId)
             if position == queue.position {
-                load(at: elapsed, autoplay: isPlaying)
+                load(at: playhead, autoplay: isPlaying)
             } else if let item = player.items().first(where: { ObjectIdentifier($0) == id }) {
                 player.remove(item)
                 positions[id] = nil
@@ -434,9 +486,9 @@ final class Player {
     /// Stops cleanly and shows why. The queue stays, so play tries again.
     private func fail(_ failure: PlaybackFailure) {
         loading?.cancel()
-        let at = elapsed
+        let at = playhead
         stopItems()
-        elapsed = at
+        playhead = at
         isPlaying = false
         isBuffering = false
         self.failure = failure
@@ -464,7 +516,13 @@ final class Player {
 
     private func tick(_ time: CMTime) {
         guard player.currentItem != nil else { return }
-        if time.seconds.isFinite { elapsed = time.seconds }
+        if time.seconds.isFinite {
+            playhead = time.seconds
+            // Nothing draws the current item's frames, which would drop the old audio.
+            if visualizers == 0, let item = player.currentItem {
+                feeds[ObjectIdentifier(item)]?.played(to: time.seconds)
+            }
+        }
         if let seconds = player.currentItem?.duration.seconds, seconds.isFinite, seconds > 0, seconds != duration {
             duration = seconds
             updateNowPlaying()
@@ -491,8 +549,25 @@ final class Player {
         updateNowPlaying()
     }
 
+    private func showPlayhead() {
+        if !inBackground, elapsed != playhead { elapsed = playhead }
+    }
+
     private func observeSession() {
         let center = NotificationCenter.default
+        notificationTokens.append(center.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.inBackground = true }
+        })
+        notificationTokens.append(center.addObserver(
+            forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.inBackground = false
+                self?.showPlayhead()
+            }
+        })
         notificationTokens.append(center.addObserver(
             forName: AVAudioSession.interruptionNotification, object: nil, queue: .main
         ) { [weak self] note in
@@ -596,7 +671,7 @@ final class Player {
             MPMediaItemPropertyArtist: DisplayName.artist(track.artist),
             MPMediaItemPropertyAlbumTitle: DisplayName.album(track.album),
             MPMediaItemPropertyPlaybackDuration: duration,
-            MPNowPlayingInfoPropertyElapsedPlaybackTime: elapsed,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: playhead,
             MPNowPlayingInfoPropertyPlaybackRate: isPlaying && !isBuffering ? 1.0 : 0.0,
             MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
         ]
@@ -630,6 +705,78 @@ final class Player {
             let art = Self.artwork(image)
             nowPlayingArt = (hash, art)
             if current.flatMap(artworkHash) == hash { updateNowPlaying() }
+            if let colors = swatchCache[hash] {
+                artSwatches = (hash, colors)
+                return
+            }
+            let colors = await Task.detached(priority: .utility) { Self.swatches(of: image) }.value
+            guard !Task.isCancelled else { return }
+            swatchCache[hash] = colors
+            artSwatches = (hash, colors)
+        }
+    }
+
+    /// The current track's cover colours for visualizers; empty while its
+    /// cover loads, and when it has none or none usable.
+    var currentArtSwatches: [String] {
+        guard let art = artSwatches, current.flatMap(artworkHash) == art.hash else { return [] }
+        return art.colors
+    }
+
+    /// The cover's swatches, from a copy of it drawn at most 128 px on its
+    /// longest side (64 KB, the size `spiral_appearance` samples at), so a
+    /// large cover is never quantized whole. Runs off the main actor.
+    nonisolated static func swatches(of image: UIImage) -> [String] {
+        guard let cg = image.cgImage, cg.width > 0, cg.height > 0 else { return [] }
+        // spiral_appearance's ART_SAMPLE_SIDE: anything larger it samples down.
+        let side = 128.0
+        let scale = min(1, side / Double(max(cg.width, cg.height)))
+        let width = max(1, Int((Double(cg.width) * scale).rounded()))
+        let height = max(1, Int((Double(cg.height) * scale).rounded()))
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
+            guard let context = CGContext(
+                data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                bytesPerRow: width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            else { return false }
+            context.interpolationQuality = .medium
+            context.draw(cg, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        guard drawn else { return [] }
+        // CoreGraphics premultiplies; the swatches are picked from straight colour.
+        for at in stride(from: 0, to: pixels.count, by: 4) {
+            let alpha = Int(pixels[at + 3])
+            guard alpha > 0, alpha < 255 else { continue }
+            for channel in 0..<3 {
+                pixels[at + channel] = UInt8(min(255, (Int(pixels[at + channel]) * 255 + alpha / 2) / alpha))
+            }
+        }
+        return visualizerArtSwatches(rgba: Data(pixels), width: UInt32(width), height: UInt32(height))
+    }
+}
+
+/// Cover swatches by art hash, for the last `limit` covers picked.
+struct SwatchCache {
+    let limit: Int
+    private var colors: [String: [String]] = [:]
+    private var order: [String] = []
+
+    init(limit: Int = 64) {
+        self.limit = max(1, limit)
+    }
+
+    subscript(hash: String) -> [String]? {
+        get { colors[hash] }
+        set {
+            guard let newValue else {
+                colors[hash] = nil
+                order.removeAll { $0 == hash }
+                return
+            }
+            if colors.updateValue(newValue, forKey: hash) == nil { order.append(hash) }
+            while order.count > limit { colors[order.removeFirst()] = nil }
         }
     }
 }

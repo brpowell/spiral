@@ -10,11 +10,13 @@ struct PairingView: View {
     var welcome: WelcomeFlow?
     @State private var pasted = ""
     @State private var scanning = false
+    @Environment(\.theme) private var theme
 
     var body: some View {
         NavigationStack {
             Form {
-                Section("Status") {
+              Group {
+                Section {
                     status
                     if let saved = model.saved {
                         LabeledContent("Host", value: saved.hostName)
@@ -22,8 +24,10 @@ struct PairingView: View {
                             + " : \(saved.addresses.port)")
                         LabeledContent("Device id", value: saved.deviceId)
                     } else {
-                        Text("Not paired").foregroundStyle(.secondary)
+                        Text("Not paired").foregroundStyle(theme.textSecondary)
                     }
+                } header: {
+                    RowsHeader("Status")
                 }
 
                 if let session {
@@ -31,7 +35,7 @@ struct PairingView: View {
                     DownloadsSection(downloads: session.downloadsModel)
                 }
 
-                Section("Code") {
+                Section {
                     TextField("Device name", text: $model.deviceName)
                         .accessibilityIdentifier("deviceName")
                     Button("Scan a code") { scanning = true }
@@ -46,6 +50,7 @@ struct PairingView: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .font(.system(.footnote, design: .monospaced))
+                        .foregroundStyle(theme.text)
                         .accessibilityIdentifier("codeField")
                     Button("Use pasted code") {
                         use(pasted)
@@ -53,6 +58,8 @@ struct PairingView: View {
                     }
                         .disabled(model.isBusy || pasted.isEmpty)
                         .accessibilityIdentifier("useCode")
+                } header: {
+                    RowsHeader("Code")
                 }
 
                 if model.saved != nil {
@@ -72,21 +79,26 @@ struct PairingView: View {
                         }
                         .accessibilityIdentifier("showWelcome")
                     } header: {
-                        Text(verbatim: "Developer")
+                        RowsHeader(verbatim: "Developer")
                     } footer: {
-                        Text(verbatim: "Plays the first-run welcome from the start. Keeps the pairing. Launch with -SpiralShowWelcome to show it on launch.")
+                        RowsHeader(verbatim: "Plays the first-run welcome from the start. Keeps the pairing. Launch with -SpiralShowWelcome to show it on launch.")
                     }
                 }
                 #endif
 
-                Section("Log") {
+                Section {
                     ForEach(Array(model.log.enumerated().reversed()), id: \.offset) { _, line in
                         Text(line)
                             .font(.system(.caption, design: .monospaced))
                             .textSelection(.enabled)
                     }
+                } header: {
+                    RowsHeader("Log")
                 }
+              }
+              .themedRows()
             }
+            .themedPage()
             .navigationTitle(model.saved == nil ? "Spiral" : "Computer")
         }
         .sheet(isPresented: $scanning) {
@@ -113,15 +125,15 @@ struct PairingView: View {
             VStack(alignment: .leading, spacing: 8) {
                 HStack { ProgressView(); Text(text).bold() }
                 Text(code.map(String.init).joined(separator: " "))
-                    .font(.system(size: 34, weight: .semibold, design: .monospaced))
+                    .font(.system(.largeTitle, design: .monospaced, weight: .semibold))
                     .frame(maxWidth: .infinity)
                     .accessibilityLabel("Code: \(code.map(String.init).joined(separator: " "))")
                     .accessibilityIdentifier("checkCode")
             }
         case .succeeded(let text):
-            Label(text, systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+            Label(text, systemImage: "checkmark.circle.fill").foregroundStyle(theme.success)
         case .failed(let text):
-            Label(text, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red)
+            Label(text, systemImage: "exclamationmark.triangle.fill").foregroundStyle(theme.danger)
         }
     }
 

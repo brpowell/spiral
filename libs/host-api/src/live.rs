@@ -7,7 +7,7 @@ use crate::presence::PresenceHold;
 use crate::sync_progress::SyncReporter;
 use axum::extract::ws::{close_code, CloseFrame, Message};
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
-use spiral_sync::{DeviceMessage, HostMessage};
+use spiral_sync::{CustomizationRevision, DeviceMessage, HostMessage};
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::Display;
 use std::future::Future;
@@ -82,17 +82,47 @@ impl PlanEdits {
     }
 }
 
+/// The host's customization revisions, since the channel opened.
+pub(crate) struct CustomizationChanges {
+    revisions: Option<watch::Receiver<CustomizationRevision>>,
+}
+
+impl CustomizationChanges {
+    /// From the current revision on. `None` for a host without
+    /// customization, which never changes.
+    pub(crate) fn new(revisions: Option<watch::Receiver<CustomizationRevision>>) -> Self {
+        let revisions = revisions.map(|mut revisions| {
+            revisions.mark_unchanged();
+            revisions
+        });
+        CustomizationChanges { revisions }
+    }
+
+    /// Returns the next revision, or at once the latest if there was one
+    /// since the last call. Never once the source is gone.
+    async fn changed(&mut self) -> CustomizationRevision {
+        if let Some(revisions) = &mut self.revisions {
+            if revisions.changed().await.is_ok() {
+                return *revisions.borrow_and_update();
+            }
+            self.revisions = None;
+        }
+        std::future::pending().await
+    }
+}
+
 /// Runs a device's channel until either end closes it, with `hold` keeping
 /// the device connected meanwhile. `presence` is a subscription taken before
 /// `hold`, so a revoke in between isn't missed. What the device says of its
-/// syncs goes to `sync`, and it is told of each of `plan`'s edits if it
-/// subscribed to them.
+/// syncs goes to `sync`, and it is told of each of `plan`'s edits and each
+/// new `customization` revision if it subscribed to them.
 pub(crate) async fn run<S, E>(
     mut socket: S,
     hold: PresenceHold,
     mut presence: watch::Receiver<BTreeSet<String>>,
     sync: SyncReporter,
     mut plan: PlanEdits,
+    mut customization: CustomizationChanges,
     stopping: impl Future<Output = ()>,
 ) where
     S: Stream<Item = Result<Message, E>> + Sink<Message, Error = E> + Unpin,
@@ -135,6 +165,13 @@ pub(crate) async fn run<S, E>(
             }
             () = plan.edited(), if subscribed.contains(HostMessage::PlanChanged.kind()) => {
                 let notice = socket.send(Message::Text(HostMessage::PlanChanged.to_text().into()));
+                let _ = tokio::time::timeout(SEND_TIMEOUT, notice).await;
+            }
+            revision = customization.changed(),
+                if subscribed.contains(HostMessage::CUSTOMIZATION_CHANGED) =>
+            {
+                let message = HostMessage::CustomizationChanged { revision };
+                let notice = socket.send(Message::Text(message.to_text().into()));
                 let _ = tokio::time::timeout(SEND_TIMEOUT, notice).await;
             }
             changed = presence.changed() => if changed.is_err() {
@@ -253,6 +290,15 @@ mod tests {
             progress: &SyncProgress,
             plans: &watch::Sender<HashMap<String, u64>>,
         ) -> Device {
+            Device::connect_with(presence, progress, plans, None)
+        }
+
+        fn connect_with(
+            presence: &DevicePresence,
+            progress: &SyncProgress,
+            plans: &watch::Sender<HashMap<String, u64>>,
+            revisions: Option<watch::Receiver<CustomizationRevision>>,
+        ) -> Device {
             presence.touch("phone");
             let changes = presence.subscribe();
             let hold = presence.hold("phone");
@@ -266,6 +312,7 @@ mod tests {
                 changes,
                 sync,
                 PlanEdits::new(plans.subscribe(), "phone".into()),
+                CustomizationChanges::new(revisions),
                 async {
                     let _ = stopped.await;
                 },
@@ -512,6 +559,63 @@ mod tests {
         edit("phone");
         settle().await;
         assert_eq!(told(&mut phone), [HostMessage::PlanChanged.to_text()]);
+        assert!(connected(&presence));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_subscriber_is_told_of_new_customization_revisions() {
+        let presence = DevicePresence::default();
+        let revisions = watch::Sender::new(CustomizationRevision(7));
+        let mut phone = Device::connect_with(
+            &presence,
+            &SyncProgress::default(),
+            &no_edits(),
+            Some(revisions.subscribe()),
+        );
+        let told = |phone: &mut Device| {
+            let mut texts = Vec::new();
+            while let Ok(message) = phone.from_host.try_recv() {
+                if let Message::Text(text) = message {
+                    texts.push(text.to_string());
+                }
+            }
+            texts
+        };
+        let notice = |revision| {
+            HostMessage::CustomizationChanged {
+                revision: CustomizationRevision(revision),
+            }
+            .to_text()
+        };
+
+        // The revision it connected at is no news.
+        let subscribe = r#"{"v":1,"type":"subscribe","types":["customization_changed"]}"#;
+        phone.send(Message::Text(subscribe.into()));
+        settle().await;
+        assert!(told(&mut phone).is_empty());
+
+        // Changes close together need one notice, with the latest revision.
+        revisions.send_replace(CustomizationRevision(8));
+        revisions.send_replace(CustomizationRevision(9));
+        settle().await;
+        assert_eq!(told(&mut phone), [notice(9)]);
+
+        // A change while unsubscribed waits for the next subscription.
+        phone.send(Message::Text(
+            r#"{"v":1,"type":"subscribe","types":[]}"#.into(),
+        ));
+        settle().await;
+        revisions.send_replace(CustomizationRevision(10));
+        settle().await;
+        assert!(told(&mut phone).is_empty());
+        phone.send(Message::Text(subscribe.into()));
+        settle().await;
+        assert_eq!(told(&mut phone), [notice(10)]);
+
+        // A source that goes away leaves the channel open.
+        drop(revisions);
+        settle().await;
+        assert!(told(&mut phone).is_empty());
         assert!(connected(&presence));
     }
 

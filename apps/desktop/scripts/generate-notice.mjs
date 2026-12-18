@@ -39,6 +39,10 @@ const uiOutPath = path.join(root, "src/assets/licenses/third-party.json");
 const templatesDir = path.join(__dirname, "license-templates");
 const overridesPath = path.join(__dirname, "license-overrides.json");
 const fdkNoticePath = path.join(root, "src/assets/licenses/FDK-AAC-NOTICE.txt");
+const nodeVibrantNoticePath = path.join(
+  root,
+  "src/assets/licenses/NODE-VIBRANT-MIT-NOTICE.txt",
+);
 const twemojiNoticePath = path.join(
   root,
   "src/assets/licenses/TWEMOJI-CC-BY-NOTICE.txt",
@@ -58,6 +62,8 @@ const IGNORE_PACKAGES = [
   "@spiral/*",
   "cargo:Spiral",
   "spk-format",
+  "cargo:spiral-analyser",
+  "cargo:spiral-appearance",
   "cargo:spiral-grouping",
   "cargo:spiral-host-api",
   "cargo:spiral-sync",
@@ -481,6 +487,40 @@ function addTwemojiGroup(groups) {
   );
 }
 
+/**
+ * The cover colour picker in `libs/appearance` (src/art.rs) is a port of
+ * node-vibrant's quantizer and swatch generator. It is our crate, so it is
+ * ignored above, but the port carries node-vibrant's MIT notice, which must
+ * ship with the app. Listed as an `asset`: source we include, not a package.
+ * @param {import("./lib/license-bundle.mjs").LicenseGroup[]} groups
+ */
+function addNodeVibrantGroup(groups) {
+  groups.push({
+    id: "node-vibrant-mit",
+    title: "MIT License (node-vibrant, ported in spiral-appearance)",
+    kind: "license",
+    text: fs.readFileSync(nodeVibrantNoticePath, "utf8").trim(),
+    packages: [
+      {
+        name: "node-vibrant",
+        version: "4.0.4",
+        ecosystem: "asset",
+        copyright: [
+          "Copyright (c) 2015 Jari Zwarts",
+          "Copyright (c) 2015 AKFish",
+        ],
+        synthesized: false,
+      },
+    ],
+  });
+  groups.sort(
+    (a, b) =>
+      (a.kind === b.kind ? 0 : a.kind === "license" ? -1 : 1) ||
+      b.packages.length - a.packages.length ||
+      a.title.localeCompare(b.title),
+  );
+}
+
 function main() {
   const { check } = parseArgs(process.argv.slice(2));
   const packages = dedupe([
@@ -499,6 +539,7 @@ function main() {
   const { groups, unresolved } = buildGroups(packages, loadTemplates());
   addFdkGroup(groups, packages);
   addTwemojiGroup(groups);
+  addNodeVibrantGroup(groups);
   if (unresolved.length > 0) {
     console.error(
       `Could not find a license text for ${unresolved.length} package(s):\n`,

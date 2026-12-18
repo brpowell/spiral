@@ -3,23 +3,9 @@ import type { SkinBindPath } from "@/types/skin";
 import type { VisualizerRemoteFrame } from "@/lib/visualizer/visualizerDataBridge";
 import type { VisualizerScene } from "@/types/visualizer";
 import type { VizScene } from "./scene/types";
-import type { VizFrameTrack } from "./vizTrack";
+import type { VizFrameTheme, VizFrameTrack } from "@spiral/viz-runtime";
 
-/**
- * Active theme, as a draw module sees it.
- * This is the display name and resolved tokens only — not the pack's theme record.
- */
-export interface VizFrameTheme {
-  /** Display name, such as `"Obsidian"` or `"Sprig"`. */
-  name: string;
-  /**
-   * Resolved CSS tokens for the active theme.
-   * Color values are CSS colors (`color-bg`, `color-text-primary`, `color-accent`,
-   * `color-danger`, and the `color-alert-*` keys). `font-ui` is a font stack.
-   * Other theme tokens may be present.
-   */
-  tokens: Record<string, string>;
-}
+export type { VizFrameTheme };
 
 export type { VisualizerScene } from "@/types/visualizer";
 

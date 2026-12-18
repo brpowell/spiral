@@ -4,9 +4,15 @@ on:
   pull_request:
     paths: &paths
       - "libs/grouping/**"
+      - "libs/appearance/**"
+      - "libs/analyser/**"
+      # The appearance spec has a case per built-in theme and checks none is missing.
+      - "apps/desktop/src-tauri/packs/builtin/themes/**"
       - "libs/ffi/**"
       - "libs/sync/**"
       - "libs/host-api/**"
+      # spiral-sync takes item ids and kind strings from it.
+      - "libs/spk-format/**"
       # The host_db tests run against a fixture of this schema. Desktop CI checks the fixture
       # still matches; this reruns the sync tests when the migrations change.
       - "apps/desktop/src-tauri/src/db_migrations.rs"
@@ -36,13 +42,13 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: sync
-      - run: cargo fmt -p spiral-grouping -p spiral-sync -p spiral-host-api -p spiral-ffi -- --check
-      - run: cargo clippy -p spiral-grouping -p spiral-sync -p spiral-host-api -p spiral-ffi --all-targets -- -D warnings
-      - run: cargo clippy -p spiral-grouping -p spiral-sync -p spiral-host-api -p spiral-ffi --all-targets --all-features -- -D warnings
+      - run: cargo fmt -p spiral-grouping -p spiral-appearance -p spiral-analyser -p spiral-sync -p spiral-host-api -p spiral-ffi -- --check
+      - run: cargo clippy -p spiral-grouping -p spiral-appearance -p spiral-analyser -p spiral-sync -p spiral-host-api -p spiral-ffi --all-targets -- -D warnings
+      - run: cargo clippy -p spiral-grouping -p spiral-appearance -p spiral-analyser -p spiral-sync -p spiral-host-api -p spiral-ffi --all-targets --all-features -- -D warnings
       # What a client links: the replica without the host readers.
       - run: cargo clippy -p spiral-sync --all-targets --features client -- -D warnings
-      - run: cargo test -p spiral-grouping -p spiral-sync -p spiral-host-api -p spiral-ffi
-      - run: cargo test -p spiral-grouping -p spiral-sync -p spiral-host-api -p spiral-ffi --all-features
+      - run: cargo test -p spiral-grouping -p spiral-appearance -p spiral-analyser -p spiral-sync -p spiral-host-api -p spiral-ffi
+      - run: cargo test -p spiral-grouping -p spiral-appearance -p spiral-analyser -p spiral-sync -p spiral-host-api -p spiral-ffi --all-features
       - run: cargo test -p spiral-sync --features client
       # Advertising goes through the OS's mDNS responder; no in-process responder may come back.
       - name: No in-process mDNS responder
@@ -56,5 +62,12 @@ jobs:
         run: |
           if cargo tree -p spiral-ffi -e features --target all | grep -q 'spiral-sync feature "host"'; then
             echo "spiral-ffi pulls in spiral-sync's host feature" >&2
+            exit 1
+          fi
+      # Devices never open packs: spk-format's archive code stays out of the bindings.
+      - name: No pack archives in spiral-ffi
+        run: |
+          if cargo tree -p spiral-ffi -e normal --target all | grep -qE ' (zip|walkdir) v'; then
+            echo "spiral-ffi pulls in spk-format's archive feature" >&2
             exit 1
           fi

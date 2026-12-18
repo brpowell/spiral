@@ -8,6 +8,7 @@
 pub mod export;
 pub mod install;
 pub mod library_watch;
+pub(crate) mod links;
 pub mod manage;
 mod paths;
 pub mod registry;

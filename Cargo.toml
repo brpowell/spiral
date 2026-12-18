@@ -3,6 +3,8 @@ resolver = "2"
 members = [
   "libs/spk-format",
   "libs/grouping",
+  "libs/appearance",
+  "libs/analyser",
   "libs/sync",
   "libs/ffi",
   "libs/host-api",

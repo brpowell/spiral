@@ -8,6 +8,7 @@ struct MiniPlayer: View {
     let player: Player
     let library: LibraryModel
     let open: () -> Void
+    @Environment(\.theme) private var theme
 
     var body: some View {
         if let track = player.current {
@@ -20,12 +21,12 @@ struct MiniPlayer: View {
                             Text(track.title).lineLimit(1)
                             if player.failure != nil {
                                 Text("Playback stopped")
-                                    .font(.footnote)
-                                    .foregroundStyle(.orange)
+                                    .themeFont(.footnote)
+                                    .foregroundStyle(theme.warning)
                             } else {
                                 Text(DisplayName.artist(track.artist))
-                                    .font(.footnote)
-                                    .foregroundStyle(.secondary)
+                                    .themeFont(.footnote)
+                                    .foregroundStyle(theme.textSecondary)
                                     .lineLimit(1)
                             }
                         }
@@ -44,9 +45,10 @@ struct MiniPlayer: View {
             }
             .padding(.horizontal)
             .padding(.vertical, 8)
-            .background(.bar)
-            .overlay(alignment: .top) { Divider() }
-            .tint(.primary)
+            .foregroundStyle(theme.text)
+            .background(theme.surface)
+            .overlay(alignment: .top) { theme.border.frame(height: 1) }
+            .tint(theme.text)
             .accessibilityIdentifier("miniPlayer")
         }
     }
@@ -74,39 +76,60 @@ struct PlayPauseButton: View {
 struct NowPlayingView: View {
     let player: Player
     let library: LibraryModel
+    let customization: Customization
     let hostName: String
+    @Environment(\.theme) private var theme
     @Environment(\.dismiss) private var dismiss
+    /// The visualizer in place of the cover.
+    @AppStorage("nowPlaying.visualizer") private var showsVisualizer = false
     /// The scrubber's position while it's being dragged.
     @State private var scrubbing: Double?
 
     var body: some View {
         VStack(spacing: 24) {
             Capsule()
-                .fill(.secondary)
+                .fill(theme.textMuted)
                 .frame(width: 36, height: 5)
                 .padding(.top, 8)
             if let track = player.current {
-                ArtworkImage(hash: library.artwork(for: track), size: .large)
-                    .aspectRatio(1, contentMode: .fit)
-                    .frame(maxWidth: 360)
-                    .shadow(radius: 12, y: 6)
+                Group {
+                    if showsVisualizer {
+                        VisualizerView(player: player, customization: customization)
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                            .accessibilityLabel(Text("Visualizer"))
+                            .accessibilityIdentifier("visualizer")
+                    } else {
+                        ArtworkImage(hash: library.artwork(for: track), size: .large)
+                            .shadow(radius: 12, y: 6)
+                    }
+                }
+                .aspectRatio(1, contentMode: .fit)
+                .frame(maxWidth: 360)
                 VStack(spacing: 4) {
-                    Text(track.title).font(.title3.bold()).lineLimit(2)
+                    Text(track.title).themeFont(.title3, weight: 600).lineLimit(2)
                     Text("\(DisplayName.artist(track.artist)) · \(DisplayName.album(track.album))")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(theme.textSecondary)
                         .lineLimit(1)
                 }
                 .multilineTextAlignment(.center)
                 if let failure = player.failure {
                     Label(failure.message(host: hostName), systemImage: "exclamationmark.triangle")
-                        .font(.footnote)
-                        .foregroundStyle(.orange)
+                        .themeFont(.footnote)
+                        .foregroundStyle(theme.warning)
                         .accessibilityIdentifier("playbackFailure")
                 }
                 scrubber
                 controls
-                AirPlayButton()
-                    .frame(width: 44, height: 44)
+                HStack(spacing: 40) {
+                    Button { showsVisualizer.toggle() } label: {
+                        Image(systemName: showsVisualizer ? "waveform.circle.fill" : "waveform.circle")
+                            .font(.title2)
+                    }
+                    .accessibilityLabel(Text(showsVisualizer ? "Show Cover" : "Show Visualizer"))
+                    .accessibilityIdentifier("visualizerToggle")
+                    AirPlayButton(color: theme.text, activeColor: theme.accent)
+                        .frame(width: 44, height: 44)
+                }
             } else {
                 Spacer()
                 ContentUnavailableView("Nothing Playing", systemImage: "music.note")
@@ -114,7 +137,9 @@ struct NowPlayingView: View {
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 24)
-        .tint(.primary)
+        .foregroundStyle(theme.text)
+        .tint(theme.text)
+        .presentationBackground(theme.pageFill)
         .presentationDragIndicator(.hidden)
     }
 
@@ -138,8 +163,9 @@ struct NowPlayingView: View {
                 Spacer()
                 Text(verbatim: "-" + Self.time(max(duration - position, 0)))
             }
-            .font(.caption.monospacedDigit())
-            .foregroundStyle(.secondary)
+            .themeFont(.caption1)
+            .monospacedDigit()
+            .foregroundStyle(theme.textSecondary)
         }
     }
 
@@ -165,15 +191,21 @@ struct NowPlayingView: View {
 
 /// The system's AirPlay and output picker.
 struct AirPlayButton: UIViewRepresentable {
+    /// The icon, and the icon while playing elsewhere.
+    let color: Color
+    let activeColor: Color
+
     func makeUIView(context: Context) -> AVRoutePickerView {
         let view = AVRoutePickerView()
         view.prioritizesVideoDevices = false
-        view.tintColor = .label
-        view.activeTintColor = .tintColor
+        updateUIView(view, context: context)
         return view
     }
 
-    func updateUIView(_ view: AVRoutePickerView, context: Context) {}
+    func updateUIView(_ view: AVRoutePickerView, context: Context) {
+        view.tintColor = UIColor(color)
+        view.activeTintColor = UIColor(activeColor)
+    }
 }
 
 /// Play and Shuffle for a whole list, above its tracks.

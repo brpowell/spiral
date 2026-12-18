@@ -13,7 +13,14 @@
     "isolatedModules": true,
     "noEmit": true,
     "jsx": "react-jsx",
-    "paths": { "@/*": ["./src/*"] },
+    "paths": {
+      "@/*": ["./src/*"],
+      "@spiral/viz-runtime": ["../../libs/viz-runtime/src/index.ts"],
+      "@spiral/viz-runtime/*": ["../../libs/viz-runtime/src/*"],
+      "three": ["./node_modules/@types/three"],
+      "acorn": ["./node_modules/acorn"],
+      "vitest": ["./node_modules/vitest"]
+    },
 
     /* Linting */
     "strict": true,
@@ -21,6 +28,6 @@
     "noUnusedParameters": true,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["src"],
+  "include": ["src", "../../libs/viz-runtime/src"],
   "references": [{ "path": "./tsconfig.node.json" }]
 }

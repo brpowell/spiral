@@ -50,6 +50,8 @@ dependencies = [
  "sha2 0.10.9",
  "socket2",
  "souvlaki",
+ "spiral-analyser",
+ "spiral-appearance",
  "spiral-grouping",
  "spiral-host-api",
  "spiral-sync",
@@ -63,8 +65,10 @@ dependencies = [
  "tauri-plugin-process",
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
+ "tempfile",
  "tiny_http",
  "tokio",
+ "tower",
  "trash",
  "unicode-normalization",
  "uuid",
@@ -5959,12 +5963,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "spiral-analyser"
+version = "0.1.0"
+
+[[package]]
+name = "spiral-appearance"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "spiral-ffi"
 version = "0.1.0"
 dependencies = [
+ "serde",
  "serde_json",
+ "spiral-analyser",
+ "spiral-appearance",
  "spiral-grouping",
  "spiral-sync",
+ "spk-format",
  "tempfile",
  "thiserror 2.0.20",
  "uniffi",
@@ -6025,6 +6046,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "spk-format",
  "tempfile",
  "unicode-general-category",
  "unicode-normalization",

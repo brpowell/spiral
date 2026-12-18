@@ -13,6 +13,9 @@ final class AppModel {
     private(set) var removed = false
     private(set) var openError: String?
 
+    /// The theme to draw in: the paired computer's, else the built-in one.
+    var theme: Theme { session?.customization.theme ?? .builtIn }
+
     private let files: ReplicaFiles
     /// The app is on screen, so its session keeps the live channel open.
     private var isForeground = false
@@ -98,6 +101,7 @@ final class AppModel {
         removed = false
         files.delete()
         ArtworkStore.deleteAll()
+        Customization.deleteAll()
         BackgroundDownloads.shared.onEvent = nil
         BackgroundDownloads.shared.onProgress = nil
         let previous = downloadsCleanup
