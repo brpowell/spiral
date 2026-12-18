@@ -18,6 +18,7 @@ import {
   describeDevicesCommandError,
   describePairingCloseReason,
   formatCountdown,
+  isLibraryHostError,
   pairingCloseTone,
   type PairingCloseTone,
 } from "@/lib/devices/libraryHost";
@@ -27,6 +28,7 @@ import {
   listPairedDevices,
   openPairingWindow,
   PAIRING_REQUEST_EVENT,
+  setLibraryHostEnabled,
   PAIRING_WINDOW_EVENT,
 } from "@/lib/tauri";
 import type {
@@ -50,6 +52,7 @@ import {
   IconClock,
   IconErrorAlert,
   IconInfo,
+  IconSmartphone,
   IconWarning,
 } from "@/components/icons";
 import { MODAL_ENTER_MS } from "@/lib/ui/motion";
@@ -61,6 +64,8 @@ import "./ConnectDeviceDialog.css";
 type Phase =
   | { kind: "opening" }
   | { kind: "failed"; message: string }
+  /** Devices aren't allowed to connect: offer to allow them. */
+  | { kind: "hostOff"; enabling: boolean }
   | { kind: "open"; invite: PairingInvite }
   /** Answered; waiting for the host to finish. The check code stays up. */
   | { kind: "answered"; code: string }
@@ -194,11 +199,36 @@ export function ConnectDeviceDialog({
       generationRef.current = invite.generation;
       setPhase({ kind: "open", invite });
     } catch (err) {
+      if (attempt !== attemptRef.current) return;
+      if (isLibraryHostError(err) && err.kind === "notRunning") {
+        setPhase({ kind: "hostOff", enabling: false });
+        return;
+      }
+      setPhase({ kind: "failed", message: describeDevicesCommandError(err) });
+    }
+  }, []);
+
+  /** Turns on "Allow devices…" from the dialog, then makes a code. */
+  const allowDevices = useCallback(async () => {
+    const attempt = attemptRef.current;
+    setPhase({ kind: "hostOff", enabling: true });
+    try {
+      const status = await setLibraryHostEnabled(true);
+      if (attempt !== attemptRef.current) return;
+      if (status.error) {
+        setPhase({
+          kind: "failed",
+          message: describeDevicesCommandError(status.error),
+        });
+        return;
+      }
+      await start();
+    } catch (err) {
       if (attempt === attemptRef.current) {
         setPhase({ kind: "failed", message: describeDevicesCommandError(err) });
       }
     }
-  }, []);
+  }, [start]);
 
   const startRef = useRef(start);
   startRef.current = start;
@@ -411,7 +441,7 @@ export function ConnectDeviceDialog({
               <ApproveStep phase={phase} request={request} now={now} />
             </ol>
           ) : (
-            <PhaseResult phase={phase} />
+            <PhaseResult phase={phase} onAllowDevices={allowDevices} />
           )}
         </div>
       </ModalBody>
@@ -642,8 +672,33 @@ function CheckCode({ code }: { code: string | null }) {
 }
 
 /** The window couldn't open, or closed without pairing. */
-function PhaseResult({ phase }: { phase: Phase }) {
+function PhaseResult({
+  phase,
+  onAllowDevices,
+}: {
+  phase: Phase;
+  onAllowDevices: () => void;
+}) {
+  const { t } = useTranslation("dialogs");
   switch (phase.kind) {
+    case "hostOff":
+      return (
+        <PairingResult
+          tone="neutral"
+          className="connect-device__result--host-off"
+          icon={<IconSmartphone />}
+          message={t("dialogs:connectDevice.hostOff")}
+        >
+          <Button
+            variant="primary"
+            isLoading={phase.enabling}
+            loadingLabel={t("dialogs:connectDevice.allowingDevices")}
+            onClick={onAllowDevices}
+          >
+            {t("dialogs:connectDevice.allowDevices")}
+          </Button>
+        </PairingResult>
+      );
     case "failed":
       return (
         <PairingResult tone="error" message={phase.message} role="alert" />
@@ -665,22 +720,37 @@ function PairingResult({
   tone,
   message,
   role = "status",
+  icon: customIcon,
+  className,
+  children,
 }: {
   tone: PairingCloseTone;
   message: string;
   role?: "status" | "alert";
+  /** In place of the tone's own icon. */
+  icon?: ReactNode;
+  className?: string;
+  /** What to do about it, under the message. */
+  children?: ReactNode;
 }) {
   const icon =
-    tone === "neutral" ? (
+    customIcon ??
+    (tone === "neutral" ? (
       <IconInfo />
     ) : tone === "warning" ? (
       <IconWarning />
     ) : (
       <IconErrorAlert />
-    );
+    ));
   return (
     <div
-      className={`connect-device__result connect-device__result--${tone}`}
+      className={[
+        "connect-device__result",
+        `connect-device__result--${tone}`,
+        className,
+      ]
+        .filter(Boolean)
+        .join(" ")}
       role={role}
       data-tone={tone}
     >
@@ -688,6 +758,7 @@ function PairingResult({
         {icon}
       </span>
       <p className="connect-device__result-message">{message}</p>
+      {children}
     </div>
   );
 }

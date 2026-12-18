@@ -103,6 +103,9 @@
     "answerWithin": "Answer within {{time}}",
     "approve": "Approve",
     "decline": "Decline",
+    "hostOff": "Allow devices to connect on the same network to pair a new one.",
+    "allowDevices": "Allow devices",
+    "allowingDevices": "Allowing…",
     "retry": {
       "notConfirmed": "The device wasn't approved in time, scan the new code to try again.",
       "deviceLeft": "The device stopped waiting. Scan the new code to try again.",

@@ -21,6 +21,7 @@ const tauri = vi.hoisted(() => ({
   closePairingWindow: vi.fn(),
   answerPairingRequest: vi.fn(),
   listPairedDevices: vi.fn(),
+  setLibraryHostEnabled: vi.fn(),
   PAIRING_WINDOW_EVENT: "library-host://pairing",
   PAIRING_REQUEST_EVENT: "library-host://pairing-request",
 }));
@@ -199,9 +200,56 @@ describe("ConnectDeviceDialog", () => {
     expect(tauri.closePairingWindow).toHaveBeenCalledWith(4);
   });
 
+  it("offers to allow devices when they can't connect, then shows the code", async () => {
+    tauri.openPairingWindow.mockRejectedValueOnce({ kind: "notRunning" });
+    tauri.setLibraryHostEnabled.mockResolvedValue({
+      enabled: true,
+      running: true,
+      port: 47474,
+      addresses: [],
+      error: null,
+    });
+    render(
+      <ConnectDeviceDialog open onClose={vi.fn()} onDevicesChanged={vi.fn()} />,
+    );
+    expect(
+      await screen.findByText(
+        "Allow devices to connect on the same network to pair a new one.",
+      ),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Allow devices" }));
+    expect(tauri.setLibraryHostEnabled).toHaveBeenCalledWith(true);
+    expect(
+      await screen.findByRole("img", { name: "Connection code" }),
+    ).toBeInTheDocument();
+    expect(tauri.openPairingWindow).toHaveBeenCalledTimes(2);
+  });
+
+  it("says why devices couldn't be allowed", async () => {
+    tauri.openPairingWindow.mockRejectedValueOnce({ kind: "notRunning" });
+    tauri.setLibraryHostEnabled.mockResolvedValue({
+      enabled: true,
+      running: false,
+      port: 47474,
+      addresses: [],
+      error: { kind: "portInUse", port: 47474 },
+    });
+    render(
+      <ConnectDeviceDialog open onClose={vi.fn()} onDevicesChanged={vi.fn()} />,
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Allow devices" }),
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /Port 47474 is in use/,
+    );
+    expect(tauri.openPairingWindow).toHaveBeenCalledTimes(1);
+  });
+
   it("says why it couldn't make a new code", async () => {
     await renderDialog();
-    tauri.openPairingWindow.mockRejectedValue({ kind: "notRunning" });
+    tauri.openPairingWindow.mockRejectedValue({ kind: "noAddresses" });
     closeWindow("expired");
     expect(await screen.findByRole("alert")).toBeInTheDocument();
     expect(
