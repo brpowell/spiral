@@ -2,13 +2,14 @@
   "$schema": "https://raw.githubusercontent.com/brpowell/spiral/main/libs/spk-format/schemas/viz-v1.schema.json",
   "id": "pulse",
   "publisherId": "spiral",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "name": "Pulse",
   "author": "Spiral",
   "description": "A sharp waveform to feel the punches.",
   "children": [
     {
-      "kind": "canvas",
+      "id": "wave",
+      "kind": "webgl",
       "layout": "fill",
       "entry": "index.js"
     }
