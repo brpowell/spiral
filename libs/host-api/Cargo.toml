@@ -40,7 +40,8 @@ serde_json = "1"
 spiral-sync = { path = "../sync", features = ["host"] }
 # Writes the identity key to a temp file, then links it into place without replacing one.
 tempfile = "3"
-tokio = { version = "1", features = ["rt", "macros", "net", "sync", "time"] }
+# `fs`: customization files stream from the handle they were hashed through.
+tokio = { version = "1", features = ["fs", "rt", "macros", "net", "sync", "time"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
 tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.6", features = ["fs"] }

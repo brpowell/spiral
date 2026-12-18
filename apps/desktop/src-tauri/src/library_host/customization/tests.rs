@@ -285,7 +285,7 @@ fn a_symlinked_manifest_drops_the_slot() {
     ));
 }
 
-#[cfg(unix)]
+// Unix and Windows (NTFS) alike.
 #[test]
 fn a_hard_link_drops_the_slot() {
     let outside = tempfile::tempdir().unwrap();
@@ -644,4 +644,68 @@ fn a_refused_slot_keeps_its_hashes() {
     let state = lock(&shared.0.state);
     let script = viz.path().join("index.js").canonicalize().unwrap();
     assert!(state.hashes.0.contains_key(&script));
+}
+
+/// A junction at `link` to the folder `target`. Junctions need no admin
+/// rights, unlike symlinks, so Windows CI can make them.
+#[cfg(windows)]
+fn junction(link: &Path, target: &Path) {
+    let status = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .stdout(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success(), "mklink /J failed");
+}
+
+#[cfg(windows)]
+#[test]
+fn a_junctioned_folder_drops_the_slot() {
+    let outside = tempfile::tempdir().unwrap();
+    write(&outside.path().join("bg.png"), b"png");
+    let dir = viz_dir(json!([{ "kind": "image", "layout": "fill", "asset": "assets/bg.png" }]));
+    junction(&dir.path().join("assets"), outside.path());
+    assert!(matches!(refused(viz_slot(dir.path())), Refused::Symlink(_)));
+}
+
+#[cfg(windows)]
+#[test]
+fn a_junction_deeper_in_the_path_drops_the_slot() {
+    let outside = tempfile::tempdir().unwrap();
+    write(&outside.path().join("bg.png"), b"png");
+    let dir =
+        viz_dir(json!([{ "kind": "image", "layout": "fill", "asset": "assets/clips/bg.png" }]));
+    fs::create_dir_all(dir.path().join("assets")).unwrap();
+    // Joined part by part: cmd reads "/clips" as a switch.
+    junction(&dir.path().join("assets").join("clips"), outside.path());
+    assert!(matches!(refused(viz_slot(dir.path())), Refused::Symlink(_)));
+}
+
+#[cfg(windows)]
+#[test]
+fn a_junctioned_item_folder_is_its_target() {
+    // The item folder is where the scan found it, so a junction to it is
+    // trusted; everything is held to the folder it points to.
+    let real = viz_dir(canvas());
+    let links = tempfile::tempdir().unwrap();
+    let linked = links.path().join("linked-item");
+    junction(&linked, real.path());
+    let (slot, served) = viz_slot(&linked).unwrap();
+    assert_eq!(slot.files[0].sha256, FileHash::of(SCRIPT));
+    let target = real.path().canonicalize().unwrap();
+    assert!(served
+        .iter()
+        .all(|(_, file)| file.path.starts_with(&target)));
+}
+
+#[cfg(windows)]
+#[test]
+fn a_file_with_two_names_on_windows_drops_the_slot() {
+    // Both names inside the item: still refused, since nothing tells the
+    // inside second name from one outside.
+    let dir = viz_dir(canvas());
+    fs::hard_link(dir.path().join("index.js"), dir.path().join("copy.js")).unwrap();
+    assert!(matches!(refused(viz_slot(dir.path())), Refused::File(_)));
 }

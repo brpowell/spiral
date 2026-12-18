@@ -26,11 +26,13 @@
 //!   ever compared with a path;
 //! - refuses anything but a regular file before opening it, so a FIFO or a
 //!   device can't block or act on the open;
-//! - opens it without following a symlink (`O_NOFOLLOW | O_NONBLOCK`, or
-//!   a reparse point on Windows), so one swapped in after the walk fails;
-//!   on Unix, refuses it unless it is the same file (device and inode) the
-//!   walk saw, and refuses a file with other hard links, which could be one
-//!   outside.
+//! - treats any reparse point on Windows as a link (junctions and mount
+//!   points among them);
+//! - opens it without following a link (`O_NOFOLLOW | O_NONBLOCK`, or
+//!   opening a reparse point as itself on Windows), so one swapped in after
+//!   the walk fails; refuses it unless it is the file the walk saw (device
+//!   and inode on Unix, the handle's final path on Windows); and refuses a
+//!   file with other hard links, which could be one outside.
 //!
 //! A file is hashed as it is read, with its kind's per-type cap applied as
 //! it streams. [`file`](CustomizationSource::file) only looks a hash up in
@@ -41,6 +43,9 @@
 //! An item that breaks any of this loses its slot, with a log line, and the
 //! device shows its built-in item instead. Nothing here panics on bad input.
 
+#[cfg(windows)]
+use crate::packs::links;
+use crate::packs::links::{is_link, open_no_follow};
 use serde_json::{Map, Value};
 use spiral_host_api::{CustomizationFile, CustomizationSource, HostFuture};
 use spiral_sync::{
@@ -189,7 +194,7 @@ pub(crate) fn item_file(dir: &Path, relative: &str) -> Result<ItemFile, Refused>
     for part in relative.split('/') {
         path.push(part);
         let meta = std::fs::symlink_metadata(&path).map_err(|e| Refused::Io(path.clone(), e))?;
-        if meta.file_type().is_symlink() {
+        if is_link(&meta) {
             return Err(Refused::Symlink(path));
         }
         walked = Some(meta);
@@ -216,11 +221,34 @@ pub(crate) fn item_file(dir: &Path, relative: &str) -> Result<ItemFile, Refused>
     let meta = file
         .metadata()
         .map_err(|e| Refused::Io(canonical.clone(), e))?;
+    if is_link(&meta) {
+        return Err(Refused::Symlink(canonical));
+    }
     if !meta.is_file() {
         return Err(Refused::File(format!(
             "{} is not a regular file",
             canonical.display()
         )));
+    }
+    #[cfg(windows)]
+    {
+        // `std` gives no file id, so the handle says where it is: a folder on
+        // the way swapped for a junction since the walk opens another file.
+        let (opened, links) =
+            links::identity(&file).map_err(|e| Refused::Io(canonical.clone(), e))?;
+        if opened != canonical {
+            return Err(Refused::File(format!(
+                "{} changed while it was opened",
+                canonical.display()
+            )));
+        }
+        // A hard link is another name for a file that may live outside the item.
+        if links > 1 {
+            return Err(Refused::File(format!(
+                "{} has other hard links",
+                canonical.display()
+            )));
+        }
     }
     #[cfg(unix)]
     {
@@ -246,31 +274,6 @@ pub(crate) fn item_file(dir: &Path, relative: &str) -> Result<ItemFile, Refused>
         file,
         meta,
     })
-}
-
-/// Opens `path` for reading, failing if its last part became a symlink
-/// since it was checked.
-fn open_no_follow(path: &Path) -> io::Result<File> {
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        // Non-blocking too, so a FIFO swapped in after the walk can't hang the
-        // open; the type check after it refuses one.
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        // FILE_FLAG_OPEN_REPARSE_POINT: open a symlink itself, which then
-        // fails the regular-file check, instead of what it points to. A
-        // folder on the way swapped for a junction between the walk and the
-        // open isn't caught here (no file id from `std`); the containment
-        // check and host-api's hash check still hold.
-        options.custom_flags(0x0020_0000);
-    }
-    options.open(path)
 }
 
 /// Reads all of a file of at most `cap` bytes.

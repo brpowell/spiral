@@ -94,6 +94,7 @@ mod auth;
 mod customization;
 mod devices;
 mod downloads;
+mod file_body;
 mod identity;
 mod library;
 mod limits;
