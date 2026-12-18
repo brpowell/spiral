@@ -26,17 +26,19 @@ struct AlbumsView: View {
 
 struct AlbumCell: View {
     let album: AlbumInfo
+    @Environment(\.theme) private var theme
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             ArtworkImage(hash: album.frontArtwork, size: .large)
                 .aspectRatio(1, contentMode: .fit)
             Text(DisplayName.album(album.title))
-                .font(.subheadline)
+                .themeFont(.subheadline)
+                .foregroundStyle(theme.text)
                 .lineLimit(1)
             Text(DisplayName.artist(album.artist))
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
+                .themeFont(.subheadline)
+                .foregroundStyle(theme.textSecondary)
                 .lineLimit(1)
         }
         .accessibilityElement(children: .combine)
@@ -47,6 +49,7 @@ struct AlbumDetailView: View {
     let library: LibraryModel
     let albumKey: String
     @Environment(\.play) private var play
+    @Environment(\.theme) private var theme
 
     var body: some View {
         let album = library.albumsByKey[albumKey]
@@ -57,10 +60,10 @@ struct AlbumDetailView: View {
                     VStack(spacing: 8) {
                         ArtworkImage(hash: album.frontArtwork, size: .large)
                             .frame(width: 240, height: 240)
-                        Text(DisplayName.album(album.title)).font(.title3.bold())
-                        Text(DisplayName.artist(album.artist)).foregroundStyle(.secondary)
+                        Text(DisplayName.album(album.title)).themeFont(.title3, weight: 600)
+                        Text(DisplayName.artist(album.artist)).foregroundStyle(theme.textSecondary)
                         if let year = album.year {
-                            Text(String(year)).font(.footnote).foregroundStyle(.secondary)
+                            Text(String(year)).themeFont(.footnote).foregroundStyle(theme.textSecondary)
                         }
                     }
                     .frame(maxWidth: .infinity)
@@ -74,10 +77,11 @@ struct AlbumDetailView: View {
                     Button { play(tracks, startingAt: index) } label: {
                         TrackRow(track: track, style: .number)
                     }
-                    .tint(.primary)
+                    .tint(theme.text)
                     .downloadActions(trackId: track.id)
                 }
             }
+            .themedRows()
         }
         .navigationTitle(DisplayName.album(album?.title))
         .navigationBarTitleDisplayMode(.inline)
@@ -91,6 +95,7 @@ struct AlbumDetailView: View {
 
 struct ArtistsView: View {
     @Bindable var library: LibraryModel
+    @Environment(\.theme) private var theme
 
     var body: some View {
         List {
@@ -103,8 +108,8 @@ struct ArtistsView: View {
                             VStack(alignment: .leading) {
                                 Text(DisplayName.artist(artist.name))
                                 Text("\(artist.trackIds.count) songs")
-                                    .font(.footnote)
-                                    .foregroundStyle(.secondary)
+                                    .themeFont(.footnote)
+                                    .foregroundStyle(theme.textSecondary)
                             }
                         }
                     }
@@ -118,6 +123,7 @@ struct ArtistsView: View {
                 .textCase(nil)
                 .padding(.vertical, 4)
             }
+            .themedRows(.page)
         }
         .listStyle(.plain)
         .navigationTitle("Artists")
@@ -156,6 +162,7 @@ private struct ArtistPage: View {
     let library: LibraryModel
     let artist: ArtistInfo
     @Environment(\.play) private var play
+    @Environment(\.theme) private var theme
 
     var body: some View {
         let sections = LibrarySort.albumSections(
@@ -168,7 +175,7 @@ private struct ArtistPage: View {
                     .frame(maxWidth: .infinity)
                     .listRowSeparator(.hidden)
             }
-            PlayAllButtons(tracks: queue)
+            PlayAllButtons(tracks: queue).themedRows()
             ForEach(sections, id: \.key) { section in
                 Section {
                     ForEach(section.tracks, id: \.id) { track in
@@ -177,7 +184,7 @@ private struct ArtistPage: View {
                         } label: {
                             TrackRow(track: track, style: .number)
                         }
-                        .tint(.primary)
+                        .tint(theme.text)
                         .downloadActions(trackId: track.id)
                     }
                 } header: {
@@ -187,16 +194,19 @@ private struct ArtistPage: View {
                                 .frame(width: 44, height: 44)
                             VStack(alignment: .leading) {
                                 Text(DisplayName.album(section.album?.title))
-                                    .font(.headline)
-                                    .foregroundStyle(.primary)
+                                    .themeFont(.headline, weight: 500)
+                                    .foregroundStyle(theme.text)
                                 if let year = section.album?.year {
-                                    Text(String(year)).font(.caption)
+                                    Text(String(year))
+                                        .themeFont(.caption1)
+                                        .foregroundStyle(theme.textSecondary)
                                 }
                             }
                         }
                     }
                     .textCase(nil)
                 }
+                .themedRows()
             }
         }
         .navigationTitle(DisplayName.artist(artist.name))
@@ -207,6 +217,7 @@ private struct ArtistPage: View {
 
 struct PlaylistsView: View {
     let library: LibraryModel
+    @Environment(\.theme) private var theme
 
     var body: some View {
         List(library.playlists, id: \.id) { playlist in
@@ -217,12 +228,13 @@ struct PlaylistsView: View {
                     VStack(alignment: .leading) {
                         Text(playlist.title)
                         Text("\(playlist.trackIds.count) songs")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
+                            .themeFont(.footnote)
+                            .foregroundStyle(theme.textSecondary)
                     }
                 }
             }
             .contextMenu { DownloadMenuItems(trackIds: playlist.trackIds) }
+            .themedRows(.page)
         }
         .listStyle(.plain)
         .overlay {
@@ -238,6 +250,7 @@ struct PlaylistDetailView: View {
     let library: LibraryModel
     let playlistId: String
     @Environment(\.play) private var play
+    @Environment(\.theme) private var theme
 
     var body: some View {
         let playlist = library.playlists.first { $0.id == playlistId }
@@ -249,7 +262,7 @@ struct PlaylistDetailView: View {
                         PlaylistArt(playlist: playlist, library: library, size: .large)
                             .frame(width: 240, height: 240)
                         if let description = playlist.description, !description.isEmpty {
-                            Text(description).foregroundStyle(.secondary)
+                            Text(description).foregroundStyle(theme.textSecondary)
                         }
                     }
                     .frame(maxWidth: .infinity)
@@ -258,14 +271,15 @@ struct PlaylistDetailView: View {
                     .listRowSeparator(.hidden)
                 }
             }
-            PlayAllButtons(tracks: tracks)
+            PlayAllButtons(tracks: tracks).themedRows(.page)
             ForEach(Array(tracks.enumerated()), id: \.offset) { index, track in
                 Button { play(tracks, startingAt: index) } label: {
                     TrackRow(track: track, style: .artwork(library.artwork(for: track)))
                 }
-                .tint(.primary)
+                .tint(theme.text)
                 .downloadActions(trackId: track.id)
             }
+            .themedRows(.page)
         }
         .listStyle(.plain)
         .navigationTitle(playlist?.title ?? "")
@@ -280,17 +294,19 @@ struct PlaylistDetailView: View {
 struct SongsView: View {
     let library: LibraryModel
     @Environment(\.play) private var play
+    @Environment(\.theme) private var theme
 
     var body: some View {
         List {
-            PlayAllButtons(tracks: library.songs)
+            PlayAllButtons(tracks: library.songs).themedRows(.page)
             ForEach(Array(library.songs.enumerated()), id: \.element.id) { index, track in
                 Button { play(library.songs, startingAt: index) } label: {
                     TrackRow(track: track, style: .artwork(library.artwork(for: track)))
                 }
-                .tint(.primary)
+                .tint(theme.text)
                 .downloadActions(trackId: track.id)
             }
+            .themedRows(.page)
         }
         .listStyle(.plain)
         .navigationTitle("Songs")
@@ -304,14 +320,16 @@ struct TrackRow: View {
 
     let track: TrackInfo
     let style: Style
+    @Environment(\.theme) private var theme
 
     var body: some View {
         HStack(spacing: 12) {
             switch style {
             case .number:
                 Text(track.trackNumber.map(String.init) ?? "")
-                    .font(.subheadline.monospacedDigit())
-                    .foregroundStyle(.secondary)
+                    .themeFont(.subheadline)
+                    .monospacedDigit()
+                    .foregroundStyle(theme.textSecondary)
                     .frame(minWidth: 24, alignment: .trailing)
             case .artwork(let hash):
                 ArtworkImage(hash: hash, size: .small)
@@ -321,8 +339,8 @@ struct TrackRow: View {
                 Text(track.title).lineLimit(1)
                 if case .artwork = style {
                     Text("\(DisplayName.artist(track.artist)) · \(DisplayName.album(track.album))")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                        .themeFont(.footnote)
+                        .foregroundStyle(theme.textSecondary)
                         .lineLimit(1)
                 }
             }
@@ -330,11 +348,12 @@ struct TrackRow: View {
             DownloadStatusIcon(trackId: track.id)
             if let seconds = track.durationSeconds {
                 Text(Duration.seconds(seconds).formatted(.time(pattern: .minuteSecond)))
-                    .font(.footnote.monospacedDigit())
-                    .foregroundStyle(.secondary)
+                    .themeFont(.footnote)
+                    .monospacedDigit()
+                    .foregroundStyle(theme.textSecondary)
             }
         }
-        .foregroundStyle(.primary)
+        .foregroundStyle(theme.text)
         .contentShape(Rectangle())
     }
 }

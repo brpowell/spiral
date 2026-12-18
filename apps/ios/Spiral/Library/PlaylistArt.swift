@@ -94,6 +94,7 @@ struct PlaylistDesignArt: View {
 struct PlaylistMosaic: View {
     let hashes: [String]
     let size: ArtworkSize
+    @Environment(\.theme) private var theme
 
     var body: some View {
         switch hashes.count {
@@ -102,19 +103,19 @@ struct PlaylistMosaic: View {
         case 1:
             tile(0)
         case 2:
-            HStack(spacing: 1) { tile(0); tile(1) }.background(.separator)
+            HStack(spacing: 1) { tile(0); tile(1) }.background(theme.border)
         case 3:
             HStack(spacing: 1) {
                 tile(0)
                 VStack(spacing: 1) { tile(1); tile(2) }
             }
-            .background(.separator)
+            .background(theme.border)
         default:
             VStack(spacing: 1) {
                 HStack(spacing: 1) { tile(0); tile(1) }
                 HStack(spacing: 1) { tile(2); tile(3) }
             }
-            .background(.separator)
+            .background(theme.border)
         }
     }
 
