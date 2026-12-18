@@ -11,7 +11,7 @@ use spiral_sync::{
     Capabilities, CustomizationResponse, CustomizationRevision, CustomizationStatus, FileHash,
     SlotKind,
 };
-use std::io::Read;
+use std::io::{Read, Seek};
 use std::path::PathBuf;
 use tokio::sync::watch;
 
@@ -82,9 +82,14 @@ pub(crate) enum FileError {
 /// `file.kind`'s limits, and still with that hash. Reads it in chunks, so a
 /// large file is never held in memory.
 ///
-/// The file is served by path afterwards, so it could change in between;
-/// devices check the hash on arrival too.
-pub(crate) fn check_file(file: &CustomizationFile, sha256: &FileHash) -> Result<(), FileError> {
+/// Returns the handle it hashed, rewound, with its length, so the route
+/// sends the bytes it checked (see [`file_body`](crate::file_body)). The
+/// open doesn't follow a symlink, so a link swapped in for the file isn't
+/// read; devices check the hash on arrival too.
+pub(crate) fn check_file(
+    file: &CustomizationFile,
+    sha256: &FileHash,
+) -> Result<(std::fs::File, u64), FileError> {
     let limits = file
         .kind
         .limits()
@@ -96,8 +101,19 @@ pub(crate) fn check_file(file: &CustomizationFile, sha256: &FileHash) -> Result<
         )));
     };
     let too_large = || FileError::Refused(format!("file over the {} limit", file.kind));
-    let mut opened = std::fs::File::open(&file.path).map_err(FileError::Io)?;
-    if opened.metadata().map_err(FileError::Io)?.len() > max_bytes {
+    let mut opened = open_no_follow(&file.path).map_err(|e| {
+        // O_NOFOLLOW's answer for a link: the host's fault, like a bad hash.
+        #[cfg(unix)]
+        if e.raw_os_error() == Some(libc::ELOOP) {
+            return FileError::Refused("a symlink, not a file".into());
+        }
+        FileError::Io(e)
+    })?;
+    let meta = opened.metadata().map_err(FileError::Io)?;
+    if !meta.is_file() {
+        return Err(FileError::Refused("not a regular file".into()));
+    }
+    if meta.len() > max_bytes {
         return Err(too_large());
     }
     let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
@@ -128,7 +144,30 @@ pub(crate) fn check_file(file: &CustomizationFile, sha256: &FileHash) -> Result<
             "file changed since it was hashed".into(),
         ));
     }
-    Ok(())
+    opened
+        .seek(std::io::SeekFrom::Start(0))
+        .map_err(FileError::Io)?;
+    Ok((opened, read))
+}
+
+/// Opens `path` for reading without following a symlink at its end, and
+/// without blocking on a FIFO (the regular-file check then refuses it).
+fn open_no_follow(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_FLAG_OPEN_REPARSE_POINT: a link is opened as itself, which
+        // isn't a regular file, rather than what it points to.
+        options.custom_flags(0x0020_0000);
+    }
+    options.open(path)
 }
 
 /// What the API serves a device: `response` without the slots it can't

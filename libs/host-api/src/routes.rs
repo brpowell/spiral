@@ -6,6 +6,7 @@ use crate::auth::{require_auth, unauthorized, AuthedDevice, Authenticator};
 use crate::customization::{self as custom, CustomizationSource, FileError};
 use crate::devices::{now_ms, DeviceStore, Renamed};
 use crate::downloads::plan_etag;
+use crate::file_body;
 use crate::library::{is_artwork_hash, ArtworkOriginal, HostLibrary, HostLibraryError};
 use crate::limits::{self, BodyLimits, HostLimits};
 use crate::live;
@@ -739,10 +740,10 @@ const FILE_CACHE_CONTROL: &str = "private, max-age=31536000, immutable";
 /// `GET /v1/files/{sha256}`: a file a current slot names, within its kind's
 /// limits and checked against its hash.
 ///
-/// The hash is checked first and the file streamed afterwards, by path, so
-/// the file can change in between. The host's check only catches a file
-/// changed before the request; the device is what must not trust the host:
-/// its cache hashes every download and discards any that doesn't match.
+/// The file is opened once, hashed, and that same handle is streamed (see
+/// [`file_body`]), so a file replaced after the check isn't what is sent,
+/// and a whole file rewritten in place mid-send ends short. Devices still
+/// hash every download and discard any that doesn't match.
 ///
 /// A range request checks the whole file again, so every range of a 64 MiB
 /// video costs a 64 MiB read. That is accepted rather than cached: devices
@@ -769,22 +770,21 @@ async fn customization_file(
     }
     let permit = limits::try_permit(&state.file_permits).ok_or(ApiError::Busy)?;
     let content_type = HeaderValue::try_from(file.media_type.as_str()).ok();
-    let path = file.path.clone();
-    let checked = blocking(move || match custom::check_file(&file, &hash) {
-        Ok(()) => Ok(true),
+    let checked_hash = hash.clone();
+    let checked = blocking(move || match custom::check_file(&file, &checked_hash) {
+        Ok(opened) => Ok(Some(opened)),
         Err(FileError::Refused(reason)) => {
-            tracing::warn!(%hash, %reason, "refused a customization file");
-            Ok(false)
+            tracing::warn!(hash = %checked_hash, %reason, "refused a customization file");
+            Ok(None)
         }
-        Err(FileError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(FileError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(FileError::Io(e)) => Err(HostLibraryError::storage(e)),
     })
     .await?;
-    if !checked {
-        return Err(ApiError::NotFound);
-    }
-    // Streamed from disk, with range requests, like audio.
-    let mut response = serve_file(path, request).await?;
+    let (opened, len) = checked.ok_or(ApiError::NotFound)?;
+    // Streamed from the handle just hashed, with range requests, like audio.
+    let mut response = file_body::file_response(opened, len, request.headers(), &etag, hash)
+        .map_err(|e| ApiError::Library(HostLibraryError::storage(e)))?;
     let status = response.status();
     if status.is_success() || status == StatusCode::NOT_MODIFIED {
         if let Some(content_type) = content_type {

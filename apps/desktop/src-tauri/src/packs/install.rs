@@ -330,6 +330,31 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn a_junction_in_an_unpacked_item_refuses_the_install() {
+        let root = temp_root("install-junction");
+        let secret = root.join("outside");
+        fs::create_dir_all(&secret).unwrap();
+        fs::write(secret.join("id_ed25519"), b"private key").unwrap();
+        let src = root.join("src");
+        write_theme_item(&src, "bryan", "midnight", "1.0.0");
+        // A junction needs no admin rights, unlike a symlink.
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(src.join("assets"))
+            .arg(&secret)
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(made.success(), "mklink /J failed");
+        let installed = root.join("installed");
+        let err = install_item_into(&installed, &src, None).unwrap_err();
+        assert!(err.contains("symbolic link"), "{err}");
+        assert!(!installed.join("themes/bryan.midnight").exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_fifo_in_an_unpacked_item_refuses_the_install() {

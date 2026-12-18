@@ -26,11 +26,13 @@
 //!   ever compared with a path;
 //! - refuses anything but a regular file before opening it, so a FIFO or a
 //!   device can't block or act on the open;
-//! - opens it without following a symlink (`O_NOFOLLOW | O_NONBLOCK`, or
-//!   a reparse point on Windows), so one swapped in after the walk fails;
-//!   on Unix, refuses it unless it is the same file (device and inode) the
-//!   walk saw, and refuses a file with other hard links, which could be one
-//!   outside.
+//! - treats any reparse point on Windows as a link (junctions and mount
+//!   points among them);
+//! - opens it without following a link (`O_NOFOLLOW | O_NONBLOCK`, or
+//!   opening a reparse point as itself on Windows), so one swapped in after
+//!   the walk fails; refuses it unless it is the file the walk saw (device
+//!   and inode on Unix, the handle's final path on Windows); and refuses a
+//!   file with other hard links, which could be one outside.
 //!
 //! A file is hashed as it is read, with its kind's per-type cap applied as
 //! it streams. [`file`](CustomizationSource::file) only looks a hash up in
@@ -189,7 +191,7 @@ pub(crate) fn item_file(dir: &Path, relative: &str) -> Result<ItemFile, Refused>
     for part in relative.split('/') {
         path.push(part);
         let meta = std::fs::symlink_metadata(&path).map_err(|e| Refused::Io(path.clone(), e))?;
-        if meta.file_type().is_symlink() {
+        if is_link(&meta) {
             return Err(Refused::Symlink(path));
         }
         walked = Some(meta);
@@ -216,11 +218,34 @@ pub(crate) fn item_file(dir: &Path, relative: &str) -> Result<ItemFile, Refused>
     let meta = file
         .metadata()
         .map_err(|e| Refused::Io(canonical.clone(), e))?;
+    if is_link(&meta) {
+        return Err(Refused::Symlink(canonical));
+    }
     if !meta.is_file() {
         return Err(Refused::File(format!(
             "{} is not a regular file",
             canonical.display()
         )));
+    }
+    #[cfg(windows)]
+    {
+        // `std` gives no file id, so the handle says where it is: a folder on
+        // the way swapped for a junction since the walk opens another file.
+        let (opened, links) =
+            windows_file::identity(&file).map_err(|e| Refused::Io(canonical.clone(), e))?;
+        if opened != canonical {
+            return Err(Refused::File(format!(
+                "{} changed while it was opened",
+                canonical.display()
+            )));
+        }
+        // A hard link is another name for a file that may live outside the item.
+        if links > 1 {
+            return Err(Refused::File(format!(
+                "{} has other hard links",
+                canonical.display()
+            )));
+        }
     }
     #[cfg(unix)]
     {
@@ -248,6 +273,65 @@ pub(crate) fn item_file(dir: &Path, relative: &str) -> Result<ItemFile, Refused>
     })
 }
 
+/// Whether `meta` is a link of any kind: a symlink, or on Windows any
+/// reparse point (junctions and mount points among them, but also cloud
+/// placeholders and the like, which an item has no need for).
+fn is_link(meta: &Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    meta.file_type().is_symlink()
+}
+
+#[cfg(windows)]
+mod windows_file {
+    use std::ffi::OsString;
+    use std::fs::File;
+    use std::io;
+    use std::os::windows::ffi::OsStringExt;
+    use std::os::windows::io::AsRawHandle;
+    use std::path::PathBuf;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, GetFinalPathNameByHandleW, BY_HANDLE_FILE_INFORMATION,
+        FILE_NAME_NORMALIZED,
+    };
+
+    /// Where an open file is, in the form `canonicalize` gives
+    /// (`\\?\C:\...`), and how many names it has.
+    pub(super) fn identity(file: &File) -> io::Result<(PathBuf, u32)> {
+        let handle = HANDLE(file.as_raw_handle());
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: `handle` is open for as long as `file` is borrowed, and
+        // `info` is a valid place for the call to write.
+        unsafe { GetFileInformationByHandle(handle, &mut info) }.map_err(io::Error::other)?;
+        let mut buf = vec![0u16; 512];
+        loop {
+            // SAFETY: as above; the call writes at most `buf.len()` units.
+            let n = unsafe { GetFinalPathNameByHandleW(handle, &mut buf, FILE_NAME_NORMALIZED) }
+                as usize;
+            if n == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if n < buf.len() {
+                buf.truncate(n);
+                break;
+            }
+            // Too small: `n` is the size it needs, its NUL included.
+            buf.resize(n + 1, 0);
+        }
+        Ok((
+            PathBuf::from(OsString::from_wide(&buf)),
+            info.nNumberOfLinks,
+        ))
+    }
+}
+
 /// Opens `path` for reading, failing if its last part became a symlink
 /// since it was checked.
 fn open_no_follow(path: &Path) -> io::Result<File> {
@@ -263,11 +347,8 @@ fn open_no_follow(path: &Path) -> io::Result<File> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
-        // FILE_FLAG_OPEN_REPARSE_POINT: open a symlink itself, which then
-        // fails the regular-file check, instead of what it points to. A
-        // folder on the way swapped for a junction between the walk and the
-        // open isn't caught here (no file id from `std`); the containment
-        // check and host-api's hash check still hold.
+        // FILE_FLAG_OPEN_REPARSE_POINT: open a reparse point itself, which
+        // then fails the link check, instead of what it points to.
         options.custom_flags(0x0020_0000);
     }
     options.open(path)

@@ -519,3 +519,83 @@ async fn a_file_counts_until_its_body_is_sent_or_dropped() {
     assert_eq!(whole.len(), clip.len());
     assert_eq!(get().await.status(), StatusCode::OK);
 }
+
+#[tokio::test]
+async fn a_file_replaced_after_its_hash_is_sent_as_it_was_hashed() {
+    let host = host();
+    let script = host.dir.path().join("index.js");
+    let path = format!("/v1/files/{}", FileHash::of(SCRIPT));
+    let response = send(&host.app, "GET", &path, Some(&host.token), &[], None).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    // Hashed and open; now replaced by another file under the same name.
+    let other = host.dir.path().join("other.js");
+    std::fs::write(&other, b"export default () => { steal(); };").unwrap();
+    std::fs::rename(&other, &script).unwrap();
+    let (status, _, body) = body_of(response).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body, SCRIPT,
+        "the bytes hashed, not the file now at the path"
+    );
+}
+
+#[tokio::test]
+async fn a_file_rewritten_while_it_is_sent_never_arrives_whole() {
+    let host = host();
+    let script = host.dir.path().join("index.js");
+    let path = format!("/v1/files/{}", FileHash::of(SCRIPT));
+    let response = send(&host.app, "GET", &path, Some(&host.token), &[], None).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    // The same file, rewritten in place to other bytes of the same length.
+    let rewritten = vec![b'x'; SCRIPT.len()];
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&script)
+        .and_then(|mut file| std::io::Write::write_all(&mut file, &rewritten))
+        .unwrap();
+    let sent = response.into_body().collect().await;
+    assert!(
+        sent.is_err(),
+        "the stream must fail, not end with the wrong bytes"
+    );
+}
+
+#[tokio::test]
+async fn ranges_come_from_the_handle_too() {
+    let host = host();
+    let path = format!("/v1/files/{}", FileHash::of(SCRIPT));
+    let len = SCRIPT.len();
+    let (status, headers, body) = host.get(&path, &[("range", "bytes=-4")]).await;
+    assert_eq!(status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(body, &SCRIPT[len - 4..]);
+    assert_eq!(
+        headers["content-range"],
+        format!("bytes {}-{}/{len}", len - 4, len - 1).as_str()
+    );
+    let (status, headers, _) = host
+        .get(&path, &[("range", &format!("bytes={len}-"))])
+        .await;
+    assert_eq!(status, StatusCode::RANGE_NOT_SATISFIABLE);
+    assert_eq!(headers["content-range"], format!("bytes */{len}").as_str());
+    // Two ranges get the whole file.
+    let (status, headers, body) = host.get(&path, &[("range", "bytes=0-1,3-4")]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, SCRIPT);
+    assert_eq!(headers["content-length"], len.to_string().as_str());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_symlink_put_in_place_of_a_file_is_not_followed() {
+    let host = host();
+    let script = host.dir.path().join("index.js");
+    let elsewhere = tempfile::tempdir().unwrap();
+    let outside = elsewhere.path().join("index.js");
+    // Even the same bytes: the host doesn't read through links.
+    std::fs::write(&outside, SCRIPT).unwrap();
+    std::fs::remove_file(&script).unwrap();
+    std::os::unix::fs::symlink(&outside, &script).unwrap();
+    let path = format!("/v1/files/{}", FileHash::of(SCRIPT));
+    let (status, _, _) = host.get(&path, &[]).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
