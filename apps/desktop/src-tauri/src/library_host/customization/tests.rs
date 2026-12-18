@@ -698,3 +698,13 @@ fn a_junctioned_item_folder_is_its_target() {
         .iter()
         .all(|(_, file)| file.path.starts_with(&target)));
 }
+
+#[cfg(windows)]
+#[test]
+fn a_file_with_two_names_on_windows_drops_the_slot() {
+    // Both names inside the item: still refused, since nothing tells the
+    // inside second name from one outside.
+    let dir = viz_dir(canvas());
+    fs::hard_link(dir.path().join("index.js"), dir.path().join("copy.js")).unwrap();
+    assert!(matches!(refused(viz_slot(dir.path())), Refused::File(_)));
+}

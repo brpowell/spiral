@@ -599,3 +599,26 @@ async fn a_symlink_put_in_place_of_a_file_is_not_followed() {
     let (status, _, _) = host.get(&path, &[]).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn a_range_of_an_empty_file_is_unsatisfiable() {
+    let host = host();
+    let path = host.dir.path().join("empty.js");
+    std::fs::write(&path, b"").unwrap();
+    let hash = FileHash::of(b"");
+    host.source.files.lock().unwrap().insert(
+        hash.clone(),
+        CustomizationFile::new(path, SlotKind::visualizer(), "text/javascript"),
+    );
+    let url = format!("/v1/files/{hash}");
+    for range in ["bytes=0-", "bytes=-1", "bytes=0-0"] {
+        let (status, headers, _) = host.get(&url, &[("range", range)]).await;
+        assert_eq!(status, StatusCode::RANGE_NOT_SATISFIABLE, "{range}");
+        assert_eq!(headers["content-range"], "bytes */0", "{range}");
+    }
+    // Without a range it is an empty file like any other.
+    let (status, headers, body) = host.get(&url, &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["content-length"], "0");
+    assert!(body.is_empty());
+}

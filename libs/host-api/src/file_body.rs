@@ -267,6 +267,59 @@ mod tests {
         wanted(&headers, len, &HeaderValue::from_static("\"abc\""))
     }
 
+    use http_body_util::BodyExt;
+    use spiral_sync::FileHash;
+    use std::io::{Seek, SeekFrom, Write};
+
+    /// A file of `len` bytes over several reads, and its hash.
+    fn several_chunks(len: usize) -> (tempfile::NamedTempFile, FileHash) {
+        let bytes: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        file.write_all(&bytes).unwrap();
+        (file, FileHash::of(&bytes))
+    }
+
+    /// The body's data until it ends or fails, and whether it failed.
+    async fn drain(response: Response) -> (usize, bool) {
+        let mut body = response.into_body();
+        let mut sent = 0;
+        while let Some(frame) = body.frame().await {
+            match frame {
+                Ok(frame) => sent += frame.into_data().map_or(0, |data| data.len()),
+                Err(_) => return (sent, true),
+            }
+        }
+        (sent, false)
+    }
+
+    #[tokio::test]
+    async fn a_file_over_several_reads_is_sent_whole_when_it_matches() {
+        let len = 3 * CHUNK_BYTES + 1000;
+        let (file, hash) = several_chunks(len);
+        let opened = std::fs::File::open(file.path()).unwrap();
+        let etag = HeaderValue::from_static("\"e\"");
+        let response = file_response(opened, len as u64, &HeaderMap::new(), &etag, hash).unwrap();
+        assert_eq!(drain(response).await, (len, false));
+    }
+
+    #[tokio::test]
+    async fn a_change_in_a_later_read_fails_the_body_before_its_last_piece() {
+        let len = 3 * CHUNK_BYTES + 1000;
+        let (mut file, hash) = several_chunks(len);
+        let opened = std::fs::File::open(file.path()).unwrap();
+        let etag = HeaderValue::from_static("\"e\"");
+        let response = file_response(opened, len as u64, &HeaderMap::new(), &etag, hash).unwrap();
+        // Hashed and answered; now one byte in the third read changes.
+        file.as_file_mut()
+            .seek(SeekFrom::Start((2 * CHUNK_BYTES + 10) as u64))
+            .unwrap();
+        file.as_file_mut().write_all(&[0xff]).unwrap();
+        let (sent, failed) = drain(response).await;
+        assert!(failed, "the body must fail, not end");
+        assert!(sent >= 2 * CHUNK_BYTES, "earlier reads still flow: {sent}");
+        assert!(sent < len, "the last piece is held back: {sent}");
+    }
+
     #[test]
     fn ranges_are_read_as_rfc_9110_says() {
         assert_eq!(wants("bytes=0-5", 10), Wanted::Part { start: 0, end: 5 });

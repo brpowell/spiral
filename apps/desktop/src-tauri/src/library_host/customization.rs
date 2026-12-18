@@ -43,6 +43,9 @@
 //! An item that breaks any of this loses its slot, with a log line, and the
 //! device shows its built-in item instead. Nothing here panics on bad input.
 
+#[cfg(windows)]
+use crate::packs::links;
+use crate::packs::links::{is_link, open_no_follow};
 use serde_json::{Map, Value};
 use spiral_host_api::{CustomizationFile, CustomizationSource, HostFuture};
 use spiral_sync::{
@@ -232,7 +235,7 @@ pub(crate) fn item_file(dir: &Path, relative: &str) -> Result<ItemFile, Refused>
         // `std` gives no file id, so the handle says where it is: a folder on
         // the way swapped for a junction since the walk opens another file.
         let (opened, links) =
-            windows_file::identity(&file).map_err(|e| Refused::Io(canonical.clone(), e))?;
+            links::identity(&file).map_err(|e| Refused::Io(canonical.clone(), e))?;
         if opened != canonical {
             return Err(Refused::File(format!(
                 "{} changed while it was opened",
@@ -271,87 +274,6 @@ pub(crate) fn item_file(dir: &Path, relative: &str) -> Result<ItemFile, Refused>
         file,
         meta,
     })
-}
-
-/// Whether `meta` is a link of any kind: a symlink, or on Windows any
-/// reparse point (junctions and mount points among them, but also cloud
-/// placeholders and the like, which an item has no need for).
-fn is_link(meta: &Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return true;
-        }
-    }
-    meta.file_type().is_symlink()
-}
-
-#[cfg(windows)]
-mod windows_file {
-    use std::ffi::OsString;
-    use std::fs::File;
-    use std::io;
-    use std::os::windows::ffi::OsStringExt;
-    use std::os::windows::io::AsRawHandle;
-    use std::path::PathBuf;
-    use windows::Win32::Foundation::HANDLE;
-    use windows::Win32::Storage::FileSystem::{
-        GetFileInformationByHandle, GetFinalPathNameByHandleW, BY_HANDLE_FILE_INFORMATION,
-        FILE_NAME_NORMALIZED,
-    };
-
-    /// Where an open file is, in the form `canonicalize` gives
-    /// (`\\?\C:\...`), and how many names it has.
-    pub(super) fn identity(file: &File) -> io::Result<(PathBuf, u32)> {
-        let handle = HANDLE(file.as_raw_handle());
-        let mut info = BY_HANDLE_FILE_INFORMATION::default();
-        // SAFETY: `handle` is open for as long as `file` is borrowed, and
-        // `info` is a valid place for the call to write.
-        unsafe { GetFileInformationByHandle(handle, &mut info) }.map_err(io::Error::other)?;
-        let mut buf = vec![0u16; 512];
-        loop {
-            // SAFETY: as above; the call writes at most `buf.len()` units.
-            let n = unsafe { GetFinalPathNameByHandleW(handle, &mut buf, FILE_NAME_NORMALIZED) }
-                as usize;
-            if n == 0 {
-                return Err(io::Error::last_os_error());
-            }
-            if n < buf.len() {
-                buf.truncate(n);
-                break;
-            }
-            // Too small: `n` is the size it needs, its NUL included.
-            buf.resize(n + 1, 0);
-        }
-        Ok((
-            PathBuf::from(OsString::from_wide(&buf)),
-            info.nNumberOfLinks,
-        ))
-    }
-}
-
-/// Opens `path` for reading, failing if its last part became a symlink
-/// since it was checked.
-fn open_no_follow(path: &Path) -> io::Result<File> {
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        // Non-blocking too, so a FIFO swapped in after the walk can't hang the
-        // open; the type check after it refuses one.
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        // FILE_FLAG_OPEN_REPARSE_POINT: open a reparse point itself, which
-        // then fails the link check, instead of what it points to.
-        options.custom_flags(0x0020_0000);
-    }
-    options.open(path)
 }
 
 /// Reads all of a file of at most `cap` bytes.

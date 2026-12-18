@@ -84,8 +84,10 @@ pub(crate) enum FileError {
 ///
 /// Returns the handle it hashed, rewound, with its length, so the route
 /// sends the bytes it checked (see [`file_body`](crate::file_body)). The
-/// open doesn't follow a symlink, so a link swapped in for the file isn't
-/// read; devices check the hash on arrival too.
+/// open refuses a link only at the path's last part (a symlink, or a reparse
+/// point on Windows); a link earlier in the path is followed. What makes the
+/// file safe to send is the hash check: whatever was opened, its bytes are
+/// the ones the slot named. Devices check the hash on arrival too.
 pub(crate) fn check_file(
     file: &CustomizationFile,
     sha256: &FileHash,
@@ -150,7 +152,8 @@ pub(crate) fn check_file(
     Ok((opened, read))
 }
 
-/// Opens `path` for reading without following a symlink at its end, and
+/// Opens `path` for reading without following a link at its last part (links
+/// earlier in the path are followed), and
 /// without blocking on a FIFO (the regular-file check then refuses it).
 fn open_no_follow(path: &std::path::Path) -> std::io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();

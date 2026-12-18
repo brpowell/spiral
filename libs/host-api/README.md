@@ -451,14 +451,14 @@ and serves it through a `CustomizationSource`; without one, the routes below are
   and with the device's capabilities; `If-None-Match` with it is 304.
 - `GET /v1/files/{sha256}` serves a file only while a current slot names it, only within its kind's
   limits, and only if its bytes still hash to the name. Anything else, a malformed hash included,
-  is 404. The host opens the file once (never through a symlink), hashes it in chunks, then streams
-  that same handle, so a file replaced after the check isn't what's sent. A whole-file response
-  also hashes as it sends and holds back its last piece until the hash matches: a file rewritten
-  in place mid-send ends short, never whole and wrong. One range per request is honoured (others
-  get the whole file); each range checks the whole file again, which is fine because devices
-  download files whole into their cache. Devices still hash what they download. The body is
-  `Cache-Control: private, max-age=31536000, immutable`. Four are
-  checked or sent at once across all devices; one more is 503.
+  is 404. The host opens the file once (refusing a symlink at the path's last part; the hash check
+  covers the rest), hashes it in chunks, then streams that same handle, so a file replaced after
+  the check isn't what's sent. A whole-file response also hashes as it sends and holds back its
+  last piece until the hash matches: a file rewritten in place mid-send ends short, never whole
+  and wrong. One range per request is honoured (others get the whole file); each range checks the
+  whole file again, which is fine because devices download files whole into their cache. Devices
+  still hash what they download. The body is `Cache-Control: private, max-age=31536000,
+  immutable`. Four are checked or sent at once across all devices; one more is 503.
 - The live channel sends `{ "v": 1, "type": "customization_changed", "revision": N }` to a device
   subscribed to `customization_changed` when the revision moves on. A change while it isn't
   subscribed is sent when it subscribes.

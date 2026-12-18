@@ -136,10 +136,12 @@ pub(crate) fn atomic_install_item_dir(
     Ok((dest, replaced_version))
 }
 
-/// Copies an item folder: folders and regular files only. A symlink, or
-/// anything else (a FIFO, a socket, a device), refuses the whole copy: a link
-/// in an item could install, or export, a file from anywhere on this
-/// computer as one of the item's own.
+/// Copies an item folder: folders and regular files with one name only. A
+/// link of any kind (a symlink, any Windows reparse point, a file with other
+/// hard links) or anything else (a FIFO, a socket, a device) refuses the
+/// whole copy: a link in an item could install, or export, a file from
+/// anywhere on this computer as one of the item's own. The same rules as
+/// serving an item's files to devices (`packs::links`).
 pub(crate) fn copy_dir_recursive(src: &Path, dest: &Path) -> Result<(), String> {
     fs::create_dir_all(dest).map_err(|e| format!("failed to create {}: {e}", dest.display()))?;
 
@@ -148,17 +150,27 @@ pub(crate) fn copy_dir_recursive(src: &Path, dest: &Path) -> Result<(), String> 
         let path = entry.path();
         let target = dest.join(entry.file_name());
         // Never follows a link: the entry's own type, not its target's.
-        let file_type = fs::symlink_metadata(&path)
-            .map_err(|e| format!("failed to read {}: {e}", path.display()))?
-            .file_type();
-        if file_type.is_symlink() {
+        let meta = fs::symlink_metadata(&path)
+            .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+        let file_type = meta.file_type();
+        if super::links::is_link(&meta) {
             return Err(format!(
-                "{} is a symbolic link; items can't contain links",
+                "{} is a symbolic link or other link; items can't contain links",
                 path.display()
             ));
         } else if file_type.is_dir() {
             copy_dir_recursive(&path, &target)?;
         } else if file_type.is_file() {
+            // A copy would turn another name for a file outside the item into
+            // one of the item's own.
+            let other_names = super::links::has_other_names(&path, &meta)
+                .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+            if other_names {
+                return Err(format!(
+                    "{} has other hard links; items can't contain links",
+                    path.display()
+                ));
+            }
             fs::copy(&path, &target).map_err(|e| {
                 format!(
                     "failed to copy {} → {}: {e}",
@@ -327,6 +339,25 @@ mod tests {
                 "nothing is installed"
             );
         }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    // Unix and Windows (NTFS) alike: a copy would make the outside file the
+    // item's own, with one name, past the check that serving makes.
+    #[test]
+    fn a_hard_link_in_an_unpacked_item_refuses_the_install() {
+        let root = temp_root("install-hardlink");
+        let secret = root.join("outside");
+        fs::create_dir_all(&secret).unwrap();
+        fs::write(secret.join("id_ed25519"), b"private key").unwrap();
+        let src = root.join("src");
+        write_theme_item(&src, "bryan", "midnight", "1.0.0");
+        fs::create_dir_all(src.join("assets")).unwrap();
+        fs::hard_link(secret.join("id_ed25519"), src.join("assets/key.txt")).unwrap();
+        let installed = root.join("installed");
+        let err = install_item_into(&installed, &src, None).unwrap_err();
+        assert!(err.contains("hard links"), "{err}");
+        assert!(!installed.join("themes/bryan.midnight").exists());
         let _ = fs::remove_dir_all(&root);
     }
 
