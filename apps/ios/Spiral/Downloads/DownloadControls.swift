@@ -189,6 +189,7 @@ struct DownloadsSection: View {
     @Bindable var downloads: DownloadsModel
     @State private var confirmingOn = false
     @State private var preview: SwitchOnPreview?
+    @Environment(\.theme) private var theme
 
     var body: some View {
         Section {
@@ -207,20 +208,20 @@ struct DownloadsSection: View {
             }
             if downloads.pausedForSpace {
                 Label("Paused: not enough space", systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(theme.warning)
                     .accessibilityIdentifier("pausedForSpace")
             }
             if let error = downloads.editError {
                 Label(error, systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(theme.warning)
             }
         } header: {
-            Text("Downloads")
+            RowsHeader("Downloads")
         } footer: {
             if downloads.pausedForSpace {
-                Text("Downloads go on when more than 1 GB is free.")
+                RowsHeader("Downloads go on when more than 1 GB is free.")
             } else {
-                Text("When new songs are added to your library, they download to this phone when it syncs.")
+                RowsHeader("When new songs are added to your library, they download to this phone when it syncs.")
             }
         }
         .sheet(isPresented: $confirmingOn) {
@@ -246,18 +247,20 @@ private struct SwitchOnSheet: View {
     /// Nil if it couldn't be read.
     let preview: SwitchOnPreview?
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.theme) private var theme
 
     var body: some View {
         NavigationStack {
             Form {
+              Group {
                 Section {
                     // In the form, where it can wrap: too long for the bar.
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Download your full library now?")
-                            .font(.headline)
+                            .themeFont(.headline, weight: 500)
                             .accessibilityAddTraits(.isHeader)
                         Text("If not, new songs will still automatically download later.")
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(theme.textSecondary)
                     }
                 }
                 if let preview {
@@ -270,7 +273,10 @@ private struct SwitchOnSheet: View {
                     Button("Not Now") { answer(everything: false) }
                         .accessibilityIdentifier("downloadNotNow")
                 }
+              }
+              .themedRows()
             }
+            .themedPage()
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -295,7 +301,7 @@ private struct SwitchOnSheet: View {
                 if preview.bytes + DownloadEngine.reserveBytes > free {
                     Label("Not everything fits. Downloads pause when 1 GB is left.",
                           systemImage: "exclamationmark.triangle")
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(theme.warning)
                 }
             }
         }

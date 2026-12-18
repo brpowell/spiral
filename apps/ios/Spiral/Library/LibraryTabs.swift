@@ -204,14 +204,15 @@ struct SyncStatusMenu: View {
 /// The Computer tab's library summary.
 struct LibraryStatusSection: View {
     let session: LibrarySession
+    @Environment(\.theme) private var theme
 
     var body: some View {
-        Section("Library") {
+        Section {
             LabeledContent("Songs", value: session.library.songs.count.formatted())
             LabeledContent("Albums", value: session.library.albums.count.formatted())
             if let readError = session.library.readError {
                 Label(readError, systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(theme.warning)
             }
             switch session.status {
             case .syncing:
@@ -219,7 +220,7 @@ struct LibraryStatusSection: View {
             case .failed(let failure):
                 Label(SyncStatusText.failure(failure, host: session.host.hostName),
                       systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(theme.warning)
             case .idle:
                 TimelineView(.periodic(from: .now, by: 30)) { _ in
                     Text(SyncStatusText.lastSynced(session.lastSynced))
@@ -232,6 +233,8 @@ struct LibraryStatusSection: View {
             }
             Button("Sync Now") { Task { await session.sync() } }
                 .disabled(session.status == .syncing)
+        } header: {
+            RowsHeader("Library")
         }
     }
 }

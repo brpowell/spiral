@@ -271,6 +271,20 @@ final class BrandTests: XCTestCase {
             XCTAssertNotNil(UIFont(name: name, size: 17), name)
         }
     }
+
+    func testThemeFontsTakeTextStyleSizesAndFollowDynamicType() {
+        Theme.registerFonts(in: Bundle(for: AppModel.self))
+        let theme = Theme.builtIn
+        let standard = UITraitCollection(preferredContentSizeCategory: .large)
+        for style: UIFont.TextStyle in [.body, .headline, .footnote, .caption1] {
+            let sf = UIFont.preferredFont(forTextStyle: style, compatibleWith: standard)
+            let font = theme.uiFont(style, size: .large)
+            XCTAssertEqual(font.pointSize, sf.pointSize, accuracy: 0.01, "\(style.rawValue)")
+            XCTAssertTrue(font.familyName.hasPrefix("Rubik"), "Sprig Dark's typeface")
+            XCTAssertGreaterThan(theme.uiFont(style, size: .accessibility3).pointSize, sf.pointSize * 1.5)
+            XCTAssertLessThan(theme.uiFont(style, size: .xSmall).pointSize, sf.pointSize)
+        }
+    }
 }
 
 final class RevealHapticsTests: XCTestCase {
