@@ -25,7 +25,7 @@ export interface SegmentedBarProps {
 
 /**
  * One bar split into colored parts of a whole, with a key under it naming
- * each part and its value.
+ * each part and its value. Parts with no value are left out of both.
  */
 export function SegmentedBar({
   label,
@@ -57,20 +57,22 @@ export function SegmentedBar({
         )}
       </div>
       <ul className="segmented-bar__key" aria-label={label}>
-        {segments.map(({ id, label: name, valueLabel, color }) => (
-          <li key={id} className="segmented-bar__item">
-            <span
-              className="segmented-bar__swatch"
-              style={
-                color != null
-                  ? ({ "--segment-color": color } as CSSProperties)
-                  : undefined
-              }
-              aria-hidden
-            />
-            {name} <span className="segmented-bar__value">{valueLabel}</span>
-          </li>
-        ))}
+        {segments
+          .filter(({ value }) => share(value) > 0)
+          .map(({ id, label: name, valueLabel, color }) => (
+            <li key={id} className="segmented-bar__item">
+              <span
+                className="segmented-bar__swatch"
+                style={
+                  color != null
+                    ? ({ "--segment-color": color } as CSSProperties)
+                    : undefined
+                }
+                aria-hidden
+              />
+              {name} <span className="segmented-bar__value">{valueLabel}</span>
+            </li>
+          ))}
       </ul>
     </div>
   );
