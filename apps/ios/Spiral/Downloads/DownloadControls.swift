@@ -62,6 +62,7 @@ extension View {
 
 private struct TrackDownloadActions: ViewModifier {
     let trackId: String
+    @Environment(\.theme) private var theme
     @Environment(DownloadsModel.self) private var downloads: DownloadsModel?
 
     func body(content: Content) -> some View {
@@ -78,7 +79,7 @@ private struct TrackDownloadActions: ViewModifier {
                         Button("Download", systemImage: "arrow.down.circle") {
                             Task { await downloads.download([trackId]) }
                         }
-                        .tint(.accentColor)
+                        .tint(theme.accent)
                     }
                 }
             }
@@ -115,6 +116,7 @@ struct GroupDownloadMenu: View {
 /// A track's download state in its row. Nothing when it isn't downloaded.
 struct DownloadStatusIcon: View {
     let trackId: String
+    @Environment(\.theme) private var theme
     @Environment(DownloadsModel.self) private var downloads: DownloadsModel?
 
     var body: some View {
@@ -145,7 +147,7 @@ struct DownloadStatusIcon: View {
                 }
             }
             .font(.footnote)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(theme.textSecondary)
         }
     }
 }
@@ -153,11 +155,12 @@ struct DownloadStatusIcon: View {
 /// A small ring filling as a download writes; spinning while its size is unknown.
 private struct ProgressRing: View {
     let fraction: Double?
+    @Environment(\.theme) private var theme
 
     var body: some View {
         if let fraction {
             ZStack {
-                Circle().stroke(.quaternary, lineWidth: 2)
+                Circle().stroke(theme.border, lineWidth: 2)
                 Circle()
                     .trim(from: 0, to: fraction)
                     .stroke(.tint, style: StrokeStyle(lineWidth: 2, lineCap: .round))

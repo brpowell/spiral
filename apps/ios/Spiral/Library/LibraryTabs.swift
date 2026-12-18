@@ -159,6 +159,7 @@ enum SyncStatusText {
 /// failure, else a quiet icon. Its menu says when it last synced and syncs now.
 struct SyncStatusMenu: View {
     let session: LibrarySession
+    @Environment(\.theme) private var theme
 
     var body: some View {
         Menu {
@@ -185,15 +186,15 @@ struct SyncStatusMenu: View {
                 ProgressView().accessibilityLabel("Syncing")
             case .failed:
                 Image(systemName: "exclamationmark.arrow.triangle.2.circlepath")
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(theme.warning)
                     .accessibilityLabel("Sync failed")
             case .idle where session.library.readError != nil:
                 Image(systemName: "exclamationmark.triangle")
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(theme.warning)
                     .accessibilityLabel("Couldn't read the library")
             case .idle:
                 Image(systemName: "arrow.triangle.2.circlepath")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(theme.textSecondary)
                     .accessibilityLabel("Synced")
             }
         }

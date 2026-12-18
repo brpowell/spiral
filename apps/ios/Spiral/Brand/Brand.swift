@@ -186,10 +186,15 @@ extension View {
     /// Form or list rows on the theme's surface, with its ink and borders,
     /// in place of iOS's grouped greys, and buttons in its accent. Apply to
     /// the rows or their sections; title them with `RowsHeader`.
-    func themedRows() -> some View {
-        modifier(ThemedRows())
+    ///
+    /// `.page` is for a plain list, like the library's: rows straight on the
+    /// page, and buttons left to draw themselves (a track row is a button).
+    func themedRows(_ fill: RowsFill = .surface) -> some View {
+        modifier(ThemedRows(fill: fill))
     }
 }
+
+enum RowsFill { case surface, page }
 
 private struct ThemeFont: ViewModifier {
     let style: UIFont.TextStyle
@@ -203,14 +208,23 @@ private struct ThemeFont: ViewModifier {
 }
 
 private struct ThemedRows: ViewModifier {
+    let fill: RowsFill
     @Environment(\.theme) private var theme
 
     func body(content: Content) -> some View {
-        content
-            .listRowBackground(theme.surface)
-            .listRowSeparatorTint(theme.border)
-            .foregroundStyle(theme.text)
-            .buttonStyle(RowButtonStyle())
+        switch fill {
+        case .surface:
+            content
+                .listRowBackground(theme.surface)
+                .listRowSeparatorTint(theme.border)
+                .foregroundStyle(theme.text)
+                .buttonStyle(RowButtonStyle())
+        case .page:
+            content
+                .listRowBackground(Color.clear)
+                .listRowSeparatorTint(theme.border)
+                .foregroundStyle(theme.text)
+        }
     }
 }
 

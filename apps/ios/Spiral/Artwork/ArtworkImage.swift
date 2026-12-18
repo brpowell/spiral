@@ -40,14 +40,15 @@ struct ArtworkImage: View {
 
 struct ArtworkPlaceholder: View {
     let systemImage: String
+    @Environment(\.theme) private var theme
 
     var body: some View {
         Rectangle()
-            .fill(.quaternary)
+            .fill(theme.surfaceRaised)
             .overlay {
                 Image(systemName: systemImage)
                     .font(.title2)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(theme.textMuted)
             }
     }
 }
