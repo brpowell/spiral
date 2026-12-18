@@ -48,10 +48,23 @@ use tokio::sync::watch;
 pub const DEVICES_FILE: &str = "devices.db";
 
 /// The schema version this build writes, in `PRAGMA user_version`.
+///
+/// Versions 1 to 5 were only ever written by unreleased builds, so there is
+/// no upgrade from them: [`DeviceStore::open`] refuses them
+/// ([`DeviceStoreError::PreReleaseSchema`]).
 const SCHEMA_VERSION: i64 = 6;
 
-/// `install_id` is the id a device sends when it pairs, so it can pair
-/// again in place.
+/// The whole schema, as [`SCHEMA_VERSION`] has it.
+///
+/// In `devices`, `install_id` is the id a device sends when it pairs, so it
+/// can pair again in place.
+///
+/// The rest is offline downloads, keyed by device id. A device's rows go
+/// with it on a revoke, and stay when it pairs again (it keeps its id).
+///
+/// `download_plans` holds a plan's switch and clear times, `plan_tracks` its
+/// per-track overrides, and `held_tracks` the held set the device last
+/// reported. A device without a `download_plans` row has the default plan.
 const SCHEMA: &str = "
 CREATE TABLE devices (
     id TEXT PRIMARY KEY NOT NULL,
@@ -71,15 +84,6 @@ CREATE TABLE devices (
 );
 CREATE UNIQUE INDEX devices_install_id ON devices (install_id)
     WHERE install_id IS NOT NULL;
-";
-
-/// Offline downloads, keyed by device id. A device's rows go with it on a
-/// revoke, and stay when it pairs again (it keeps its id).
-///
-/// `download_plans` holds a plan's switch and clear times, `plan_tracks` its
-/// per-track overrides, and `held_tracks` the held set the device last
-/// reported. A device without a `download_plans` row has the default plan.
-const DOWNLOADS_SCHEMA: &str = "
 CREATE TABLE download_plans (
     device_id TEXT PRIMARY KEY NOT NULL,
     auto INTEGER NOT NULL,
@@ -100,36 +104,6 @@ CREATE TABLE held_tracks (
     audio_version TEXT NOT NULL,
     PRIMARY KEY (device_id, track_id)
 ) WITHOUT ROWID;
-";
-
-/// Version 1 to 2: when each device last synced, and to which rev.
-const MIGRATE_1_TO_2: &str = "
-ALTER TABLE devices ADD COLUMN last_synced_at_ms INTEGER;
-ALTER TABLE devices ADD COLUMN last_synced_rev INTEGER;
-";
-
-/// Version 2 to 3: what each device's hello says about downloads, and the
-/// download tables ([`DOWNLOADS_SCHEMA`]).
-const MIGRATE_2_TO_3: &str = "
-ALTER TABLE devices ADD COLUMN supports_downloads INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE devices ADD COLUMN free_bytes INTEGER;
-";
-
-/// Version 3 to 4: the size of each device's storage, as its hello says.
-const MIGRATE_3_TO_4: &str = "
-ALTER TABLE devices ADD COLUMN total_bytes INTEGER;
-";
-
-/// Version 4 to 5: what each device looks like, as its hello says, in JSON.
-const MIGRATE_4_TO_5: &str = "
-ALTER TABLE devices ADD COLUMN shape TEXT;
-";
-
-/// Version 5 to 6: what each device can render, as its hello says, and how
-/// showing its customization last went, as it reports; both in JSON.
-const MIGRATE_5_TO_6: &str = "
-ALTER TABLE devices ADD COLUMN capabilities TEXT;
-ALTER TABLE devices ADD COLUMN customization_status TEXT;
 ";
 
 /// How stale a device's stored last-seen time may get. Requests within
@@ -205,6 +179,9 @@ pub enum DeviceStoreError {
     Insecure { path: PathBuf, reason: String },
     /// The database was written by a newer build.
     NewerSchema { path: PathBuf, version: i64 },
+    /// The database was written by an unreleased build, before the schema was
+    /// settled. Nothing was changed; deleting the file and pairing again fixes it.
+    PreReleaseSchema { path: PathBuf, version: i64 },
     /// SQLite failed.
     Database(rusqlite::Error),
     /// The system has no randomness to make a token with.
@@ -225,6 +202,12 @@ impl fmt::Display for DeviceStoreError {
             DeviceStoreError::NewerSchema { path, version } => write!(
                 f,
                 "{} was written by a newer version of Spiral (schema {version})",
+                path.display()
+            ),
+            DeviceStoreError::PreReleaseSchema { path, version } => write!(
+                f,
+                "{} was written by a pre-release build of Spiral (schema {version}); \
+                 delete it and pair your devices again",
                 path.display()
             ),
             DeviceStoreError::Database(e) => write!(f, "paired devices database: {e}"),
@@ -975,26 +958,7 @@ fn migrate(conn: &Connection, path: &Path) -> Result<(), DeviceStoreError> {
     match version {
         0 => {
             conn.execute_batch(&format!(
-                "BEGIN IMMEDIATE; {SCHEMA} {DOWNLOADS_SCHEMA} \
-                 PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
-            ))
-            .inspect_err(|_| {
-                let _ = conn.execute_batch("ROLLBACK");
-            })?;
-            Ok(())
-        }
-        1..=5 => {
-            let from_1 = if version == 1 { MIGRATE_1_TO_2 } else { "" };
-            let (from_2, downloads) = if version <= 2 {
-                (MIGRATE_2_TO_3, DOWNLOADS_SCHEMA)
-            } else {
-                ("", "")
-            };
-            let from_3 = if version <= 3 { MIGRATE_3_TO_4 } else { "" };
-            let from_4 = if version <= 4 { MIGRATE_4_TO_5 } else { "" };
-            conn.execute_batch(&format!(
-                "BEGIN IMMEDIATE; {from_1} {from_2} {downloads} {from_3} {from_4} {MIGRATE_5_TO_6} \
-                 PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+                "BEGIN IMMEDIATE; {SCHEMA} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
             ))
             .inspect_err(|_| {
                 let _ = conn.execute_batch("ROLLBACK");
@@ -1002,6 +966,10 @@ fn migrate(conn: &Connection, path: &Path) -> Result<(), DeviceStoreError> {
             Ok(())
         }
         SCHEMA_VERSION => Ok(()),
+        version if version < SCHEMA_VERSION => Err(DeviceStoreError::PreReleaseSchema {
+            path: path.to_path_buf(),
+            version,
+        }),
         version => Err(DeviceStoreError::NewerSchema {
             path: path.to_path_buf(),
             version,
@@ -1280,230 +1248,35 @@ mod tests {
     }
 
     #[test]
-    fn a_version_1_database_gains_last_synced() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(DEVICES_FILE);
-        let hash = [7u8; 32];
-        {
+    fn a_pre_release_schema_is_refused_and_kept() {
+        for old in 1..SCHEMA_VERSION {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(DEVICES_FILE);
+            {
+                let conn = Connection::open(&path).unwrap();
+                conn.execute_batch(&format!(
+                    "CREATE TABLE devices (id TEXT PRIMARY KEY NOT NULL); \
+                     PRAGMA user_version = {old};"
+                ))
+                .unwrap();
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+            }
+
+            let err = DeviceStore::open(dir.path()).err().unwrap();
+            assert!(
+                matches!(err, DeviceStoreError::PreReleaseSchema { version, .. } if version == old),
+                "{old}: {err}"
+            );
             let conn = Connection::open(&path).unwrap();
-            conn.execute_batch(
-                "CREATE TABLE devices (
-                    id TEXT PRIMARY KEY NOT NULL,
-                    name TEXT NOT NULL,
-                    token_sha256 BLOB NOT NULL UNIQUE CHECK (length(token_sha256) = 32),
-                    created_at_ms INTEGER NOT NULL,
-                    last_seen_at_ms INTEGER,
-                    install_id TEXT
-                );
-                CREATE UNIQUE INDEX devices_install_id ON devices (install_id)
-                    WHERE install_id IS NOT NULL;
-                PRAGMA user_version = 1;",
-            )
-            .unwrap();
-            conn.execute(
-                "INSERT INTO devices (id, name, token_sha256, created_at_ms, last_seen_at_ms) \
-                 VALUES ('old', 'Phone', ?1, 5, 6)",
-                [&hash[..]],
-            )
-            .unwrap();
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-        }
-
-        let store = DeviceStore::open(dir.path()).unwrap();
-        let version: i64 = store
-            .conn()
-            .query_row("PRAGMA user_version", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(version, SCHEMA_VERSION);
-        assert_eq!(
-            store.list().unwrap(),
-            vec![PairedDevice {
-                id: "old".into(),
-                name: "Phone".into(),
-                created_at_ms: 5,
-                last_seen_at_ms: Some(6),
-                last_synced_at_ms: None,
-                last_synced_rev: None,
-                supports_downloads: false,
-                free_bytes: None,
-                total_bytes: None,
-                shape: None,
-                capabilities: None,
-                customization_status: None,
-            }]
-        );
-        assert_eq!(store.device_for_token_hash(&hash).as_deref(), Some("old"));
-        assert!(store.synced("old", 1, 10).unwrap());
-    }
-
-    #[test]
-    fn a_version_2_database_gains_downloads() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(DEVICES_FILE);
-        let hash = [9u8; 32];
-        {
-            let conn = Connection::open(&path).unwrap();
-            conn.execute_batch(
-                "CREATE TABLE devices (
-                    id TEXT PRIMARY KEY NOT NULL,
-                    name TEXT NOT NULL,
-                    token_sha256 BLOB NOT NULL UNIQUE CHECK (length(token_sha256) = 32),
-                    created_at_ms INTEGER NOT NULL,
-                    last_seen_at_ms INTEGER,
-                    install_id TEXT,
-                    last_synced_at_ms INTEGER,
-                    last_synced_rev INTEGER
-                );
-                CREATE UNIQUE INDEX devices_install_id ON devices (install_id)
-                    WHERE install_id IS NOT NULL;
-                PRAGMA user_version = 2;",
-            )
-            .unwrap();
-            conn.execute(
-                "INSERT INTO devices (id, name, token_sha256, created_at_ms, last_seen_at_ms, \
-                 last_synced_at_ms, last_synced_rev) VALUES ('old', 'Phone', ?1, 5, 6, 7, 8)",
-                [&hash[..]],
-            )
-            .unwrap();
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-        }
-
-        let store = DeviceStore::open(dir.path()).unwrap();
-        let version: i64 = store
-            .conn()
-            .query_row("PRAGMA user_version", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(version, SCHEMA_VERSION);
-        assert_eq!(
-            store.list().unwrap(),
-            vec![PairedDevice {
-                id: "old".into(),
-                name: "Phone".into(),
-                created_at_ms: 5,
-                last_seen_at_ms: Some(6),
-                last_synced_at_ms: Some(7),
-                last_synced_rev: Some(8),
-                supports_downloads: false,
-                free_bytes: None,
-                total_bytes: None,
-                shape: None,
-                capabilities: None,
-                customization_status: None,
-            }]
-        );
-        assert_eq!(
-            store.download_plan("old").unwrap(),
-            Some(spiral_sync::DownloadPlan::default())
-        );
-        assert_eq!(
-            store.held_set("old").unwrap(),
-            Some(spiral_sync::HeldSet::new())
-        );
-        assert_eq!(
-            store.store_hello("old", true, Some(42), Some(64)).unwrap(),
-            Some(true)
-        );
-        // Reopened, it is at the latest version and keeps what was stored.
-        drop(store);
-        let store = DeviceStore::open(dir.path()).unwrap();
-        let device = &store.list().unwrap()[0];
-        assert!(device.supports_downloads);
-        assert_eq!(device.free_bytes, Some(42));
-        assert_eq!(device.total_bytes, Some(64));
-    }
-
-    #[test]
-    fn a_version_3_database_gains_the_storage_size() {
-        let dir = tempfile::tempdir().unwrap();
-        let id = {
-            let store = DeviceStore::open(dir.path()).unwrap();
-            let id = store.issue("Phone", None).unwrap().device.id;
-            store.store_hello(&id, true, Some(42), Some(64)).unwrap();
-            store
-                .conn()
-                .execute_batch(
-                    "ALTER TABLE devices DROP COLUMN total_bytes; \
-                     ALTER TABLE devices DROP COLUMN shape; \
-                     ALTER TABLE devices DROP COLUMN capabilities; \
-                     ALTER TABLE devices DROP COLUMN customization_status; \
-                     PRAGMA user_version = 3;",
-                )
+            let version: i64 = conn
+                .query_row("PRAGMA user_version", [], |row| row.get(0))
                 .unwrap();
-            id
-        };
-
-        let store = DeviceStore::open(dir.path()).unwrap();
-        let device = &store.list().unwrap()[0];
-        assert_eq!(device.free_bytes, Some(42));
-        assert_eq!(device.total_bytes, None);
-        assert_eq!(
-            store.store_hello(&id, true, Some(42), Some(64)).unwrap(),
-            Some(true)
-        );
-        assert_eq!(store.list().unwrap()[0].total_bytes, Some(64));
-    }
-
-    #[test]
-    fn a_version_4_database_gains_the_shape() {
-        let dir = tempfile::tempdir().unwrap();
-        let id = {
-            let store = DeviceStore::open(dir.path()).unwrap();
-            let id = store.issue("Phone", None).unwrap().device.id;
-            store.store_hello(&id, true, Some(42), Some(64)).unwrap();
-            store
-                .conn()
-                .execute_batch(
-                    "ALTER TABLE devices DROP COLUMN shape; \
-                     ALTER TABLE devices DROP COLUMN capabilities; \
-                     ALTER TABLE devices DROP COLUMN customization_status; \
-                     PRAGMA user_version = 4;",
-                )
-                .unwrap();
-            id
-        };
-
-        let store = DeviceStore::open(dir.path()).unwrap();
-        let device = &store.list().unwrap()[0];
-        assert_eq!(device.total_bytes, Some(64));
-        assert_eq!(device.shape, None);
-        assert!(store.store_shape(&id, Some(&shape())).unwrap());
-        assert_eq!(store.list().unwrap()[0].shape, Some(shape()));
-    }
-
-    #[test]
-    fn a_version_5_database_gains_customization() {
-        let dir = tempfile::tempdir().unwrap();
-        let id = {
-            let store = DeviceStore::open(dir.path()).unwrap();
-            let id = store.issue("Phone", None).unwrap().device.id;
-            store.store_shape(&id, Some(&shape())).unwrap();
-            store
-                .conn()
-                .execute_batch(
-                    "ALTER TABLE devices DROP COLUMN capabilities; \
-                     ALTER TABLE devices DROP COLUMN customization_status; \
-                     PRAGMA user_version = 5;",
-                )
-                .unwrap();
-            id
-        };
-
-        let store = DeviceStore::open(dir.path()).unwrap();
-        let device = &store.list().unwrap()[0];
-        assert_eq!(device.shape, Some(shape()));
-        assert_eq!(device.capabilities, None);
-        assert!(store
-            .store_capabilities(&id, Some(&capabilities()))
-            .unwrap());
-        assert_eq!(store.capabilities(&id).unwrap(), Some(capabilities()));
+            assert_eq!(version, old);
+        }
     }
 
     fn capabilities() -> Capabilities {
