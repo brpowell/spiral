@@ -155,7 +155,7 @@ pub fn run() {
         .on_page_load(|webview, payload| {
             #[cfg(target_os = "linux")]
             if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
-                linux_webgl_workers::enable(webview);
+                linux_webgl_workers::enable(webview, payload.url());
             }
 
             // The webview owns playback state, so a reload would orphan any
