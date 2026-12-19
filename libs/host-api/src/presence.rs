@@ -6,13 +6,15 @@
 //! guard lives ([`hold`](DevicePresence::hold)), or is gone
 //! ([`gone`](DevicePresence::gone), [`clear`](DevicePresence::clear)).
 //!
-//! Today the one source is request activity: the [`DeviceStore`]
-//! (crate::DeviceStore) touches a device whenever its token authenticates
-//! and marks it gone when it is revoked, and the router holds it for the
-//! life of each authenticated request, streamed body included. A device is
-//! connected while it has a request in flight and for [`IDLE_WINDOW`] after
-//! its last one ends. A future held-open presence stream would be another
-//! source: one hold for as long as the stream is open.
+//! There are two sources. The main one is the live channel
+//! (`/v1/devices/self/live`): one hold for as long as the socket is open,
+//! and [`leave`](PresenceHold::leave) when it ends, so the device goes then.
+//! The other is request activity, for a device without a channel: the
+//! [`DeviceStore`](crate::DeviceStore) touches a device whenever its token
+//! authenticates and marks it gone when it is revoked, and the router holds
+//! it for the life of each authenticated request, streamed body included. A
+//! device is connected while anything holds it, and for [`IDLE_WINDOW`]
+//! after its last request unless it has left since.
 
 use crate::auth::AuthedDevice;
 use crate::limits;
@@ -27,10 +29,11 @@ use tokio::time::Instant;
 
 /// How long a device counts as connected after its last activity ends.
 ///
-/// Clients call the host only when they need something, so this is a
-/// guess at "still using the app". A client that wants to show as
-/// connected while idle polls more often than this.
-pub const IDLE_WINDOW: Duration = Duration::from_secs(90);
+/// A device that is using the app holds a live channel open, so this only
+/// covers the moments without one: between the requests of a device that is
+/// still connecting it, or that can't (a background download). It is no
+/// longer than a vanished device's channel takes to be noticed.
+pub const IDLE_WINDOW: Duration = Duration::from_secs(20);
 
 /// The paired devices connected right now. Cheap to clone: clones share
 /// one set.
@@ -77,6 +80,9 @@ struct Entry {
     holds: usize,
     /// When its last activity ended, or started for a touch.
     last_active: Instant,
+    /// The device left and hasn't been active since: it goes with its last
+    /// hold, without an idle window.
+    left: bool,
 }
 
 impl Default for DevicePresence {
@@ -120,7 +126,10 @@ impl DevicePresence {
         let mut state = self.inner.state();
         let now = Instant::now();
         match state.devices.get_mut(device_id) {
-            Some(entry) => entry.last_active = entry.last_active.max(now),
+            Some(entry) => {
+                entry.last_active = entry.last_active.max(now);
+                entry.left = false;
+            }
             None => {
                 let serial = state.next_serial;
                 state.next_serial += 1;
@@ -130,6 +139,7 @@ impl DevicePresence {
                         serial,
                         holds: 0,
                         last_active: now,
+                        left: false,
                     },
                 );
                 self.inner.publish(&state);
@@ -255,7 +265,8 @@ async fn sweep(presence: Weak<Inner>) {
 }
 
 /// Keeps a device connected while it lives (see [`DevicePresence::hold`]).
-/// Dropping it starts the device's idle window.
+/// Dropping it starts the device's idle window, unless the device
+/// [left](Self::leave).
 #[must_use = "the device counts as active only while the hold lives"]
 #[derive(Debug)]
 pub struct PresenceHold {
@@ -275,10 +286,35 @@ impl PresenceHold {
     pub fn is_holding(&self) -> bool {
         self.inner.is_some()
     }
-}
 
-impl Drop for PresenceHold {
-    fn drop(&mut self) {
+    /// Whether this hold still keeps its device connected: `false` once the
+    /// device is gone (revoked, the host stopped), even if it has come back
+    /// since.
+    pub fn still_holding(&self) -> bool {
+        let Some(hold) = &self.inner else {
+            return false;
+        };
+        let Some(inner) = hold.presence.upgrade() else {
+            return false;
+        };
+        let state = inner.state();
+        state
+            .devices
+            .get(&hold.device_id)
+            .is_some_and(|entry| entry.serial == hold.serial)
+    }
+
+    /// Drops the hold because the device left, last heard from at `heard`
+    /// (now, if it said goodbye). It drops out with its last hold, at once
+    /// if this is it, without an idle window. Other holds, such as a
+    /// response still streaming, keep it until they end. If it has been
+    /// active some other way since `heard`, it hasn't left: this is then an
+    /// ordinary drop.
+    pub fn leave(mut self, heard: Instant) {
+        self.release(Some(heard));
+    }
+
+    fn release(&mut self, left_at: Option<Instant>) {
         let Some(hold) = self.inner.take() else {
             return;
         };
@@ -293,12 +329,27 @@ impl Drop for PresenceHold {
             return;
         }
         entry.holds -= 1;
-        if entry.holds == 0 {
+        if left_at.is_some_and(|heard| entry.last_active <= heard) {
+            entry.left = true;
+        }
+        if entry.holds > 0 {
+            return;
+        }
+        if entry.left {
+            state.devices.remove(&hold.device_id);
+            inner.publish(&state);
+        } else {
             entry.last_active = entry.last_active.max(Instant::now());
             drop(state);
             // A new deadline, possibly the earliest.
             inner.wake.notify_one();
         }
+    }
+}
+
+impl Drop for PresenceHold {
+    fn drop(&mut self) {
+        self.release(None);
     }
 }
 
@@ -428,6 +479,58 @@ mod tests {
         settle().await;
         assert_eq!(presence.connected(), ids(&["phone"]));
         drop(fresh);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn leaving_skips_the_idle_window() {
+        let presence = DevicePresence::default();
+        let mut changes = presence.subscribe();
+        presence.touch("phone");
+        presence.hold("phone").leave(Instant::now());
+        assert!(presence.connected().is_empty());
+        assert!(changes.has_changed().unwrap());
+        changes.borrow_and_update();
+
+        // A later hold is the new entry's.
+        presence.touch("phone");
+        let hold = presence.hold("phone");
+        assert!(hold.still_holding());
+        presence.gone("phone");
+        assert!(!hold.still_holding());
+        presence.touch("phone");
+        assert!(!hold.still_holding());
+        hold.leave(Instant::now());
+        assert_eq!(presence.connected(), ids(&["phone"]));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn leaving_waits_for_other_holds() {
+        let presence = DevicePresence::default();
+        presence.touch("phone");
+        let channel = presence.hold("phone");
+        let request = presence.hold("phone");
+        channel.leave(Instant::now());
+        assert_eq!(presence.connected(), ids(&["phone"]));
+        drop(request);
+        assert!(presence.connected().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn activity_after_leaving_starts_a_window() {
+        let presence = DevicePresence::default();
+        presence.touch("phone");
+        let channel = presence.hold("phone");
+        let request = presence.hold("phone");
+        channel.leave(Instant::now());
+        // Another request while the first is still going.
+        presence.touch("phone");
+        drop(request);
+        tokio::time::advance(IDLE - Duration::from_secs(1)).await;
+        settle().await;
+        assert_eq!(presence.connected(), ids(&["phone"]));
+        tokio::time::advance(Duration::from_secs(1)).await;
+        settle().await;
+        assert!(presence.connected().is_empty());
     }
 
     #[tokio::test(start_paused = true)]

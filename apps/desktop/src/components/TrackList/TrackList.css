@@ -510,11 +510,15 @@
 
 .track-list__row--missing .track-item-title,
 .track-list__row--missing .track-list__cell--secondary,
-.track-list__row--missing .track-list__cell--duration {
+.track-list__row--missing .track-list__cell--duration,
+.track-list__row--transfer .track-item-title,
+.track-list__row--transfer .track-list__cell--secondary,
+.track-list__row--transfer .track-list__cell--duration {
   opacity: 0.5;
 }
 
-.track-list__missing-file-host {
+.track-list__missing-file-host,
+.track-list__transfer-host {
   display: inline-flex;
 }
 
@@ -522,6 +526,28 @@
   width: var(--track-row-indicator-width);
   height: var(--track-row-indicator-width);
   color: var(--color-danger, #e55);
+}
+
+.track-list__transfer {
+  width: var(--track-row-indicator-width);
+  height: var(--track-row-indicator-width);
+}
+
+.track-list__transfer--downloading {
+  color: var(--color-accent);
+  animation: track-list-transfer-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes track-list-transfer-pulse {
+  50% {
+    opacity: 0.4;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .track-list__transfer--downloading {
+    animation: none;
+  }
 }
 
 .track-list__cell {

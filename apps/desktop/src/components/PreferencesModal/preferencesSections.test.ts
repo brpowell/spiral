@@ -1,8 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  PREFERENCES_SECTIONS,
-  visiblePreferencesSections,
-} from "./preferencesSections";
+import { PREFERENCES_SECTIONS } from "./preferencesSections";
 
 describe("PREFERENCES_SECTIONS", () => {
   it("has no Sources section: music folders live under Library", () => {
@@ -10,14 +7,10 @@ describe("PREFERENCES_SECTIONS", () => {
     expect(ids[0]).toBe("library");
     expect(ids).not.toContain("sources");
   });
-});
 
-describe("visiblePreferencesSections", () => {
-  it("lists Devices only when the build ships it", () => {
-    const ids = (available: boolean) =>
-      visiblePreferencesSections(available).map((section) => section.id);
-    expect(ids(true)).toContain("devices");
-    expect(ids(false)).not.toContain("devices");
-    expect(ids(false)).toEqual(ids(true).filter((id) => id !== "devices"));
+  it("has no CD section: CD encoding lives under Devices", () => {
+    const ids = PREFERENCES_SECTIONS.map((section) => section.id);
+    expect(ids).toContain("devices");
+    expect(ids).not.toContain("cd");
   });
 });

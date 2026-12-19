@@ -85,7 +85,7 @@ import { SourcesSection } from "./SourcesSection";
 import { useDevicesAvailable } from "@/store/useDevicesAvailableStore";
 import {
   type PreferencesSectionId,
-  visiblePreferencesSections,
+  PREFERENCES_SECTIONS,
 } from "./preferencesSections";
 import "./PreferencesModal.css";
 
@@ -144,7 +144,7 @@ export function PreferencesModal() {
 
   const [activeSection, setActiveSection] =
     useState<PreferencesSectionId>("library");
-  // Settings › Devices only in builds that ship it; the backend decides.
+  // Connecting devices only in builds that ship it; the backend decides.
   const devicesAvailable = useDevicesAvailable();
   const [libraryRoot, setLibraryRoot] = useState("");
   const anyTagWriteWarningDismissed = useTagWriteConfirmStore((state) =>
@@ -459,7 +459,7 @@ export function PreferencesModal() {
             className="preferences__sidebar"
           >
             <SidebarList>
-              {visiblePreferencesSections(devicesAvailable).map((item) => (
+              {PREFERENCES_SECTIONS.map((item) => (
                 <li key={item.id}>
                   <SidebarItem
                     icon={item.icon}
@@ -517,25 +517,6 @@ export function PreferencesModal() {
                 <Separator />
 
                 <SourcesSection />
-              </div>
-            )}
-
-            {activeSection === "cd" && (
-              <div className="preferences__panel">
-                <FormField label={t("preferences:cd.encodeTo")}>
-                  <Select
-                    value={
-                      isKnownEncodingProfileId(settings.cdImportProfileId)
-                        ? (settings.cdImportProfileId as EncodingProfileId)
-                        : DEFAULT_CD_IMPORT_PROFILE_ID
-                    }
-                    onChange={(value) =>
-                      patchSettings({ cdImportProfileId: value })
-                    }
-                    options={ENCODING_PROFILE_SELECT_OPTIONS}
-                    aria-label={t("preferences:cd.encodeAria")}
-                  />
-                </FormField>
               </div>
             )}
 
@@ -684,9 +665,29 @@ export function PreferencesModal() {
               </div>
             )}
 
-            {activeSection === "devices" && devicesAvailable && (
+            {activeSection === "devices" && (
               <div className="preferences__panel">
-                <DevicesSection />
+                {devicesAvailable && (
+                  <>
+                    <DevicesSection />
+                    <Separator />
+                  </>
+                )}
+                <FormField label={t("preferences:cd.encodeTo")}>
+                  <Select
+                    value={
+                      isKnownEncodingProfileId(settings.cdImportProfileId)
+                        ? (settings.cdImportProfileId as EncodingProfileId)
+                        : DEFAULT_CD_IMPORT_PROFILE_ID
+                    }
+                    onChange={(value) =>
+                      patchSettings({ cdImportProfileId: value })
+                    }
+                    options={ENCODING_PROFILE_SELECT_OPTIONS}
+                    aria-label={t("preferences:cd.encodeAria")}
+                    className="preferences__cd-encoding"
+                  />
+                </FormField>
               </div>
             )}
 

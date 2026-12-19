@@ -4,6 +4,11 @@ import type {
   PopularityParams,
   TrackPopularityRow,
 } from "@/lib/popularity/popularity";
+import type {
+  GroupingKeys,
+  GroupingTags,
+  LibraryGroupingPayload,
+} from "@/types/grouping";
 import type { ItemSummary, ItemType } from "@/types/item";
 import type { SoundPackSummary } from "@/types/soundPack";
 import type {
@@ -27,6 +32,9 @@ import type {
 import type {
   ConnectedDevices,
   LibraryHostStatus,
+  DeviceDownloads,
+  DownloadsEdit,
+  DownloadsQuery,
   PairedDevice,
   PairingInvite,
 } from "@/types/libraryHost";
@@ -50,7 +58,7 @@ import type {
 import type { TrackMetadataUpdate } from "@/types/metadata";
 import { parseRepeatMode } from "./playback/playbackSession";
 import type { PlaybackSession } from "@/types/playbackSession";
-import type { Theme } from "@/types/theme";
+import type { Theme, ThemePalette } from "@/types/theme";
 import type { LoadedSkinPack, SkinSummary } from "@/types/skin";
 import type { SkinUserPreferences } from "@/types/skinPreferences";
 import type { LoadedVisualizer, VizSummary } from "@/types/visualizer";
@@ -176,6 +184,10 @@ function normalizeTrack(raw: Record<string, unknown>): Track {
     missingSince:
       (raw.missingSince as string | null | undefined) ??
       (raw.missing_since as string | null | undefined) ??
+      null,
+    fileSize:
+      (raw.fileSize as number | null | undefined) ??
+      (raw.file_size as number | null | undefined) ??
       null,
   };
 }
@@ -517,6 +529,18 @@ export async function getLibrary(): Promise<Track[]> {
   return rows.map(normalizeTrack);
 }
 
+/** The library's albums and artists, grouped on read in Rust. */
+export async function getLibraryGrouping(): Promise<LibraryGroupingPayload> {
+  return invoke<LibraryGroupingPayload>("get_library_grouping");
+}
+
+/** Grouping keys for tags that are not library tracks (yet), in order. */
+export async function getGroupingKeys(
+  tags: GroupingTags[],
+): Promise<GroupingKeys[]> {
+  return invoke<GroupingKeys[]>("get_grouping_keys", { tags });
+}
+
 export interface RefreshLibraryMetadataResult {
   updated: number;
   missing: number;
@@ -705,10 +729,16 @@ export interface PlaylistImageUpdate {
   coverIcon: string | null;
 }
 
+/** A design cover rendered as JPEG, saved as the playlist's cover image. */
+export type DesignCoverRender = {
+  jpegBase64: string;
+};
+
 export async function createPlaylist(
   title: string,
   description: string | null,
   image: PlaylistImageUpdate,
+  designCover: DesignCoverRender | null = null,
 ): Promise<PlaylistId> {
   return invoke<PlaylistId>("create_playlist", {
     title,
@@ -718,6 +748,7 @@ export async function createPlaylist(
     coverBackground: image.coverBackground,
     coverBackgroundEnd: image.coverBackgroundEnd,
     coverIcon: image.coverIcon,
+    designCover,
   });
 }
 
@@ -726,6 +757,7 @@ export async function updatePlaylist(
   title: string,
   description: string | null,
   image: PlaylistImageUpdate,
+  designCover: DesignCoverRender | null = null,
 ): Promise<void> {
   return invoke<void>("update_playlist", {
     id,
@@ -736,6 +768,38 @@ export async function updatePlaylist(
     coverBackground: image.coverBackground,
     coverBackgroundEnd: image.coverBackgroundEnd,
     coverIcon: image.coverIcon,
+    designCover,
+  });
+}
+
+/** A design playlist whose cover image the backfill should render. */
+export type DesignCoverJob = {
+  id: PlaylistId;
+  coverBackground: string | null;
+  coverBackgroundEnd: string | null;
+  coverIcon: string | null;
+};
+
+/** Design-mode playlists whose cover image is missing or damaged. */
+export async function getPlaylistsMissingDesignCover(): Promise<
+  DesignCoverJob[]
+> {
+  return invoke<DesignCoverJob[]>("get_playlists_missing_design_cover");
+}
+
+/**
+ * Save a backfill render drawn from `drawn`. Returns false when the playlist
+ * left design mode or its design changed since it was read.
+ */
+export async function storePlaylistDesignCover(
+  id: PlaylistId,
+  drawn: Omit<DesignCoverJob, "id">,
+  render: DesignCoverRender,
+): Promise<boolean> {
+  return invoke<boolean>("store_playlist_design_cover", {
+    id,
+    drawn,
+    render,
   });
 }
 
@@ -1100,6 +1164,18 @@ export async function renameGenreSettingsKey(
   newKey: string,
 ): Promise<void> {
   await invoke<void>("rename_genre_settings_key", { oldKey, newKey });
+}
+
+/** Derived colours for each token set, in order; null where they cannot be derived. */
+export async function deriveThemePalettes(
+  tokens: Record<string, string>[],
+): Promise<(ThemePalette | null)[]> {
+  return invoke<(ThemePalette | null)[]>("derive_theme_palettes", { tokens });
+}
+
+/** A cover's colours for visualizers; empty when it has none usable. */
+export async function artPaletteSwatches(artPath: string): Promise<string[]> {
+  return invoke<string[]>("art_palette_swatches", { artPath });
 }
 
 export async function getBuiltinThemes(): Promise<Theme[]> {
@@ -1754,6 +1830,45 @@ export async function answerPairingRequest(
   return invoke<boolean>("answer_pairing_request", { id, approved });
 }
 
+/**
+ * Emitted, with no payload, after any change to a device's download plan or
+ * held set: an edit on its page, or the device reporting what it holds.
+ */
+export const LIBRARY_HOST_DOWNLOADS_EVENT = "library-host://downloads";
+
+/**
+ * Pages of a device's tracks with their download status, from one read of
+ * the library. Null for a device that isn't paired. Rejects with a
+ * `LibraryHostError`.
+ */
+export async function getDeviceDownloads(
+  deviceId: string,
+  query: DownloadsQuery,
+): Promise<DeviceDownloads | null> {
+  return invoke<DeviceDownloads | null>("get_device_downloads", {
+    deviceId,
+    query,
+  });
+}
+
+/** Applies an edit from a device's page. False for a device that isn't paired. */
+export async function editDeviceDownloads(
+  deviceId: string,
+  edit: DownloadsEdit,
+): Promise<boolean> {
+  return invoke<boolean>("edit_device_downloads", { deviceId, edit });
+}
+
+/**
+ * Switches a device's auto-download on for tracks added from now on, leaving
+ * the rest of the library off it. False for a device that isn't paired.
+ */
+export async function autoDownloadNewTracks(
+  deviceId: string,
+): Promise<boolean> {
+  return invoke<boolean>("auto_download_new_tracks", { deviceId });
+}
+
 function normalizePlaybackSession(
   raw: Record<string, unknown> | null | undefined,
 ): PlaybackSession | null {
@@ -1821,6 +1936,8 @@ export interface TrackListPreferencesPayload {
   columnOrderByPreset: Partial<
     Record<"library" | "album" | "playlist" | "cd", string[]>
   >;
+  /** Columns added later that the saved hidden columns already account for. */
+  seenColumns?: string[];
 }
 
 function normalizeTrackListPreferences(
@@ -1877,7 +1994,19 @@ function normalizeTrackListPreferences(
     }
   }
 
-  return { columnWidths, hiddenColumnsByPreset, columnOrderByPreset };
+  const seenRaw =
+    (raw.seenColumns as unknown[] | undefined) ??
+    (raw.seen_columns as unknown[] | undefined);
+  const seenColumns = Array.isArray(seenRaw)
+    ? seenRaw.filter((v): v is string => typeof v === "string")
+    : [];
+
+  return {
+    columnWidths,
+    hiddenColumnsByPreset,
+    columnOrderByPreset,
+    seenColumns,
+  };
 }
 
 export async function getTrackListPreferences(): Promise<TrackListPreferencesPayload> {

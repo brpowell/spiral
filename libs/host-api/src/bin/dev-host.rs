@@ -3,7 +3,7 @@
 //! ```text
 //! dev-host --db <Library.db> [--spiral-folder <dir>] [--cache-dir <dir>]
 //!          [--identity-dir <dir>] [--addr 127.0.0.1:7878] [--token-file <file>]
-//!          [--pair] [--advertise]
+//!          [--pair] [--advertise] [--theme <theme.json>]
 //! ```
 //!
 //! The token comes from `--token-file` or else `SPIRAL_DEV_TOKEN`, never from
@@ -26,13 +26,23 @@
 //! `spiral-dev-host` data folder (never the shared temp folder, where
 //! another user could plant a key). Both are refused inside the Spiral
 //! folder. On start it prints the key's pin for `curl --pinnedpubkey`.
+//!
+//! With `--theme`, devices are shown that `theme.json` (a theme pack's
+//! manifest) in their `appearance` slot, as the desktop app will show its
+//! active theme. It is read again whenever it changes, and devices subscribed
+//! to `customization_changed` hear of it. Its tokens go out unchecked, so a
+//! broken file tests the device's fallback.
 
 use spiral_host_api::{
     router, serve_tls, AdvertiseConfig, Advertiser, AuthFuture, Authenticator, ConfirmFuture,
-    DevTokenAuth, DeviceAuth, DeviceStore, HostApi, HostIdentity, Pairing, PairingConfig,
-    PairingConfirm, PairingWindow, ServeConfig, SqliteHostLibrary,
+    CustomizationFile, CustomizationSource, DevTokenAuth, DeviceAuth, DeviceStore, HostApi,
+    HostFuture, HostIdentity, Pairing, PairingConfig, PairingConfirm, PairingWindow, ServeConfig,
+    SqliteHostLibrary,
 };
-use spiral_sync::PairingInvite;
+use spiral_sync::{
+    Capabilities, CustomizationResponse, CustomizationRevision, FileHash, ItemId, PairingInvite,
+    Slot, SlotItem, SlotKind, APPEARANCE_SLOT,
+};
 use std::ffi::OsString;
 use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
@@ -43,7 +53,7 @@ use tokio::sync::{mpsc, Mutex};
 
 const USAGE: &str = "usage: dev-host --db <Library.db> [--spiral-folder <dir>] \
                      [--cache-dir <dir>] [--identity-dir <dir>] [--addr <ip:port>] \
-                     [--token-file <file>] [--pair] [--advertise]\n\
+                     [--token-file <file>] [--pair] [--advertise] [--theme <theme.json>]\n\
                      The token comes from --token-file or SPIRAL_DEV_TOKEN; with --pair it \
                      is optional.";
 
@@ -65,6 +75,7 @@ struct Args {
     token_file: Option<PathBuf>,
     pair: bool,
     advertise: bool,
+    theme: Option<PathBuf>,
 }
 
 /// Parses the arguments after the program name. `state_dir` is where the
@@ -82,6 +93,7 @@ fn parse_args(
     let mut token_file = None;
     let mut pair = false;
     let mut advertise = false;
+    let mut theme = None;
     let mut args = args.into_iter();
     while let Some(flag) = args.next() {
         let flag = flag.to_string_lossy().into_owned();
@@ -108,6 +120,7 @@ fn parse_args(
                 addr = v.parse().map_err(|e| format!("--addr {v}: {e}"))?;
             }
             "--token-file" => token_file = Some(PathBuf::from(value()?)),
+            "--theme" => theme = Some(PathBuf::from(value()?)),
             "--token" => {
                 return Err(format!(
                     "--token is gone: a token on the command line shows in `ps`. \
@@ -141,6 +154,7 @@ fn parse_args(
         token_file,
         pair,
         advertise,
+        theme,
     })
 }
 
@@ -331,8 +345,129 @@ fn pairing_api(
         devices: DeviceAuth::new(Arc::clone(&devices)),
         dev: token.map(DevTokenAuth::new),
     };
+    let mut connected = devices.presence().subscribe();
+    tokio::spawn(async move {
+        while connected.changed().await.is_ok() {
+            let ids = connected.borrow_and_update().clone();
+            tracing::info!(connected = ?ids, "connected devices changed");
+        }
+    });
     let pairing = Pairing::new(window, devices, StdinConfirm::spawn(), HOST_NAME);
     Ok(HostApi::new(library, auth, args.cache_dir.clone()).with_pairing(pairing))
+}
+
+/// `--theme`: one `appearance` slot from a theme.json, read again when the
+/// file changes.
+#[derive(Clone)]
+struct ThemeFile {
+    response: Arc<std::sync::Mutex<CustomizationResponse>>,
+    revisions: Arc<tokio::sync::watch::Sender<CustomizationRevision>>,
+}
+
+impl ThemeFile {
+    /// Reads `path` now and once a second after, on a thread of its own.
+    fn watch(path: PathBuf) -> Self {
+        let empty = CustomizationResponse {
+            revision: CustomizationRevision(0),
+            slots: vec![],
+        };
+        let source = ThemeFile {
+            response: Arc::new(std::sync::Mutex::new(empty)),
+            revisions: Arc::new(tokio::sync::watch::channel(CustomizationRevision(0)).0),
+        };
+        let watcher = source.clone();
+        std::thread::spawn(move || {
+            let mut last: Option<Vec<u8>> = None;
+            loop {
+                let bytes = std::fs::read(&path).ok();
+                if bytes != last {
+                    watcher.load(&path, bytes.as_deref());
+                    last = bytes;
+                }
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
+        });
+        source
+    }
+
+    /// Shows the theme in `bytes`, or no slot if it doesn't read, under the
+    /// next revision.
+    fn load(&self, path: &Path, bytes: Option<&[u8]>) {
+        let slot = match bytes.map(theme_slot) {
+            Some(Ok(slot)) => {
+                tracing::info!(theme = %slot.item.name, "showing devices a theme");
+                Some(slot)
+            }
+            Some(Err(e)) => {
+                tracing::warn!("{}: {e}; showing no theme", path.display());
+                None
+            }
+            None => {
+                tracing::warn!("can't read {}; showing no theme", path.display());
+                None
+            }
+        };
+        let mut response = self.response.lock().unwrap_or_else(|e| e.into_inner());
+        response.revision = CustomizationRevision(response.revision.0 + 1);
+        response.slots = slot.into_iter().collect();
+        self.revisions.send_replace(response.revision);
+    }
+}
+
+/// The `appearance` slot for a theme.json: its colour tokens and font as
+/// they are, unchecked.
+fn theme_slot(bytes: &[u8]) -> Result<Slot, String> {
+    let manifest: serde_json::Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    let text = |key: &str| {
+        manifest[key]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| format!("no {key:?}"))
+    };
+    let tokens = manifest["tokens"]
+        .as_object()
+        .ok_or_else(|| "no \"tokens\"".to_owned())?;
+    let colours: serde_json::Map<String, serde_json::Value> = tokens
+        .iter()
+        .filter(|(key, _)| key.starts_with("color-"))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    Ok(Slot {
+        slot: APPEARANCE_SLOT.into(),
+        kind: SlotKind::theme(),
+        item: SlotItem {
+            id: ItemId::new(&text("publisherId")?, "theme", &text("id")?),
+            version: text("version")?,
+            name: text("name")?,
+        },
+        payload: serde_json::json!({
+            "tokens": colours,
+            "font": tokens.get("font-ui").cloned().unwrap_or_else(|| "system-ui".into()),
+        }),
+        files: vec![],
+    })
+}
+
+impl CustomizationSource for ThemeFile {
+    fn customization<'a>(
+        &'a self,
+        _capabilities: &'a Capabilities,
+    ) -> HostFuture<'a, CustomizationResponse> {
+        let response = self
+            .response
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        Box::pin(async move { Ok(response) })
+    }
+
+    fn revisions(&self) -> tokio::sync::watch::Receiver<CustomizationRevision> {
+        self.revisions.subscribe()
+    }
+
+    fn file<'a>(&'a self, _sha256: &'a FileHash) -> HostFuture<'a, Option<CustomizationFile>> {
+        Box::pin(async { Ok(None) })
+    }
 }
 
 /// The addresses an invite lists: `addr`'s IP, or for a wildcard address
@@ -497,6 +632,13 @@ async fn main() -> ExitCode {
         let token = token.expect("a token is required without --pair");
         HostApi::new(library, DevTokenAuth::new(token), args.cache_dir)
     };
+    let api = match &args.theme {
+        Some(path) => {
+            println!("showing devices the theme in {}", path.display());
+            api.with_customization(ThemeFile::watch(path.clone()))
+        }
+        None => api,
+    };
     let app = router(api);
     // Never fatal: the host serves whether or not it can advertise.
     let advertiser = if args.advertise {
@@ -558,6 +700,7 @@ mod tests {
                 token_file: None,
                 pair: false,
                 advertise: false,
+                theme: None,
             }
         );
         // A bare file name lives in the current folder.
@@ -736,5 +879,23 @@ mod tests {
         assert!(!inside.exists(), "a refused folder is never created");
         check_outside_spiral_folder("--identity-dir", &outside.path().join("id"), spiral.path())
             .unwrap();
+    }
+
+    #[test]
+    fn a_theme_json_becomes_an_appearance_slot() {
+        let manifest = br##"{ "id": "paper", "publisherId": "acme", "version": "1.2.0",
+            "name": "Paper", "tokens": { "color-bg": "#f7f3ea", "color-accent": "tomato",
+            "font-ui": "inter" } }"##;
+        let slot = theme_slot(manifest).unwrap();
+        assert_eq!(slot.slot, APPEARANCE_SLOT);
+        assert_eq!(slot.item.id.to_string(), "acme.theme.paper");
+        assert_eq!(
+            slot.payload,
+            serde_json::json!({
+                "tokens": { "color-bg": "#f7f3ea", "color-accent": "tomato" },
+                "font": "inter",
+            })
+        );
+        assert!(theme_slot(b"{}").is_err());
     }
 }

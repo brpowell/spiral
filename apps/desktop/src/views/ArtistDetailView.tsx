@@ -24,13 +24,13 @@ import {
   albumsForArtist,
   type ArtistBrowseMode,
   artistTotalDurationSeconds,
-  getArtistByKey,
 } from "@/lib/artists/artists";
 import { openConvertForTrackIds } from "@/lib/files/convertTracks";
 import { isTrackConvertible } from "@/lib/import/pendingImportTrack";
 import { formatDurationNatural } from "@/lib/format/format";
 import { useRemoveTracksDialog } from "@/hooks/useRemoveTracksDialog";
 import { useDetailReturnLabel } from "@/hooks/useDetailReturnLabel";
+import { useLibraryGroupingSettled } from "@/store/useLibraryGroupingStore";
 import { useNavigationStore } from "@/store/useNavigationStore";
 import { usePlayerStore } from "@/store/usePlayerStore";
 import type { Album } from "@/types/album";
@@ -62,8 +62,10 @@ export function ArtistDetailView({
   const addToQueue = usePlayerStore((s) => s.addToQueue);
   const openArtistEditor = usePlayerStore((s) => s.openArtistEditor);
 
-  const browseArtist = getArtistByKey(artists, artistKey);
-  const artist = browseArtist ?? getArtistByKey(performerArtists, artistKey);
+  const browseArtist = artists.find((a) => a.key === artistKey);
+  const artist =
+    browseArtist ?? performerArtists.find((a) => a.key === artistKey);
+  const groupingSettled = useLibraryGroupingSettled();
   const editorBrowseMode = browseArtist != null ? browseMode : "performers";
   const albumArtistsOnly = browseMode === "discography";
   const { openRemoveDialog, removeDialog } = useRemoveTracksDialog(
@@ -77,6 +79,8 @@ export function ArtistDetailView({
   );
 
   if (!artist) {
+    // A key the grouping doesn't have yet may be new (an artist just renamed).
+    if (!groupingSettled) return null;
     return (
       <div className="artist-detail artist-detail--missing">
         <Button

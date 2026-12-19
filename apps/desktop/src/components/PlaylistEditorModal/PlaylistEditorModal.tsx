@@ -343,7 +343,8 @@ export function PlaylistEditorModal() {
   );
 
   const resolveImageForSave = useCallback(
-    async (playlistId: PlaylistId) => {
+    /** `playlistId` is needed only to store a custom crop. */
+    async (playlistId: PlaylistId | null) => {
       const design = resolvePlaylistDesignFields(
         committedImageMode,
         coverBackground,
@@ -365,7 +366,7 @@ export function PlaylistEditorModal() {
         };
       }
 
-      if (customImageSourcePath && customImageCrop) {
+      if (customImageSourcePath && customImageCrop && playlistId !== null) {
         const cached = await storeCroppedPlaylistArt(
           playlistId,
           title.trim() || t("common:untitledPlaylist"),
@@ -411,16 +412,21 @@ export function PlaylistEditorModal() {
     setSaving(true);
     try {
       const desc = description.trim() || null;
-      if (isNew) {
-        const defaults = defaultPlaylistDesignCover();
+      if (isNew && committedImageMode !== "custom") {
+        // Created once with its final cover, so a design renders once.
+        const image = await resolveImageForSave(null);
+        const id = await createPlaylist(trimmedTitle, desc, image);
+        openPlaylist(id);
+      } else if (isNew) {
+        // Custom images need the real id for the art cache key: create the
+        // playlist without a cover image first, then save the image.
         const id = await createPlaylist(trimmedTitle, desc, {
-          imageMode: "design",
+          imageMode: "generated",
           customImagePath: null,
-          coverBackground: defaults.coverBackground,
+          coverBackground: null,
           coverBackgroundEnd: null,
-          coverIcon: defaults.coverIcon,
+          coverIcon: null,
         });
-        // Custom images need the real id for the art cache key.
         const image = await resolveImageForSave(id);
         await updatePlaylist(id, trimmedTitle, desc, image);
         openPlaylist(id);
@@ -436,6 +442,7 @@ export function PlaylistEditorModal() {
     title,
     description,
     isNew,
+    committedImageMode,
     editingPlaylistId,
     createPlaylist,
     updatePlaylist,

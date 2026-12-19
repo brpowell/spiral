@@ -30,6 +30,8 @@ use spiral_host_api::{
     IdentityError, PairedDevice, Pairing, PairingConfig, PairingConfirm, PairingWindow,
     ServeConfig, SqliteHostLibrary, DEVICES_FILE,
 };
+use spiral_sync::{DownloadPlan, HeldSet, PlanEdit};
+use std::collections::BTreeMap;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
@@ -42,8 +44,11 @@ use tokio::sync::{oneshot, Mutex as AsyncMutex};
 use tokio::task::JoinHandle;
 
 mod add_device;
+pub mod customization;
+pub mod downloads;
 mod gate;
 pub use add_device::{ConfirmBridge, PairingInviteInfo, PAIRING_EVENT, PAIRING_REQUEST_EVENT};
+pub use downloads::DOWNLOADS_EVENT;
 pub use gate::devices_available;
 
 /// The port the first start tries. Outside the ephemeral range, so an
@@ -62,7 +67,7 @@ pub const STATUS_EVENT: &str = "library-host://status";
 pub const DEVICES_EVENT: &str = "library-host://devices";
 
 /// Emitted with [`ConnectedDevices`] whenever the set of connected devices
-/// changes, and with none when the host stops.
+/// or what they are syncing changes, and with none when the host stops.
 pub const PRESENCE_EVENT: &str = "library-host://presence";
 
 /// In the app data folder: the TLS key and `devices.db`. Never in the
@@ -82,6 +87,18 @@ const STOP_MARGIN: Duration = Duration::from_millis(500);
 /// How long the devices event waits for more changes before it fires, so a
 /// burst (renames, a pairing storm) reloads Settings once.
 const DEVICES_EVENT_DEBOUNCE: Duration = Duration::from_millis(250);
+
+/// Waits until `changes` has been quiet for [`DEVICES_EVENT_DEBOUNCE`], so
+/// every change in a burst folds into one event, however long it runs.
+async fn settle<T>(changes: &mut tokio::sync::watch::Receiver<T>) {
+    loop {
+        changes.borrow_and_update();
+        tokio::time::sleep(DEVICES_EVENT_DEBOUNCE).await;
+        if !changes.has_changed().unwrap_or(false) {
+            return;
+        }
+    }
+}
 
 /// The most addresses the status lists, as many as an invite carries.
 const MAX_ADDRESSES: usize = 8;
@@ -172,6 +189,21 @@ pub struct PairedDeviceInfo {
     /// Unix milliseconds, to within a minute. `None` if it never connected
     /// after pairing.
     pub last_seen_at_ms: Option<i64>,
+    /// When it last caught up: said it holds the library up to
+    /// `last_synced_rev`, or reported the downloads it holds.
+    /// Unix milliseconds, to within a minute. `None` until it syncs after
+    /// pairing.
+    pub last_synced_at_ms: Option<i64>,
+    /// The library rev it holds, as of `last_synced_at_ms`.
+    pub last_synced_rev: Option<u64>,
+    /// It can store tracks for offline playback, as its last hello said.
+    pub supports_downloads: bool,
+    /// Free space for downloads, in bytes, as its last hello said.
+    pub free_bytes: Option<u64>,
+    /// The size of its storage, in bytes, as its last hello said.
+    pub total_bytes: Option<u64>,
+    /// What it looks like, as its last hello said.
+    pub shape: Option<spiral_sync::DeviceShape>,
 }
 
 impl From<PairedDevice> for PairedDeviceInfo {
@@ -181,29 +213,44 @@ impl From<PairedDevice> for PairedDeviceInfo {
             name: device.name,
             paired_at_ms: device.created_at_ms,
             last_seen_at_ms: device.last_seen_at_ms,
+            last_synced_at_ms: device.last_synced_at_ms,
+            last_synced_rev: device.last_synced_rev,
+            supports_downloads: device.supports_downloads,
+            free_bytes: device.free_bytes,
+            total_bytes: device.total_bytes,
+            shape: device.shape,
         }
     }
 }
 
-/// The paired devices connected right now: those with a request in flight
-/// or one within host-api's idle window (see
+/// The paired devices connected right now: those holding a live channel
+/// open, or that called a moment ago (see
 /// [`DevicePresence`](spiral_host_api::DevicePresence)).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConnectedDevices {
     /// Device ids, sorted.
     pub connected: Vec<String>,
+    /// Those syncing, by id: how far along, 0 to 100.
+    pub syncing: BTreeMap<String, u8>,
+    /// The ids of the tracks being sent to each connected device, by its id.
+    pub downloading: BTreeMap<String, Vec<String>>,
 }
 
 impl ConnectedDevices {
-    fn from_ids<'a>(ids: impl IntoIterator<Item = &'a String>) -> Self {
+    fn of(store: &DeviceStore) -> Self {
+        let connected = store.presence().connected();
+        let mut downloading = store.transfers().downloading();
+        downloading.retain(|device_id, _| connected.contains(device_id));
         ConnectedDevices {
-            connected: ids.into_iter().cloned().collect(),
+            connected: connected.into_iter().collect(),
+            syncing: store.sync_progress().syncing(),
+            downloading,
         }
     }
 }
 
-/// Told of each change to the connected devices.
+/// Told of each change to the connected devices and their syncs.
 type PresenceListener = dyn Fn(&ConnectedDevices) + Send + Sync;
 
 /// What the settings ask for, read each time the host reconciles.
@@ -273,6 +320,11 @@ pub struct LibraryHost {
     on_devices: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Told when the connected devices change, once the store is open.
     on_presence: Option<Arc<PresenceListener>>,
+    /// Told when a device's download plan or held set changes, once the
+    /// store is open.
+    on_downloads: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// What devices show, if set. Kept across restarts of the server.
+    customization: Option<Arc<customization::DesktopCustomization>>,
     /// Whether this build ships devices. When not, the host never starts
     /// and touches no files.
     available: bool,
@@ -303,7 +355,9 @@ impl LibraryHost {
             on_status: Box::new(on_status),
             on_devices: None,
             on_presence: None,
+            on_downloads: None,
             advertiser: None,
+            customization: None,
             available: devices_available(),
         }
     }
@@ -335,7 +389,7 @@ impl LibraryHost {
         self
     }
 
-    /// Calls `on_presence` whenever the connected devices change, including
+    /// Calls `on_presence` whenever the connected devices or their syncs change, including
     /// to none when the host stops.
     pub fn with_presence_listener(
         mut self,
@@ -345,7 +399,32 @@ impl LibraryHost {
         self
     }
 
+    /// Calls `on_downloads` whenever a device's download plan or held set
+    /// changes: an edit on its page, or the device reporting what it holds.
+    pub fn with_downloads_listener(
+        mut self,
+        on_downloads: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
+        self.on_downloads = Some(Arc::new(on_downloads));
+        self
+    }
+
     /// Advertises the server on the LAN while it runs.
+    /// Serves `source` to devices as what they show.
+    pub fn with_customization(mut self, source: customization::DesktopCustomization) -> Self {
+        self.customization = Some(Arc::new(source));
+        self
+    }
+
+    /// Resolves what devices show again, off the async runtime. A no-op
+    /// without a customization source.
+    pub fn refresh_customization(&self) {
+        if let Some(source) = &self.customization {
+            let source = Arc::clone(source);
+            tauri::async_runtime::spawn_blocking(move || source.refresh());
+        }
+    }
+
     pub fn with_advertiser(mut self, advertiser: impl HostAdvertiser) -> Self {
         self.advertiser = Some(Box::new(advertiser));
         self
@@ -425,31 +504,52 @@ impl LibraryHost {
         let store = tokio::task::spawn_blocking(move || DeviceStore::open(&dir))
             .await
             .map_err(|e| HostError::other(e.to_string()))??;
+        let store = Arc::new(store);
         if let Some(on_devices) = &self.on_devices {
             let on_devices = Arc::clone(on_devices);
             let mut changes = store.subscribe();
             // Ends with the store, which lives as long as the host.
             tokio::spawn(async move {
                 while changes.changed().await.is_ok() {
-                    // Changes during the wait fold into this one event.
-                    tokio::time::sleep(DEVICES_EVENT_DEBOUNCE).await;
-                    changes.borrow_and_update();
+                    settle(&mut changes).await;
                     on_devices();
+                }
+            });
+        }
+        if let Some(on_downloads) = &self.on_downloads {
+            let on_downloads = Arc::clone(on_downloads);
+            let mut changes = store.subscribe_downloads();
+            // Ends with the store, like the devices listener, and folds a
+            // burst (a device reporting, then patching) into one event.
+            tokio::spawn(async move {
+                while changes.changed().await.is_ok() {
+                    settle(&mut changes).await;
+                    on_downloads();
                 }
             });
         }
         if let Some(on_presence) = &self.on_presence {
             let on_presence = Arc::clone(on_presence);
-            let mut changes = store.presence().subscribe();
-            // Ends with the store, like the devices listener.
+            let mut presence = store.presence().subscribe();
+            let mut syncs = store.sync_progress().subscribe();
+            let mut transfers = store.transfers().subscribe();
+            // Weak, so it ends with the store, like the devices listener.
+            let weak = Arc::downgrade(&store);
             tokio::spawn(async move {
-                while changes.changed().await.is_ok() {
-                    let connected = ConnectedDevices::from_ids(changes.borrow_and_update().iter());
-                    on_presence(&connected);
+                loop {
+                    let changed = tokio::select! {
+                        changed = presence.changed() => changed,
+                        changed = syncs.changed() => changed,
+                        changed = transfers.changed() => changed,
+                    };
+                    let (Ok(()), Some(store)) = (changed, weak.upgrade()) else {
+                        break;
+                    };
+                    on_presence(&ConnectedDevices::of(&store));
                 }
             });
         }
-        Ok(Arc::clone(slot.insert(Arc::new(store))))
+        Ok(Arc::clone(slot.insert(store)))
     }
 
     /// The host's TLS identity, created on first use. Chunk 5's invite
@@ -494,7 +594,7 @@ impl LibraryHost {
     /// open, which it always is while the host runs.
     pub async fn connected_devices(&self) -> ConnectedDevices {
         match self.devices.lock().await.as_ref() {
-            Some(store) => ConnectedDevices::from_ids(&store.presence().connected()),
+            Some(store) => ConnectedDevices::of(store),
             None => ConnectedDevices::default(),
         }
     }
@@ -511,6 +611,47 @@ impl LibraryHost {
                 .await
                 .map_err(|e| HostError::other(e.to_string()))??,
         )
+    }
+
+    /// A device's download plan and the held set it last reported. `None`
+    /// for a device that isn't paired.
+    pub async fn download_state(
+        &self,
+        device_id: String,
+    ) -> Result<Option<(DownloadPlan, HeldSet)>, HostError> {
+        self.ensure_available()?;
+        let Some(store) = self.existing_devices().await? else {
+            return Ok(None);
+        };
+        tokio::task::spawn_blocking(move || {
+            let Some(plan) = store.download_plan(&device_id)? else {
+                return Ok(None);
+            };
+            let held = store.held_set(&device_id)?.unwrap_or_default();
+            Ok(Some((plan, held)))
+        })
+        .await
+        .map_err(|e| HostError::other(e.to_string()))?
+    }
+
+    /// Applies the device page's edits to a device's plan, stamped with this
+    /// computer's clock. The device fetches the plan on its next sync.
+    /// `false` for a device that isn't paired.
+    pub async fn edit_downloads(
+        &self,
+        device_id: String,
+        edits: Vec<PlanEdit>,
+    ) -> Result<bool, HostError> {
+        self.ensure_available()?;
+        let Some(store) = self.existing_devices().await? else {
+            return Ok(false);
+        };
+        let plan = tokio::task::spawn_blocking(move || {
+            store.edit_download_plan_as_host(&device_id, &edits)
+        })
+        .await
+        .map_err(|e| HostError::other(e.to_string()))??;
+        Ok(plan.is_some())
     }
 
     async fn reconcile(&self, restart: bool) -> HostStatus {
@@ -608,6 +749,17 @@ impl LibraryHost {
             self.config.cache_dir.clone(),
         )
         .with_pairing(pairing);
+        let api = match &self.customization {
+            Some(source) => {
+                let source = Arc::clone(source);
+                let refreshed = Arc::clone(&source);
+                tokio::task::spawn_blocking(move || refreshed.refresh())
+                    .await
+                    .map_err(|e| HostError::other(e.to_string()))?;
+                api.with_customization(customization::SharedCustomization(source))
+            }
+            None => api,
+        };
         let (shutdown, stop) = oneshot::channel::<()>();
         let serve = self.config.serve.clone();
         let task = tokio::spawn(async move {
@@ -892,6 +1044,10 @@ pub fn init(app: &AppHandle) -> Result<(), String> {
         )
         .with_availability(available)
         .with_advertiser(advertise::Bonjour)
+        .with_customization(customization::DesktopCustomization::new({
+            let app = app.clone();
+            move || customization::app_active_items(&app)
+        }))
         .with_devices_listener({
             let emitter = app.clone();
             move || {
@@ -902,6 +1058,12 @@ pub fn init(app: &AppHandle) -> Result<(), String> {
             let emitter = app.clone();
             move |connected| {
                 let _ = emitter.emit(PRESENCE_EVENT, connected);
+            }
+        })
+        .with_downloads_listener({
+            let emitter = app.clone();
+            move || {
+                let _ = emitter.emit(DOWNLOADS_EVENT, ());
             }
         }),
     );
@@ -918,6 +1080,15 @@ pub fn init(app: &AppHandle) -> Result<(), String> {
         });
     }
     Ok(())
+}
+
+/// Tells devices of a change to the active theme or visualizer, or to any
+/// installed item, once it is resolved. Does nothing when the host isn't set
+/// up or this build doesn't ship devices.
+pub fn customization_changed(app: &AppHandle) {
+    if let Ok(host) = host(app) {
+        host.refresh_customization();
+    }
 }
 
 /// The managed host, or [`HostError::Disabled`] when this build doesn't ship

@@ -8,6 +8,7 @@ pub mod equalizer;
 pub mod file_playback;
 pub mod files;
 pub mod genre_settings;
+pub mod grouping;
 pub mod items;
 pub mod library;
 pub mod library_host;

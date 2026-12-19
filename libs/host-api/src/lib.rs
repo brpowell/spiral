@@ -10,7 +10,8 @@
 //!
 //! Paired devices live in a [`DeviceStore`]; [`DeviceAuth`] accepts their
 //! tokens. The store's [`DevicePresence`] says which are connected right
-//! now: those with a request in flight or one within [`IDLE_WINDOW`].
+//! now: those holding a live channel open, and those with a request in flight
+//! or one within [`IDLE_WINDOW`].
 //!
 //! The crate never binds an address. A host hands [`serve_tls`] any
 //! [`axum::serve::Listener`] it opened, with the TLS config of its
@@ -37,10 +38,51 @@
 //! - `GET /v1/sync/changes?library_id=&since=`: the
 //!   [`ChangesResponse`](spiral_sync::ChangesResponse) for that cursor.
 //! - `GET /v1/tracks/{id}/audio`: the track's audio file, with range requests.
+//!   MPEG-4 audio (`.m4a`, AAC or ALAC) is sent as `audio/mp4`.
 //! - `GET /v1/artwork/{hash}?max=N`: an image, the original or resized to
 //!   120, 300, 600 or 1200 px on the longer side.
+//! - `PUT /v1/devices/self`: the calling device's
+//!   [`DeviceHello`](spiral_sync::DeviceHello): its name, whether it
+//!   supports downloads and its free space. With [`Pairing`] set up.
 //! - `DELETE /v1/devices/self`: the calling device unpairs itself, with
 //!   [`Pairing`] set up. Its own token is the only one it can remove.
+//! - `PUT /v1/devices/self/sync`: a [`SyncCursor`](spiral_sync::SyncCursor)
+//!   the calling device holds the library up to.
+//! - `GET /v1/devices/self/live`: the calling device's live channel, a
+//!   WebSocket (HTTP/1.1 upgrade) it holds open for as long as it can. It is
+//!   connected meanwhile. Messages: [`DeviceMessage`](spiral_sync::DeviceMessage).
+//! - `GET /v1/devices/self/downloads/plan`: the calling device's
+//!   [`DownloadPlan`](spiral_sync::DownloadPlan), with an `ETag`;
+//!   `If-None-Match` with it answers 304.
+//! - `PATCH /v1/devices/self/downloads/plan`: a
+//!   [`PlanPatch`](spiral_sync::PlanPatch) in, the whole plan out. Edit
+//!   times ahead of the host's clock are clamped to it.
+//! - `PUT /v1/devices/self/downloads`: a
+//!   [`HeldReport`](spiral_sync::HeldReport) in, a
+//!   [`HeldReportResponse`](spiral_sync::HeldReportResponse) out: a delta
+//!   whose hash doesn't match the host's copy after it is
+//!   `inventory_needed`, and changes nothing.
+//!
+//! - `GET /v1/customization`: the
+//!   [`CustomizationResponse`](spiral_sync::CustomizationResponse) for the
+//!   calling device: the slots its hello's
+//!   [`Capabilities`](spiral_sync::Capabilities) can render, from the
+//!   host's [`CustomizationSource`]. With an `ETag`; `If-None-Match` with it
+//!   answers 304.
+//! - `GET /v1/files/{sha256}`: a file a current slot names, checked against
+//!   its hash and its kind's limits. Immutable.
+//! - `PUT /v1/devices/self/customization/status`: a
+//!   [`CustomizationStatus`](spiral_sync::CustomizationStatus) the host keeps
+//!   for its device page. Optional.
+//!
+//! The live channel tells a device subscribed to `customization_changed` of
+//! each new revision. The customization routes answer 404 on a host without
+//! a [`CustomizationSource`].
+//!
+//! The device routes answer 404 on a host without [`Pairing`]. The download
+//! routes take bodies up to [`HostLimits::max_downloads_body_bytes`], read
+//! only once the request has authenticated; every other route takes
+//! [`HostLimits::max_body_bytes`].
 //!
 //! [`HostLimits`] bounds how long a request may take to answer, how many run
 //! at once and how large a request body may be.
@@ -49,25 +91,33 @@ mod admission;
 pub mod advertise;
 mod artwork;
 mod auth;
+mod customization;
 mod devices;
+mod downloads;
+mod file_body;
 mod identity;
 mod library;
 mod limits;
+mod live;
 mod pairing;
 mod presence;
 mod private_files;
 mod routes;
 mod serve;
 mod sqlite;
+mod sync_progress;
+mod transfers;
 
 pub use admission::ConnectionTrust;
 #[cfg(feature = "bonjour")]
 pub use advertise::{AdvertiseConfig, AdvertiseError, Advertiser};
 pub use auth::{AuthFuture, AuthedDevice, Authenticator, DevTokenAuth};
+pub use customization::{CustomizationFile, CustomizationSource};
 pub use devices::{
     token_sha256, DeviceAuth, DeviceStore, DeviceStoreError, IssuedDevice, PairedDevice, Renamed,
     DEVICES_FILE,
 };
+pub use downloads::plan_etag;
 pub use identity::{HostIdentity, IdentityError, IDENTITY_FILE};
 pub use library::{is_artwork_hash, ArtworkOriginal, HostFuture, HostLibrary, HostLibraryError};
 pub use limits::HostLimits;
@@ -79,3 +129,5 @@ pub use presence::{DevicePresence, PresenceHold, IDLE_WINDOW};
 pub use routes::{router, HostApi};
 pub use serve::{serve_connection, serve_tls, InvalidServeConfig, PeerIp, ServeConfig};
 pub use sqlite::{SqliteHostLibrary, AUDIO_EXTENSIONS};
+pub use sync_progress::{SyncProgress, SyncReport};
+pub use transfers::{DeviceTransfers, Transfers};

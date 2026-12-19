@@ -1,15 +1,13 @@
 import { Fragment, useMemo } from "react";
 import { useTranslation } from "react-i18next";
-import { albumKey, groupTracksIntoAlbums } from "@/lib/albums/albums";
 import { DEFAULT_ARTIST_JOIN_DELIMITER } from "@/lib/artists/artistNames";
-import { groupTracksIntoArtists } from "@/lib/artists/artists";
-import { isTrackImporting } from "@/lib/import/pendingImportTrack";
+import { useTrackGroupKeys } from "@/hooks/useTrackGroupKeys";
 import {
   artistLinksForTrack,
   isAlbumInLibrary,
 } from "@/lib/tracks/trackNavigation";
+import { useLibraryGroups } from "@/store/useLibraryGroupingStore";
 import { useNavigationStore } from "@/store/useNavigationStore";
-import { usePlayerStore } from "@/store/usePlayerStore";
 import type { Track } from "@/types/track";
 import { ScrollingText } from "@/components/ScrollingText/ScrollingText";
 
@@ -80,33 +78,24 @@ function NowPlayingSubtitleLinks({
   fallback: string;
 }) {
   const { t } = useTranslation("playback");
-  const library = usePlayerStore((s) => s.library);
   const openArtist = useNavigationStore((s) => s.openArtist);
   const openAlbum = useNavigationStore((s) => s.openAlbum);
-
-  const liveLibrary = useMemo(
-    () => library.filter((item) => !isTrackImporting(item)),
-    [library],
-  );
+  const groups = useLibraryGroups();
+  const keys = useTrackGroupKeys(track);
   const linkableArtistKeys = useMemo(
-    () =>
-      new Set(
-        groupTracksIntoArtists(liveLibrary, "performers").map(
-          (artist) => artist.key,
-        ),
-      ),
-    [liveLibrary],
+    () => new Set(groups.performersByKey.keys()),
+    [groups],
   );
   const libraryAlbumKeys = useMemo(
-    () => new Set(groupTracksIntoAlbums(liveLibrary).map((album) => album.key)),
-    [liveLibrary],
+    () => new Set(groups.albumsByKey.keys()),
+    [groups],
   );
 
   const artistLinks = track.artist?.trim()
-    ? artistLinksForTrack(track, linkableArtistKeys)
+    ? artistLinksForTrack(keys, linkableArtistKeys)
     : [];
   const albumName = track.album?.trim() ?? "";
-  const albumLinkable = isAlbumInLibrary(track, libraryAlbumKeys);
+  const albumLinkable = isAlbumInLibrary(keys, libraryAlbumKeys);
 
   if (artistLinks.length === 0 && !albumName) {
     return fallback;
@@ -134,7 +123,7 @@ function NowPlayingSubtitleLinks({
           <SubtitleLink
             label={albumName}
             ariaLabel={t("nowPlaying.viewAlbum", { name: albumName })}
-            onOpen={() => openAlbum(albumKey(track))}
+            onOpen={() => keys && openAlbum(keys.albumKey)}
           />
         ) : (
           albumName

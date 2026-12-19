@@ -3,7 +3,6 @@ import {
   describeDevicesCommandError,
   describeLibraryHostError,
   formatCountdown,
-  formatDeviceTime,
   isLibraryHostError,
   sortDevices,
 } from "./libraryHost";
@@ -54,14 +53,6 @@ describe("describeDevicesCommandError", () => {
   });
 });
 
-describe("formatDeviceTime", () => {
-  it("formats a date and time, or a dash for nonsense", () => {
-    const when = Date.UTC(2026, 2, 3, 12, 0);
-    expect(formatDeviceTime(when, "en-US")).toMatch(/Mar 3, 2026/);
-    expect(formatDeviceTime(Number.NaN, "en-US")).toBe("—");
-  });
-});
-
 describe("Connect a device helpers", () => {
   it("describes the errors Connect a device can meet", () => {
     expect(describeLibraryHostError({ kind: "notRunning" })).toMatch(
@@ -87,6 +78,12 @@ describe("sortDevices", () => {
     name,
     pairedAtMs,
     lastSeenAtMs: null,
+    lastSyncedAtMs: null,
+    lastSyncedRev: null,
+    supportsDownloads: false,
+    freeBytes: null,
+    totalBytes: null,
+    shape: null,
   });
   const names = (list: string[]) =>
     sortDevices(list.map((name) => device(name))).map((d) => d.name);

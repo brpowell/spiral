@@ -9,7 +9,7 @@ export interface AudioAnalyser {
   getByteTimeDomainData(array: Uint8Array<ArrayBuffer>): void;
 }
 
-/** Must match `FFT_SIZE` / `BIN_COUNT` in `native_audio/analyser.rs`. */
+/** Must match `FFT_SIZE` / `BIN_COUNT` in `libs/analyser`. */
 export const NATIVE_ANALYSER_FFT_SIZE = 256;
 export const NATIVE_ANALYSER_BIN_COUNT = NATIVE_ANALYSER_FFT_SIZE / 2;
 const FRAME_BYTES = NATIVE_ANALYSER_BIN_COUNT + NATIVE_ANALYSER_FFT_SIZE;

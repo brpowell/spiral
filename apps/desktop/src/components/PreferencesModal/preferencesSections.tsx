@@ -2,7 +2,6 @@ import type { ReactNode } from "react";
 import { t } from "@/lib/i18n/i18n";
 import {
   IconAudioWaveform,
-  IconDisc,
   IconGlasses,
   IconInfo,
   IconOpenFolder,
@@ -13,7 +12,6 @@ import {
 
 export type PreferencesSectionId =
   | "library"
-  | "cd"
   | "playback"
   | "listening"
   | "devices"
@@ -32,11 +30,6 @@ export const PREFERENCES_SECTIONS: PreferencesSectionConfig[] = [
     id: "library",
     label: t("preferences:sections.library"),
     icon: <IconOpenFolder />,
-  },
-  {
-    id: "cd",
-    label: t("preferences:sections.cd"),
-    icon: <IconDisc />,
   },
   {
     id: "playback",
@@ -69,15 +62,3 @@ export const PREFERENCES_SECTIONS: PreferencesSectionConfig[] = [
     icon: <IconRefresh />,
   },
 ];
-
-/**
- * The sections to list. Devices only when the build ships it: the backend
- * decides (see `useDevicesAvailable`).
- */
-export function visiblePreferencesSections(
-  devicesAvailable: boolean,
-): PreferencesSectionConfig[] {
-  return devicesAvailable
-    ? PREFERENCES_SECTIONS
-    : PREFERENCES_SECTIONS.filter((section) => section.id !== "devices");
-}

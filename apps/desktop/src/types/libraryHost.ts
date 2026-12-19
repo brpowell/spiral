@@ -32,6 +32,31 @@ export interface PairedDevice {
    * only for a device paired by an older build that never connected after.
    */
   lastSeenAtMs: number | null;
+  /**
+   * Unix milliseconds, to within a minute: when it last caught up: said it
+   * holds the library up to `lastSyncedRev`, or reported the downloads it
+   * holds. Null until it syncs after pairing.
+   */
+  lastSyncedAtMs: number | null;
+  /** The library rev it holds, as of `lastSyncedAtMs`. */
+  lastSyncedRev: number | null;
+  /** It can store tracks for offline playback, as its last hello said. */
+  supportsDownloads: boolean;
+  /** Free space for downloads in bytes, as its last hello said. */
+  freeBytes: number | null;
+  /** The size of its storage in bytes, as its last hello said. */
+  totalBytes: number | null;
+  /** What it looks like, as its last hello said. */
+  shape: DeviceShape | null;
+}
+
+/** Roughly what a device looks like. It never names the model. */
+export interface DeviceShape {
+  kind: "phone" | "tablet";
+  /** Width and height in pixels, held upright. From the device: any size. */
+  screen: [number, number];
+  /** What interrupts the screen: `pill` is a notch or an island. */
+  front: "pill" | "punch" | "home_button" | "plain";
 }
 
 /**
@@ -41,6 +66,10 @@ export interface PairedDevice {
 export interface ConnectedDevices {
   /** Device ids, sorted. */
   connected: string[];
+  /** Those syncing, by id: how far along, 0 to 100. */
+  syncing: Record<string, number>;
+  /** The ids of the tracks being sent to each, by device id. */
+  downloading: Record<string, string[]>;
 }
 
 /**
@@ -109,3 +138,73 @@ export type PairingRequestEvent =
       expiresInMs: number;
     }
   | { kind: "dismiss"; id: number };
+
+/**
+ * Where a track stands on a device. Downloaded only once the device has
+ * confirmed it holds the current audio; an edit made while the device is
+ * away shows as queued or removing until it syncs.
+ */
+export type TrackDownloadStatus =
+  "downloaded" | "queued" | "removing" | "outOfDate" | "notDownloaded";
+
+/** One row of a device's page. */
+export interface DownloadTrack {
+  id: string;
+  /** Null for a track deleted from the library that the device still holds. */
+  title: string | null;
+  artist: string | null;
+  album: string | null;
+  fileSize: number | null;
+  status: TrackDownloadStatus;
+}
+
+/** How many tracks have each status. */
+export type DownloadStatusCounts = Record<TrackDownloadStatus, number>;
+
+/** What "Download everything" would still send. */
+export interface SwitchOnPreview {
+  /** Tracks not on the device yet, removed ones included, and their size. */
+  tracks: number;
+  bytes: number;
+}
+
+/** Pages of a device's tracks, with the totals its page shows. */
+export interface DeviceDownloads {
+  /** The auto-download switch. */
+  auto: boolean;
+  /** Over every track, whatever the filter. */
+  counts: DownloadStatusCounts;
+  /** Tracks matching the filter. */
+  total: number;
+  /** One per range asked for, in the same order. */
+  pages: DownloadsPage[];
+  switchOn: SwitchOnPreview;
+}
+
+/** The rows of one {@link PageRange}. */
+export interface DownloadsPage {
+  offset: number;
+  tracks: DownloadTrack[];
+}
+
+/** A run of rows in the filtered list. */
+export interface PageRange {
+  offset: number;
+  /** At most 1000. */
+  limit: number;
+}
+
+/** Which pages to read, all from one read of the library. */
+export interface DownloadsQuery {
+  /** Only tracks with this status; all when null. */
+  status: TrackDownloadStatus | null;
+  /** At most 64. */
+  ranges: PageRange[];
+}
+
+/** An edit from a device's page. The host stamps it with its clock. */
+export type DownloadsEdit =
+  | { op: "pin"; trackIds: string[] }
+  | { op: "exclude"; trackIds: string[] }
+  | { op: "downloadEverything" }
+  | { op: "switchOff" };

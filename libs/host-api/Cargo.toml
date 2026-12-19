@@ -16,13 +16,15 @@ dev-host = ["bonjour", "dep:tracing-subscriber", "tokio/rt-multi-thread", "tokio
 bonjour = ["dep:if-addrs", "dep:windows-sys"]
 
 [dependencies]
-axum = { version = "0.8", default-features = false, features = ["http1", "http2", "json", "query", "tokio"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "http2", "json", "query", "tokio", "ws"] }
 constant_time_eq = "0.3"
 base64 = "0.22"
 # Same codecs as the desktop app, which wrote the artwork.
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
+# The live channel, over any stream of WebSocket messages.
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 http-body = "1"
-hyper = "1"
+hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["server-auto", "service", "tokio"] }
 # The host identity: a P-256 key and a self-signed certificate. ring only; no aws-lc-rs.
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
@@ -33,10 +35,13 @@ if-addrs = { version = "0.15", optional = true }
 rusqlite = { version = "0.32", features = ["bundled"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 serde = { version = "1", features = ["derive"] }
+# The download plan's ETag hashes its JSON.
+serde_json = "1"
 spiral-sync = { path = "../sync", features = ["host"] }
 # Writes the identity key to a temp file, then links it into place without replacing one.
 tempfile = "3"
-tokio = { version = "1", features = ["rt", "macros", "net", "sync", "time"] }
+# `fs`: customization files stream from the handle they were hashed through.
+tokio = { version = "1", features = ["fs", "rt", "macros", "net", "sync", "time"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
 tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.6", features = ["fs"] }
@@ -54,6 +59,8 @@ libc = "0.2"
 windows-sys = { version = "0.61", optional = true, features = ["Win32_Foundation", "Win32_NetworkManagement_Dns"] }
 
 [dev-dependencies]
+# In-memory channels that close and stream, for the live channel tests.
+futures-channel = "0.3"
 # A raw HTTP/2 client that can open a zero flow-control window.
 h2 = "0.4"
 # An HTTP/2 client for the TLS tests.
@@ -61,6 +68,8 @@ hyper = { version = "1", features = ["client", "http1", "http2"] }
 # TLS 1.2 for a test client the host must refuse.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 http-body-util = "0.1"
+# A WebSocket client for the live channel tests. Same version as axum's.
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "test-util", "time"] }
 # Reads the SubjectPublicKeyInfo the TLS tests' client pins.

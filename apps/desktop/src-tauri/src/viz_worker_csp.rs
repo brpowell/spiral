@@ -3,7 +3,7 @@
 //! A dedicated worker takes its policy from the worker script's own response,
 //! and Tauri only attaches the configured CSP to HTML assets. Without this
 //! header, pack code in the worker runs with no CSP at all. The frontend twin
-//! is `src/components/visualizer/sandbox/workerCsp.ts`; keep the two policies
+//! is `libs/viz-runtime/src/sandbox/workerCsp.ts`; keep the two policies
 //! identical (a frontend test checks), and the worker refuses to load packs
 //! when the policy is missing.
 

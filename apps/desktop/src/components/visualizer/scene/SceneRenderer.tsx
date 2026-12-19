@@ -17,7 +17,8 @@ import { Button } from "@/components/common/Button/Button";
 import { IconMaximize, IconMinimize } from "@/components/icons";
 import { t } from "@/lib/i18n/i18n";
 import { useVisualizerContextBuilder } from "@/components/visualizer/context";
-import { SandboxedVizRenderer } from "@/components/visualizer/sandbox/SandboxedVizRenderer";
+import { SandboxedVizRenderer, VizRestartPolicy } from "@spiral/viz-runtime";
+import { desktopSandboxHost } from "@/components/visualizer/sandboxHost";
 import "@/components/visualizer/audioVisualizer.css";
 import {
   sampleFrequencyData,
@@ -80,10 +81,6 @@ function layerSandboxEngine(
   return null;
 }
 
-/** Caps auto-restarts after fatal sandbox terminates (e.g. lock-screen watchdog). */
-const SANDBOX_RESTART_LIMIT = 3;
-const SANDBOX_RESTART_WINDOW_MS = 30_000;
-
 export interface SceneRendererProps extends VisualizerRendererProps {
   scene: VizScene;
   /** Effective visualizer contribution id (for loading layer entry scripts). */
@@ -135,7 +132,8 @@ function VizSceneLayerView({
   const sandboxRef = useRef<SandboxedVizRenderer | null>(null);
   const [sandboxEpoch, setSandboxEpoch] = useState(0);
   const [sandboxGeneration, setSandboxGeneration] = useState(0);
-  const restartStateRef = useRef({ count: 0, windowStart: 0 });
+  // Caps auto-restarts after fatal sandbox terminates (e.g. lock-screen watchdog).
+  const restartPolicyRef = useRef(new VizRestartPolicy());
   const dpr = context.size.dpr || window.devicePixelRatio || 1;
   const sizeReady = rect.w > 0 && rect.h > 0;
   const sandboxEngine = layerSandboxEngine(layer.kind);
@@ -212,9 +210,11 @@ function VizSceneLayerView({
     const layerLabel = `${visualizerId}/${entry}`;
     let cancelled = false;
     let sandbox: SandboxedVizRenderer | null = null;
+    let restartTimer: ReturnType<typeof setTimeout> | null = null;
     const abort = new AbortController();
 
     SandboxedVizRenderer.create({
+      ...desktopSandboxHost(),
       canvas,
       visualizerId,
       entry,
@@ -223,32 +223,30 @@ function VizSceneLayerView({
       height: rect.h,
       dpr,
       onFirstFrame: () => {
-        restartStateRef.current = { count: 0, windowStart: 0 };
+        restartPolicyRef.current.started(Date.now());
         onFirstFrameRef.current?.();
       },
+      onFrame: () => restartPolicyRef.current.drew(Date.now()),
       onTerminated: (reason) => {
         if (cancelled) return;
         if (sandboxRef.current === sandbox) {
           sandboxRef.current = null;
         }
 
-        const now = Date.now();
-        const state = restartStateRef.current;
-        if (now - state.windowStart > SANDBOX_RESTART_WINDOW_MS) {
-          state.count = 0;
-          state.windowStart = now;
-        }
-        if (state.count >= SANDBOX_RESTART_LIMIT) {
+        const decision = restartPolicyRef.current.failed(Date.now());
+        if (decision.action === "give-up") {
           console.error(
             `[visualizer] sandbox restart limit reached for ${layerLabel}: ${reason}`,
           );
           return;
         }
-        state.count += 1;
         console.warn(
-          `[visualizer] restarting sandbox ${layerLabel} (${state.count}/${SANDBOX_RESTART_LIMIT}): ${reason}`,
+          `[visualizer] restarting sandbox ${layerLabel} in ${decision.delayMs}ms: ${reason}`,
         );
-        setSandboxGeneration((g) => g + 1);
+        restartTimer = setTimeout(() => {
+          restartTimer = null;
+          if (!cancelled) setSandboxGeneration((g) => g + 1);
+        }, decision.delayMs);
       },
       signal: abort.signal,
     })
@@ -271,6 +269,7 @@ function VizSceneLayerView({
 
     return () => {
       cancelled = true;
+      if (restartTimer !== null) clearTimeout(restartTimer);
       abort.abort();
       if (sandboxRef.current === sandbox) {
         sandboxRef.current = null;

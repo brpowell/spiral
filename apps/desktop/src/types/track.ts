@@ -67,6 +67,8 @@ export interface Track {
   sourceId?: number;
   /** When the library found the file missing on disk; null while present. */
   missingSince?: string | null;
+  /** The file's size in bytes; null until the library measures it. */
+  fileSize?: number | null;
 }
 
 /** Copy MusicBrainz ID fields, treating missing values as empty. */

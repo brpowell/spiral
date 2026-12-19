@@ -17,7 +17,16 @@ export interface TrackListPreferences {
     Record<TrackListPresetId, TrackListColumnId[]>
   >;
   columnOrderByPreset: Partial<Record<TrackListPresetId, TrackListColumnId[]>>;
+  /** Of {@link LATER_COLUMNS}, those the saved hidden columns account for. */
+  seenColumns: TrackListColumnId[];
 }
+
+/**
+ * Columns added after hidden columns were first saved. Saved preferences
+ * predate them, so each is hidden where it is hidden by default, once; after
+ * that the user's choice stands.
+ */
+const LATER_COLUMNS: TrackListColumnId[] = ["size"];
 
 const VALID_COLUMN_IDS = new Set<TrackListColumnId>([
   "index",
@@ -40,6 +49,7 @@ const VALID_COLUMN_IDS = new Set<TrackListColumnId>([
   "bitrate",
   "lyrics",
   "source",
+  "size",
 ]);
 
 export function defaultTrackListPreferences(): TrackListPreferences {
@@ -47,7 +57,32 @@ export function defaultTrackListPreferences(): TrackListPreferences {
     columnWidths: {},
     hiddenColumnsByPreset: {},
     columnOrderByPreset: {},
+    seenColumns: [...LATER_COLUMNS],
   };
+}
+
+/** Hides each column in {@link LATER_COLUMNS} the saved lists predate. */
+function hideLaterColumns(
+  hiddenColumnsByPreset: Partial<
+    Record<TrackListPresetId, TrackListColumnId[]>
+  >,
+  seen: unknown,
+): TrackListColumnId[] {
+  const seenIds = new Set(Array.isArray(seen) ? seen : []);
+  for (const id of LATER_COLUMNS) {
+    if (seenIds.has(id)) continue;
+    for (const [presetKey, hidden] of Object.entries(hiddenColumnsByPreset)) {
+      const preset = presetKey as TrackListPresetId;
+      if (
+        hidden &&
+        !hidden.includes(id) &&
+        defaultHiddenColumns(preset).includes(id)
+      ) {
+        hiddenColumnsByPreset[preset] = [...hidden, id];
+      }
+    }
+  }
+  return [...LATER_COLUMNS];
 }
 
 function filterHiddenColumnIds(
@@ -113,6 +148,7 @@ function normalizePreferences(
   }
 
   const hiddenColumnsByPreset = normalizeHiddenColumnsByPreset(raw);
+  const seenColumns = hideLaterColumns(hiddenColumnsByPreset, raw.seenColumns);
 
   const columnOrderByPreset: Partial<
     Record<TrackListPresetId, TrackListColumnId[]>
@@ -136,7 +172,12 @@ function normalizePreferences(
     }
   }
 
-  return { columnWidths, hiddenColumnsByPreset, columnOrderByPreset };
+  return {
+    columnWidths,
+    hiddenColumnsByPreset,
+    columnOrderByPreset,
+    seenColumns,
+  };
 }
 
 export function columnIdsForPreset(
@@ -318,6 +359,7 @@ const LIBRARY_HIDEABLE_COLUMNS: TrackListColumnId[] = [
   "bitrate",
   "lyrics",
   "source",
+  "size",
 ];
 
 const ALBUM_HIDEABLE_COLUMNS: TrackListColumnId[] =
@@ -330,4 +372,5 @@ const TRACK_LIST_HIDEABLE_BY_PRESET: Partial<
   playlist: LIBRARY_HIDEABLE_COLUMNS,
   album: ALBUM_HIDEABLE_COLUMNS,
   cd: ["artist"],
+  device: LIBRARY_HIDEABLE_COLUMNS,
 };

@@ -1,0 +1,312 @@
+import SpiralCore
+import SwiftUI
+
+// Plain download controls: standard menus, swipe actions and SF Symbols.
+
+/// Which actions a set of tracks offers.
+struct DownloadActions: Equatable {
+    /// Some track isn't wanted yet: Download pins them.
+    var download: Bool
+    /// Some track is wanted or still on the phone: Remove Download excludes them.
+    var remove: Bool
+
+    init(_ group: GroupDownload) {
+        download = group.wanted < group.tracks
+        remove = group.wanted > 0 || group.held > 0
+    }
+}
+
+/// A track row's one swipe action: Download while the track isn't wanted
+/// (not downloaded, or still on the phone but being removed), Remove
+/// Download while it is.
+enum SwipeAction: Equatable {
+    case download
+    case remove
+
+    init(_ status: DownloadStatus) {
+        switch status {
+        case .notDownloaded, .removing: self = .download
+        case .downloaded, .queued, .outOfDate: self = .remove
+        }
+    }
+}
+
+/// Download and Remove Download for some tracks, as menu items.
+struct DownloadMenuItems: View {
+    let trackIds: [String]
+    @Environment(DownloadsModel.self) private var downloads: DownloadsModel?
+
+    var body: some View {
+        if let downloads {
+            let actions = DownloadActions(downloads.group(trackIds))
+            if actions.download {
+                Button("Download", systemImage: "arrow.down.circle") {
+                    Task { await downloads.download(trackIds) }
+                }
+            }
+            if actions.remove {
+                Button("Remove Download", systemImage: "minus.circle", role: .destructive) {
+                    Task { await downloads.removeDownload(trackIds) }
+                }
+            }
+        }
+    }
+}
+
+extension View {
+    /// A track row's download actions: in its context menu, and as a swipe.
+    func downloadActions(trackId: String) -> some View {
+        modifier(TrackDownloadActions(trackId: trackId))
+    }
+}
+
+private struct TrackDownloadActions: ViewModifier {
+    let trackId: String
+    @Environment(\.theme) private var theme
+    @Environment(DownloadsModel.self) private var downloads: DownloadsModel?
+
+    func body(content: Content) -> some View {
+        content
+            .contextMenu { DownloadMenuItems(trackIds: [trackId]) }
+            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                if let downloads {
+                    switch SwipeAction(downloads.status(trackId)) {
+                    case .remove:
+                        Button("Remove Download", systemImage: "minus.circle", role: .destructive) {
+                            Task { await downloads.removeDownload([trackId]) }
+                        }
+                    case .download:
+                        Button("Download", systemImage: "arrow.down.circle") {
+                            Task { await downloads.download([trackId]) }
+                        }
+                        .tint(theme.accent)
+                    }
+                }
+            }
+    }
+}
+
+/// An album's or playlist's download menu, for its toolbar.
+struct GroupDownloadMenu: View {
+    let trackIds: [String]
+    @Environment(DownloadsModel.self) private var downloads: DownloadsModel?
+
+    var body: some View {
+        if let downloads, !trackIds.isEmpty {
+            let group = downloads.group(trackIds)
+            Menu {
+                Text(DownloadText.downloaded(group))
+                DownloadMenuItems(trackIds: trackIds)
+            } label: {
+                Label("Downloads", systemImage: Self.symbol(group.coverage))
+            }
+            .accessibilityIdentifier("groupDownloads")
+        }
+    }
+
+    static func symbol(_ coverage: GroupCoverage) -> String {
+        switch coverage {
+        case .all: "arrow.down.circle.fill"
+        case .some: "arrow.down.circle.dotted"
+        case .none: "arrow.down.circle"
+        }
+    }
+}
+
+/// A track's download state in its row. Nothing when it isn't downloaded.
+struct DownloadStatusIcon: View {
+    let trackId: String
+    @Environment(\.theme) private var theme
+    @Environment(DownloadsModel.self) private var downloads: DownloadsModel?
+
+    var body: some View {
+        if let downloads {
+            let status = downloads.status(trackId)
+            let progress = downloads.progress[trackId]
+            Group {
+                switch status {
+                case .downloaded:
+                    Image(systemName: "arrow.down.circle.fill")
+                        .accessibilityLabel("Downloaded")
+                case .queued, .outOfDate:
+                    if let progress {
+                        ProgressRing(fraction: progress.fraction)
+                            .accessibilityLabel("Downloading")
+                    } else if status == .queued {
+                        Image(systemName: "clock")
+                            .accessibilityLabel("Waiting to download")
+                    } else {
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                            .accessibilityLabel("Out of date")
+                    }
+                case .removing:
+                    Image(systemName: "minus.circle")
+                        .accessibilityLabel("Removing download")
+                case .notDownloaded:
+                    EmptyView()
+                }
+            }
+            .font(.footnote)
+            .foregroundStyle(theme.textSecondary)
+        }
+    }
+}
+
+/// A small ring filling as a download writes; spinning while its size is unknown.
+private struct ProgressRing: View {
+    let fraction: Double?
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        if let fraction {
+            ZStack {
+                Circle().stroke(theme.border, lineWidth: 2)
+                Circle()
+                    .trim(from: 0, to: fraction)
+                    .stroke(.tint, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+            }
+            .frame(width: 13, height: 13)
+            .accessibilityValue(Text(fraction, format: .percent.precision(.fractionLength(0))))
+        } else {
+            ProgressView().controlSize(.mini)
+        }
+    }
+}
+
+enum DownloadText {
+    static func bytes(_ bytes: UInt64) -> String {
+        Int64(clamping: bytes).formatted(.byteCount(style: .file))
+    }
+
+    static func downloaded(_ group: GroupDownload) -> String {
+        String(localized: "\(Int(group.downloaded)) of \(Int(group.tracks)) songs downloaded")
+    }
+}
+
+// MARK: Settings
+
+/// The Computer tab's Downloads section: the auto-download switch with its
+/// prompts, cellular, space used and the paused-for-space state.
+struct DownloadsSection: View {
+    @Bindable var downloads: DownloadsModel
+    @State private var confirmingOn = false
+    @State private var preview: SwitchOnPreview?
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        Section {
+            Toggle("Download Automatically", isOn: Binding(
+                get: { downloads.auto },
+                set: { on in
+                    Task { if on { await switchOn() } else { await downloads.switchOff() } }
+                }))
+                .accessibilityIdentifier("autoDownload")
+            Toggle("Download over Cellular", isOn: $downloads.overCellular)
+                .accessibilityIdentifier("downloadOverCellular")
+            LabeledContent("Space Used", value: String(
+                localized: "\(DownloadText.bytes(downloads.usedBytes)) · \(downloads.heldCount) songs"))
+            if downloads.waitingCount > 0 {
+                LabeledContent("Waiting to Download", value: downloads.waitingCount.formatted())
+            }
+            if downloads.pausedForSpace {
+                Label("Paused: not enough space", systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(theme.warning)
+                    .accessibilityIdentifier("pausedForSpace")
+            }
+            if let error = downloads.editError {
+                Label(error, systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(theme.warning)
+            }
+        } header: {
+            RowsHeader("Downloads")
+        } footer: {
+            if downloads.pausedForSpace {
+                RowsHeader("Downloads go on when more than 1 GB is free.")
+            } else {
+                RowsHeader("When new songs are added to your library, they download to this phone when it syncs.")
+            }
+        }
+        .sheet(isPresented: $confirmingOn) {
+            SwitchOnSheet(downloads: downloads, preview: preview)
+        }
+    }
+
+    /// Asks whether to download everything now, unless it's all here.
+    private func switchOn() async {
+        preview = await downloads.switchOnPreview()
+        if preview?.tracks == 0 {
+            await downloads.switchOn(everything: true)
+        } else {
+            confirmingOn = true
+        }
+    }
+}
+
+/// Switching auto-download on: download the whole library now, with its size
+/// and the space free, or only songs added from now on.
+private struct SwitchOnSheet: View {
+    let downloads: DownloadsModel
+    /// Nil if it couldn't be read.
+    let preview: SwitchOnPreview?
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        NavigationStack {
+            Form {
+              Group {
+                Section {
+                    // In the form, where it can wrap: too long for the bar.
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Download your full library now?")
+                            .themeFont(.headline, weight: 500)
+                            .accessibilityAddTraits(.isHeader)
+                        Text("If not, new songs will still automatically download later.")
+                            .foregroundStyle(theme.textSecondary)
+                    }
+                }
+                if let preview {
+                    size(preview)
+                }
+                Section {
+                    Button("Download Everything") { answer(everything: true) }
+                        .bold()
+                        .accessibilityIdentifier("downloadEverything")
+                    Button("Not Now") { answer(everything: false) }
+                        .accessibilityIdentifier("downloadNotNow")
+                }
+              }
+              .themedRows()
+            }
+            .themedPage()
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func answer(everything: Bool) {
+        dismiss()
+        Task { await downloads.switchOn(everything: everything) }
+    }
+
+    private func size(_ preview: SwitchOnPreview) -> some View {
+        Section {
+            LabeledContent("To Download", value: String(
+                localized: "\(DownloadText.bytes(preview.bytes)) · \(Int(preview.tracks)) songs"))
+            if let free = downloads.freeBytes() {
+                LabeledContent("Free on This Phone", value: DownloadText.bytes(free))
+                if preview.bytes + DownloadEngine.reserveBytes > free {
+                    Label("Not everything fits. Downloads pause when 1 GB is left.",
+                          systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(theme.warning)
+                }
+            }
+        }
+    }
+}

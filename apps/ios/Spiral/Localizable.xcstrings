@@ -1,0 +1,528 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "%@ · %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ · %2$@"
+          }
+        }
+      }
+    },
+    "%@ · %lld songs" : {
+      "comment" : "Space used by downloads, then how many songs.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ · %#@songs@"
+          },
+          "substitutions" : {
+            "songs" : {
+              "argNum" : 2,
+              "formatSpecifier" : "lld",
+              "variations" : {
+                "plural" : {
+                  "one" : {
+                    "stringUnit" : {
+                      "state" : "translated",
+                      "value" : "%arg song"
+                    }
+                  },
+                  "other" : {
+                    "stringUnit" : {
+                      "state" : "translated",
+                      "value" : "%arg songs"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%@ answered with an error (%lld)." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ answered with an error (%2$lld)."
+          }
+        }
+      }
+    },
+    "%@ Check that both are on the same network." : {
+
+    },
+    "%@ doesn't have the file for this song." : {
+
+    },
+    "%@ is busy. Try again in a moment." : {
+
+    },
+    "%@ is busy. Trying again shortly." : {
+
+    },
+    "%@ no longer accepts this phone." : {
+
+    },
+    "%@%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@%2$@"
+          }
+        }
+      },
+      "shouldTranslate" : false
+    },
+    "%lld of %lld songs downloaded" : {
+      "comment" : "In an album's or playlist's download menu.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$lld of %#@songs@"
+          },
+          "substitutions" : {
+            "songs" : {
+              "argNum" : 2,
+              "formatSpecifier" : "lld",
+              "variations" : {
+                "plural" : {
+                  "one" : {
+                    "stringUnit" : {
+                      "state" : "translated",
+                      "value" : "%arg song downloaded"
+                    }
+                  },
+                  "other" : {
+                    "stringUnit" : {
+                      "state" : "translated",
+                      "value" : "%arg songs downloaded"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld songs" : {
+      "comment" : "A song count under an artist or playlist name.",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld song"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld songs"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Addresses" : {
+
+    },
+    "Albums" : {
+
+    },
+    "Artist Not Found" : {
+
+    },
+    "Artists" : {
+
+    },
+    "Back" : {
+
+    },
+    "Browse your library" : {
+
+    },
+    "Camera access is off. Turn it on for Spiral in Settings." : {
+
+    },
+    "Can't reach %@" : {
+
+    },
+    "Can't reach %@. %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Can't reach %1$@. %2$@"
+          }
+        }
+      }
+    },
+    "Cancel" : {
+
+    },
+    "Check connection" : {
+
+    },
+    "Check that both are on the same Wi-Fi and that Local Network access is on for Spiral in Settings › Privacy & Security." : {
+
+    },
+    "Check the code" : {
+
+    },
+    "Code" : {
+
+    },
+    "Code: %@" : {
+
+    },
+    "Computer" : {
+
+    },
+    "Connected to %@" : {
+
+    },
+    "Continue" : {
+
+    },
+    "Copying the library from %@." : {
+
+    },
+    "Couldn't Open the Library" : {
+
+    },
+    "Couldn't reach the computer at %@." : {
+
+    },
+    "Couldn't read the library" : {
+
+    },
+    "Couldn't Read the Library" : {
+
+    },
+    "Couldn't Sync" : {
+
+    },
+    "Device id" : {
+
+    },
+    "Device name" : {
+
+    },
+    "Discography" : {
+
+    },
+    "Do you have the desktop app?" : {
+
+    },
+    "Download" : {
+
+    },
+    "Download Automatically" : {
+
+    },
+    "Download Everything" : {
+
+    },
+    "Download it free from [spiralpowered.com](https://spiralpowered.com/downloads), then follow setup to “Connect your device”." : {
+
+    },
+    "Download over Cellular" : {
+
+    },
+    "Download your full library now?" : {
+
+    },
+    "Downloaded" : {
+
+    },
+    "Downloading" : {
+
+    },
+    "Downloading artwork (%@ of %@)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Downloading artwork (%1$@ of %2$@)"
+          }
+        }
+      }
+    },
+    "Downloads" : {
+
+    },
+    "Downloads go on when more than 1 GB is free." : {
+
+    },
+    "Enable camera access for Spiral in Settings." : {
+
+    },
+    "Forget host" : {
+
+    },
+    "Free on This Phone" : {
+
+    },
+    "Get the desktop app" : {
+
+    },
+    "Host" : {
+
+    },
+    "If not, new songs will still automatically download later." : {
+
+    },
+    "If you skipped this during desktop setup, click **File** in the menu bar, then **Connect a Device…**" : {
+
+    },
+    "Library" : {
+
+    },
+    "Log" : {
+
+    },
+    "Lost the connection to %@. Check that both are on the same network, then try again." : {
+
+    },
+    "Make sure this code matches the one on your computer, then click Approve there." : {
+
+    },
+    "Next" : {
+
+    },
+    "No Playlists" : {
+
+    },
+    "Not everything fits. Downloads pause when 1 GB is left." : {
+
+    },
+    "Not Now" : {
+
+    },
+    "Not paired" : {
+
+    },
+    "Not synced yet" : {
+
+    },
+    "Not yet" : {
+
+    },
+    "Nothing Playing" : {
+
+    },
+    "Now Playing: %@" : {
+
+    },
+    "OK" : {
+
+    },
+    "Okay, I’m there" : {
+
+    },
+    "Open Settings" : {
+
+    },
+    "Or paste spiral://…" : {
+
+    },
+    "Out of date" : {
+
+    },
+    "Pair your computer" : {
+
+    },
+    "Paired with %@." : {
+
+    },
+    "Pause" : {
+
+    },
+    "Paused: not enough space" : {
+
+    },
+    "Performers" : {
+
+    },
+    "Play" : {
+
+    },
+    "Playback stopped" : {
+
+    },
+    "Playlists" : {
+
+    },
+    "Position" : {
+
+    },
+    "Previous" : {
+
+    },
+    "Remove Download" : {
+
+    },
+    "Removing download" : {
+
+    },
+    "Scan a code" : {
+
+    },
+    "Scan again" : {
+
+    },
+    "Scan the code from Settings › Devices on your computer." : {
+
+    },
+    "Scan the QR code in the desktop app to link your library to this device." : {
+
+    },
+    "Seamlessly manage and listen to your own music from your devices." : {
+
+    },
+    "Send link" : {
+
+    },
+    "Shuffle" : {
+
+    },
+    "Something answered with a different key than %@'s, so playback stopped." : {
+
+    },
+    "Something answered with a different key than the paired computer's." : {
+
+    },
+    "Something answered, but with a different key than the code's, so it isn't that computer." : {
+
+    },
+    "Songs" : {
+
+    },
+    "Space Used" : {
+
+    },
+    "Spiral" : {
+
+    },
+    "Status" : {
+
+    },
+    "Stream your library at home, and download what you want to take on the go." : {
+
+    },
+    "Sync failed" : {
+
+    },
+    "Sync failed: %@" : {
+
+    },
+    "Sync Now" : {
+
+    },
+    "Synced" : {
+
+    },
+    "Synced %@" : {
+
+    },
+    "Syncing" : {
+
+    },
+    "Syncing Your Library" : {
+
+    },
+    "Syncing…" : {
+
+    },
+    "The change couldn't be saved on this phone." : {
+
+    },
+    "The computer sent a sync state this app can't read." : {
+
+    },
+    "The library on this phone couldn't be opened: %@" : {
+
+    },
+    "The library on this phone couldn't be read: %@" : {
+
+    },
+    "The library on this phone couldn't be read." : {
+
+    },
+    "There are no saved addresses for this computer." : {
+
+    },
+    "There’s no camera on this device." : {
+
+    },
+    "This artist is no longer in the library." : {
+
+    },
+    "This song couldn't be played on this phone." : {
+
+    },
+    "To Download" : {
+
+    },
+    "Try Again" : {
+
+    },
+    "Unknown Album" : {
+      "comment" : "Shown for tracks with no album tag, in place of an album title.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unknown Album"
+          }
+        }
+      }
+    },
+    "Unknown Artist" : {
+      "comment" : "Shown for tracks with no artist tag, in place of an artist name.",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unknown Artist"
+          }
+        }
+      }
+    },
+    "Use pasted code" : {
+
+    },
+    "Waiting for your computer…" : {
+
+    },
+    "Waiting to download" : {
+
+    },
+    "Waiting to Download" : {
+
+    },
+    "When new songs are added to your library, they download to this phone when it syncs." : {
+
+    },
+    "Yes" : {
+
+    },
+    "You’re all set" : {
+
+    }
+  },
+  "version" : "1.0"
+}

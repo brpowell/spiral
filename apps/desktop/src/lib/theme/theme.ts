@@ -1,15 +1,14 @@
 import { setTheme as setAppTheme } from "@tauri-apps/api/app";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
+  DERIVED_THEME_COLOR_KEYS,
   DERIVED_THEME_TOKEN_KEYS,
   type Theme,
+  type ThemePalette,
   type ThemeTokens,
 } from "@/types/theme";
-import {
-  accessibleMutedOnRaised,
-  accessibleSelectedText,
-} from "@/lib/ui/accessibleColor";
 import { DEFAULT_FONT_ID, resolveFontStack } from "@/lib/ui/fonts";
+import { cachedThemePalette, paletteKey, themePalette } from "./themePalette";
 
 export const DEFAULT_THEME_ID = "spiral.theme.sprig-dark";
 
@@ -25,9 +24,24 @@ export const OBSIDIAN_DEFAULT_TOKENS: ThemeTokens = {
   "font-ui": DEFAULT_FONT_ID,
 };
 
-/** Color tokens that interpolate via `CSS.registerProperty`. */
-const THEME_COLOR_TOKEN_KEYS = Object.keys(OBSIDIAN_DEFAULT_TOKENS).filter(
+/** Authored color tokens. */
+const AUTHORED_COLOR_TOKEN_KEYS = Object.keys(OBSIDIAN_DEFAULT_TOKENS).filter(
   (key) => key.startsWith("color-"),
+);
+
+/**
+ * Colors that interpolate via `CSS.registerProperty` during a theme switch: the
+ * authored tokens and every derived one, since the derived colors are set as
+ * values from Rust rather than recomputed from the authored ones.
+ */
+const THEME_COLOR_TOKEN_KEYS = [
+  ...AUTHORED_COLOR_TOKEN_KEYS,
+  ...DERIVED_THEME_COLOR_KEYS,
+];
+
+/** Retired keys that are no longer set at all, cleared from older inline styles. */
+const RETIRED_THEME_TOKEN_KEYS = DERIVED_THEME_TOKEN_KEYS.filter(
+  (key) => !(DERIVED_THEME_COLOR_KEYS as readonly string[]).includes(key),
 );
 
 const THEME_TRANSITION_MS = 200;
@@ -47,9 +61,13 @@ function ensureThemeColorPropertiesRegistered(): void {
     return;
   }
 
+  // Initial values from theme.css's Obsidian fallbacks, read before any theme
+  // is set inline.
+  const fallbacks = getComputedStyle(document.documentElement);
   for (const key of THEME_COLOR_TOKEN_KEYS) {
-    const initialValue = OBSIDIAN_DEFAULT_TOKENS[key];
-    if (!initialValue) continue;
+    const initialValue =
+      OBSIDIAN_DEFAULT_TOKENS[key] ??
+      (fallbacks.getPropertyValue(`--${key}`).trim() || "transparent");
     try {
       CSS.registerProperty({
         name: `--${key}`,
@@ -78,7 +96,7 @@ function ensureThemeTransitionStyle(): void {
   document.head.appendChild(style);
 }
 
-/** Drop retired keys so CSS-derived washes are not overridden by theme.json. */
+/** Drop retired keys so derived washes are not overridden by theme.json. */
 export function stripDerivedThemeTokens(tokens: ThemeTokens): ThemeTokens {
   const next: ThemeTokens = { ...tokens };
   for (const key of DERIVED_THEME_TOKEN_KEYS) {
@@ -101,27 +119,6 @@ export function resolveThemeTokens(theme: Pick<Theme, "tokens">): ThemeTokens {
   return tokens;
 }
 
-/** sRGB relative luminance of a `#rrggbb` color, or null if unparsable. */
-function hexRelativeLuminance(hex: string): number | null {
-  const match = /^#([0-9a-f]{6})$/i.exec(hex.trim());
-  if (!match) return null;
-  const n = Number.parseInt(match[1]!, 16);
-  const channel = (shift: number) => {
-    const c = ((n >> shift) & 255) / 255;
-    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
-  };
-  return 0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0);
-}
-
-/** Form `color-scheme` and native dialogs from the page background. */
-export function windowAppearanceForBackground(
-  bg: string | undefined,
-): "light" | "dark" {
-  const luminance = bg ? hexRelativeLuminance(bg) : null;
-  if (luminance == null) return "dark";
-  return luminance > 0.45 ? "light" : "dark";
-}
-
 /** Light/dark for form controls, native dialogs, and highlighted-label contrast. */
 function syncNativeWindowAppearance(appearance: "light" | "dark"): void {
   document.documentElement.dataset.appearance = appearance;
@@ -138,6 +135,17 @@ function syncNativeWindowAppearance(appearance: "light" | "dark"): void {
   } catch {
     // Non-Tauri hosts.
   }
+}
+
+/** The token set `applyTheme` last asked for, so a late palette cannot win. */
+let appliedPaletteKey: string | undefined;
+
+function applyPalette(palette: ThemePalette): void {
+  const root = document.documentElement;
+  for (const [key, value] of Object.entries(palette.colors)) {
+    root.style.setProperty(`--${key}`, value);
+  }
+  syncNativeWindowAppearance(palette.appearance);
 }
 
 export function applyTheme(
@@ -165,7 +173,7 @@ export function applyTheme(
     root.classList.remove("theme-transition");
   }
 
-  for (const key of DERIVED_THEME_TOKEN_KEYS) {
+  for (const key of RETIRED_THEME_TOKEN_KEYS) {
     root.style.removeProperty(`--${key}`);
   }
 
@@ -175,26 +183,19 @@ export function applyTheme(
     }
   }
 
-  const mutedOnRaised = accessibleMutedOnRaised(
-    tokens["color-bg"] ?? "",
-    tokens["color-text-primary"] ?? "",
-  );
-  if (mutedOnRaised) {
-    root.style.setProperty("--color-text-muted-on-raised", mutedOnRaised);
+  // Derived colors come from Rust. Themes a window lists are derived up front
+  // (`loadThemePalettes`), so this is normally synchronous; an editor draft is
+  // derived on demand and keeps the previous colors until it arrives.
+  const key = paletteKey(tokens);
+  appliedPaletteKey = key;
+  const palette = cachedThemePalette(tokens);
+  if (palette !== undefined) {
+    if (palette) applyPalette(palette);
+  } else {
+    void themePalette(tokens).then((derived) => {
+      if (derived && appliedPaletteKey === key) applyPalette(derived);
+    });
   }
-
-  const appearance = windowAppearanceForBackground(tokens["color-bg"]);
-  const selectedText = accessibleSelectedText(
-    tokens["color-bg"] ?? "",
-    tokens["color-text-primary"] ?? "",
-    tokens["color-accent"] ?? "",
-    appearance,
-  );
-  if (selectedText) {
-    root.style.setProperty("--color-interactive-selected-text", selectedText);
-  }
-
-  syncNativeWindowAppearance(appearance);
 
   if (withTransition) {
     themeTransitionTimer = setTimeout(() => {

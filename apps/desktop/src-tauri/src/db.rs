@@ -17,7 +17,7 @@ const TRACK_SELECT: &str = "SELECT tracks.id, tracks.title, tracks.artist, track
                 tracks.year, tracks.genre, tracks.duration_seconds, tracks.sample_rate, tracks.bitrate, tracks.codec, tracks.rel_path,
                 tracks.date_added, tracks.play_count, tracks.last_played_at, tracks.rating,
                 tracks.recording_mbid, tracks.release_mbid, tracks.artist_mbids, tracks.album_artist_mbids, track_lyrics.format,
-                tracks.source_id, tracks.missing_since";
+                tracks.source_id, tracks.missing_since, tracks.file_size";
 
 const TRACK_FROM_JOIN: &str =
     "FROM tracks LEFT JOIN track_lyrics ON track_lyrics.track_id = tracks.id";
@@ -60,6 +60,10 @@ fn map_track_row(row: &Row<'_>, roots: &SourceRoots) -> rusqlite::Result<Track> 
             .map(|value| parse_lyrics_format(&value)),
         source_id,
         missing_since: row.get(26)?,
+        // -1 marks a size not read yet.
+        file_size: row
+            .get::<_, Option<i64>>(27)?
+            .and_then(|size| u64::try_from(size).ok()),
     })
 }
 
@@ -863,6 +867,57 @@ pub fn get_all_playlists(conn: &Connection) -> Result<Vec<Playlist>, rusqlite::E
         });
     }
     Ok(playlists)
+}
+
+/// A playlist's title and cover fields, without its tracks.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlaylistCover {
+    pub id: PlaylistId,
+    pub title: String,
+    pub image_mode: PlaylistImageMode,
+    pub cover_background: Option<String>,
+    pub cover_background_end: Option<String>,
+    pub cover_icon: Option<String>,
+}
+
+const PLAYLIST_COVER_COLUMNS: &str =
+    "id, title, image_mode, cover_background, cover_background_end, cover_icon";
+
+fn map_playlist_cover(row: &rusqlite::Row<'_>) -> rusqlite::Result<PlaylistCover> {
+    Ok(PlaylistCover {
+        id: row.get(0)?,
+        title: row.get(1)?,
+        image_mode: parse_playlist_image_mode(&row.get::<_, String>(2)?),
+        cover_background: row.get(3)?,
+        cover_background_end: row.get(4)?,
+        cover_icon: row.get(5)?,
+    })
+}
+
+/// One playlist's cover fields.
+pub fn get_playlist_cover(
+    conn: &Connection,
+    id: &PlaylistId,
+) -> Result<Option<PlaylistCover>, rusqlite::Error> {
+    conn.query_row(
+        &format!("SELECT {PLAYLIST_COVER_COLUMNS} FROM playlists WHERE id = ?1"),
+        params![id],
+        map_playlist_cover,
+    )
+    .optional()
+}
+
+/// Every design-mode playlist's cover fields, in sidebar order.
+pub fn design_playlist_covers(conn: &Connection) -> Result<Vec<PlaylistCover>, rusqlite::Error> {
+    conn.prepare(&format!(
+        "SELECT {PLAYLIST_COVER_COLUMNS} FROM playlists WHERE image_mode = ?1
+         ORDER BY position ASC, id ASC"
+    ))?
+    .query_map(
+        params![playlist_image_mode_str(PlaylistImageMode::Design)],
+        map_playlist_cover,
+    )?
+    .collect()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2262,6 +2317,34 @@ mod tests {
 
         let with_plain = get_track_by_id(&conn, &id).unwrap().unwrap();
         assert_eq!(with_plain.lyrics_format, Some(LyricsFormat::Plain));
+    }
+
+    #[test]
+    fn tracks_carry_their_file_size_once_measured() {
+        let conn = test_conn();
+        let id = save_track(&conn, &sample_input("/music/song.mp3"), MUSIC_SOURCE_ID).unwrap();
+
+        // -1 marks a size the scanner hasn't read yet.
+        conn.execute(
+            "UPDATE tracks SET file_size = -1 WHERE id = ?1",
+            params![id],
+        )
+        .unwrap();
+        assert_eq!(
+            get_track_by_id(&conn, &id).unwrap().unwrap().file_size,
+            None
+        );
+
+        conn.execute(
+            "UPDATE tracks SET file_size = 5000000 WHERE id = ?1",
+            params![id],
+        )
+        .unwrap();
+        assert_eq!(
+            get_track_by_id(&conn, &id).unwrap().unwrap().file_size,
+            Some(5_000_000)
+        );
+        assert_eq!(get_all_tracks(&conn).unwrap()[0].file_size, Some(5_000_000));
     }
 
     /// A library database in a temp Spiral folder, opened as the app does.

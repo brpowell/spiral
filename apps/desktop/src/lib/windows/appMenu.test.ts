@@ -71,6 +71,7 @@ describe("setupAppMenu", () => {
       "appearance",
       "reload-linked-packs",
       "equalizer",
+      "connect-device",
     ]) {
       expect(items.get(id)?.enabled).toBe(false);
     }
@@ -79,6 +80,24 @@ describe("setupAppMenu", () => {
   it("enables everything once onboarding is done", async () => {
     await setupAppMenu(handlers, false);
     expect(enabledIds()).toEqual([...items.keys()]);
+  });
+
+  it("adds File → Connect a Device only with its handler", async () => {
+    const withoutDevices = new Proxy(
+      {},
+      {
+        get: (_target, key) => (key === "connectDevice" ? undefined : () => {}),
+      },
+    ) as AppMenuHandlers;
+    await setupAppMenu(withoutDevices, false);
+    expect(items.has("connect-device")).toBe(false);
+
+    await setupAppMenu(handlers, true);
+    expect(items.get("connect-device")?.enabled).toBe(false);
+    const file = [...submenus]
+      .reverse()
+      .find((menu) => menu.text === "menus:bar.file");
+    expect(file?.items.map((item) => item.id)).toContain("connect-device");
   });
 
   it("nests the dev labs under Developer → Labs", async () => {

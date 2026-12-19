@@ -10,6 +10,23 @@ use std::fs;
 use std::path::Path;
 use tauri::AppHandle;
 
+/// The cover's colours for visualizers, or an empty list when it can't be
+/// read, has no usable colour, or is outside the paths the app may read (the
+/// page then uses shades of the theme accent). Decoded off the main thread
+/// and cached per cover.
+#[tauri::command]
+pub async fn art_palette_swatches(app: AppHandle, art_path: String) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = Path::new(&art_path);
+        if !crate::path_scope::is_allowed(&app, path) {
+            return Vec::new();
+        }
+        crate::art_palette::art_swatches(path)
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
 /// Strict visualizer contribution check used by pack install/export.
 pub(crate) fn validate_visualizer_contribution_at(manifest_path: &Path) -> Result<(), String> {
     spk_format::validate_visualizer_contribution_at(manifest_path)
@@ -162,7 +179,9 @@ pub fn load_visualizer(app: AppHandle, visualizer_id: String) -> Result<LoadedVi
 pub fn save_active_visualizer_id(app: AppHandle, visualizer_id: String) -> Result<(), String> {
     let mut app_settings = settings::read_settings(&app);
     app_settings.active_visualizer = visualizer_id;
-    settings::write_settings(&app, &app_settings)
+    settings::write_settings(&app, &app_settings)?;
+    crate::library_host::customization_changed(&app);
+    Ok(())
 }
 
 /// Read a visualizer layer's entry JS from its contribution folder.

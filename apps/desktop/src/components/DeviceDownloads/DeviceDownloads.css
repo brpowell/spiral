@@ -1,0 +1,6 @@
+.device-downloads__error {
+  margin: 0;
+  padding: 0 var(--main-content-padding-x) 1rem;
+  color: var(--color-danger, #e55);
+  font-size: 0.85rem;
+}

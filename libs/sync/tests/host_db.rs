@@ -48,10 +48,10 @@ fn seed(conn: &Connection) {
          INSERT INTO tracks (id, title, artist, album, album_artist, track_number, year, genre,
                              duration_seconds, codec, source_id, rel_path, date_added, rating,
                              play_count, recording_mbid, artist_mbids, album_artist_mbids,
-                             file_size, file_mtime_ms)
+                             file_size, file_mtime_ms, audio_version)
              VALUES ('{TRACK_B}', 'Back in Black', 'AC/DC', 'Back in Black', 'AC/DC', 6, 1980,
                      'Rock', 255.5, 'flac', 1, 'b.flac', '2024-01-02T00:00:00Z', 4, 9,
-                     '{MBID}', '[\"{}\"]', 'not json', 100, 200);
+                     '{MBID}', '[\"{}\"]', 'not json', 100, 200, 3);
          INSERT INTO tracks (id, title, source_id, rel_path, date_added)
              VALUES ('{TRACK_A}', 'Untitled', 1, 'a.mp3', '2024-01-01T00:00:00Z');
          INSERT INTO playlists (id, title, date_created, last_used_at, position)
@@ -189,6 +189,8 @@ fn a_snapshot_holds_every_record_in_key_order() {
                 album_artist_mbids: vec![],
                 file_size: None,
                 file_mtime_ms: None,
+                // The column's default, as text.
+                audio_version: "1".into(),
             },
             Track {
                 id: TRACK_B.into(),
@@ -215,6 +217,7 @@ fn a_snapshot_holds_every_record_in_key_order() {
                 album_artist_mbids: vec![],
                 file_size: Some(100),
                 file_mtime_ms: Some(200),
+                audio_version: "3".into(),
             },
         ]
     );
@@ -293,6 +296,28 @@ fn changes_from_zero_carry_every_seeded_row() {
         .all(|c| matches!(c, Change::Upsert { .. })));
     let revs: Vec<u64> = set.changes.iter().map(|c| c.rev().0).collect();
     assert_eq!(revs, (1..=SEED_REVS).collect::<Vec<_>>());
+}
+
+#[test]
+fn a_new_audio_version_is_a_track_change() {
+    let conn = seeded_host();
+    let since = rev(&conn);
+    conn.execute(
+        "UPDATE tracks SET audio_version = audio_version + 1 WHERE id = ?1",
+        [TRACK_B],
+    )
+    .unwrap();
+
+    let set = changes_since(&conn, since);
+    let [Change::Upsert {
+        record: Record::Track(track),
+        ..
+    }] = set.changes.as_slice()
+    else {
+        panic!("expected one track upsert, got {:?}", set.changes);
+    };
+    assert_eq!(track.id, TRACK_B);
+    assert_eq!(track.audio_version, "4");
 }
 
 #[test]

@@ -8,7 +8,8 @@ import {
 } from "@/lib/theme/theme";
 import { getLiveThemePreview } from "@/lib/theme/themeBridge";
 import type { Visualizer } from "@/components/visualizer/types";
-import { SandboxedVizRenderer } from "@/components/visualizer/sandbox/SandboxedVizRenderer";
+import { SandboxedVizRenderer } from "@spiral/viz-runtime";
+import { desktopSandboxHost } from "@/components/visualizer/sandboxHost";
 import {
   resolveLayout,
   type VizSceneLayer,
@@ -161,6 +162,7 @@ async function renderSandboxLayers(
 
     const layerCanvas = document.createElement("canvas");
     const sandbox = await SandboxedVizRenderer.create({
+      ...desktopSandboxHost(),
       canvas: layerCanvas,
       visualizerId,
       entry: layer.entry,

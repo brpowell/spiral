@@ -3,25 +3,32 @@
 use crate::admission::ConnectionTrust;
 use crate::artwork::{self, ResizedBody};
 use crate::auth::{require_auth, unauthorized, AuthedDevice, Authenticator};
-use crate::devices::{DeviceStore, Renamed};
+use crate::customization::{self as custom, CustomizationSource, FileError};
+use crate::devices::{now_ms, DeviceStore, Renamed};
+use crate::downloads::plan_etag;
+use crate::file_body;
 use crate::library::{is_artwork_hash, ArtworkOriginal, HostLibrary, HostLibraryError};
-use crate::limits::{self, HostLimits};
+use crate::limits::{self, BodyLimits, HostLimits};
+use crate::live;
 use crate::pairing::{Approved, ClaimError, Pairing, PairingWindow, StoreError, WaitError};
 use crate::presence;
+use crate::serve::HostStopping;
 use axum::body::Body;
 use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
+use axum::extract::ws::{rejection::WebSocketUpgradeRejection, WebSocketUpgrade};
 use axum::extract::{DefaultBodyLimit, Extension, Path as UrlPath, Query, Request, State};
 use axum::http::header::{
-    CACHE_CONTROL, CONNECTION, CONTENT_RANGE, CONTENT_TYPE, ETAG, IF_NONE_MATCH, RETRY_AFTER,
+    CACHE_CONTROL, CONNECTION, CONTENT_RANGE, CONTENT_TYPE, ETAG, IF_NONE_MATCH, RANGE, RETRY_AFTER,
 };
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Version};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post, put};
+use axum::routing::{get, patch, post, put, MethodRouter};
 use axum::{middleware, Json, Router};
 use serde::{Deserialize, Serialize};
 use spiral_sync::{
-    clean_device_name, DeviceHello, LibraryId, PairRefused, PairRefusedReason, PairRequest,
-    PairResponse, PairWaitRequest, ReconnectRequest, Rev, SyncCursor,
+    clean_device_name, CustomizationStatus, DeviceHello, FileHash, HeldReport, HeldReportResponse,
+    LibraryId, PairRefused, PairRefusedReason, PairRequest, PairResponse, PairWaitRequest,
+    PlanPatch, ReconnectRequest, Rev, SyncCursor,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -50,6 +57,9 @@ pub struct HostApi {
     /// `PUT /v1/devices/self` takes the caller's name and
     /// `DELETE /v1/devices/self` removes the caller from its store.
     pub pairing: Option<Pairing>,
+    /// What the host shows its devices. Without it, or without
+    /// [`pairing`](Self::pairing), the customization routes answer 404.
+    pub customization: Option<Arc<dyn CustomizationSource>>,
 }
 
 impl HostApi {
@@ -67,6 +77,17 @@ impl HostApi {
             cache_dir: cache_dir.into(),
             limits: HostLimits::default(),
             pairing: None,
+            customization: None,
+        }
+    }
+
+    /// The same API with `GET /v1/customization`, `GET /v1/files/{sha256}`,
+    /// `PUT /v1/devices/self/customization/status` and the live channel's
+    /// `customization_changed` notice, served from `source`.
+    pub fn with_customization(self, source: impl CustomizationSource) -> Self {
+        HostApi {
+            customization: Some(Arc::new(source)),
+            ..self
         }
     }
 
@@ -100,6 +121,10 @@ struct AppState {
     devices: Option<Arc<DeviceStore>>,
     /// The pairing window, when the host pairs.
     window: Option<Arc<PairingWindow>>,
+    /// What the host shows its devices, when it does.
+    customization: Option<Arc<dyn CustomizationSource>>,
+    /// Customization files being read and sent (see [`FILE_PERMITS`]).
+    file_permits: Arc<Semaphore>,
     /// When each device's name last changed (see
     /// [`HostLimits::rename_interval`]).
     renames: Arc<RenameLimiter>,
@@ -153,6 +178,10 @@ impl RenameLimiter {
 /// How many images may be decoded and resized at once.
 const RESIZE_PERMITS: usize = 2;
 
+/// How many customization files may be checked and sent at once, across all
+/// devices. Each counts until its body is sent or dropped.
+const FILE_PERMITS: usize = 4;
+
 /// The host API. Authentication wraps every route and the fallback, so an
 /// unknown path answers 401 to a request without a valid token, not 404.
 /// `POST /v1/pair` and `POST /v1/pair/wait`, when [`HostApi::pairing`] is
@@ -165,6 +194,7 @@ const RESIZE_PERMITS: usize = 2;
 /// are taken in their handlers. The pairing routes have the body size check
 /// and a timeout of their own, long enough for the user to confirm.
 pub fn router(api: HostApi) -> Router {
+    let downloads = DownloadsLimits::new(&api.limits);
     let v1 = Router::new()
         // Replication: a client mirrors the catalog from these.
         .route("/sync/state", get(sync_state))
@@ -176,6 +206,21 @@ pub fn router(api: HostApi) -> Router {
         // A paired device forgetting the host.
         .route("/devices/self", put(device_hello).delete(unpair_self))
         .route("/devices/self/reconnect", post(reconnect_self))
+        .route("/devices/self/sync", put(device_synced))
+        .route("/devices/self/live", get(device_live))
+        // Customization: what the device shows, and the files it needs.
+        .route("/customization", get(customization))
+        .route("/files/{sha256}", get(customization_file))
+        .route(
+            "/devices/self/customization/status",
+            put(customization_status),
+        )
+        // Offline downloads: what the device should hold, and what it does.
+        .route(
+            "/devices/self/downloads/plan",
+            get(download_plan).merge(downloads.wrap(patch(edit_download_plan))),
+        )
+        .route("/devices/self/downloads", downloads.wrap(put(report_held)))
         .method_not_allowed_fallback(method_not_allowed);
     artwork::sweep_stale_temp_files(&api.cache_dir);
     let limits = api.limits;
@@ -188,6 +233,8 @@ pub fn router(api: HostApi) -> Router {
         devices: api.pairing.as_ref().map(|p| Arc::clone(&p.devices)),
         window: api.pairing.as_ref().map(|p| Arc::clone(&p.window)),
         renames: Arc::new(RenameLimiter::new(limits.rename_interval)),
+        customization: api.customization,
+        file_permits: Arc::new(Semaphore::new(FILE_PERMITS)),
     };
     let in_flight = Arc::new(Semaphore::new(limits.max_in_flight));
     let mut app = Router::new()
@@ -231,9 +278,44 @@ pub fn router(api: HostApi) -> Router {
     }
     app.layer(DefaultBodyLimit::max(limits.max_body_bytes))
         .layer(middleware::from_fn_with_state(
-            limits.max_body_bytes,
+            BodyLimits {
+                max_bytes: limits.max_body_bytes,
+                downloads_max_bytes: limits.max_downloads_body_bytes,
+            },
             limits::limit_body,
         ))
+}
+
+/// The limits of the download routes that take a body, inside auth: their
+/// larger body limit ([`HostLimits::max_downloads_body_bytes`], replacing
+/// the router's [`DefaultBodyLimit`] for them), and one count of requests at
+/// once across them ([`HostLimits::max_downloads_requests`]), taken before
+/// the body is read.
+struct DownloadsLimits {
+    max_body_bytes: usize,
+    permits: Arc<Semaphore>,
+}
+
+impl DownloadsLimits {
+    fn new(limits: &HostLimits) -> Self {
+        DownloadsLimits {
+            max_body_bytes: limits.max_downloads_body_bytes,
+            permits: Arc::new(Semaphore::new(limits.max_downloads_requests)),
+        }
+    }
+
+    fn wrap(&self, route: MethodRouter<AppState>) -> MethodRouter<AppState> {
+        route
+            .layer(DefaultBodyLimit::max(self.max_body_bytes))
+            .layer(middleware::from_fn_with_state(
+                BodyLimits::flat(self.max_body_bytes),
+                limits::limit_body,
+            ))
+            .layer(middleware::from_fn_with_state(
+                Arc::clone(&self.permits),
+                limits::limit_in_flight,
+            ))
+    }
 }
 
 #[derive(Clone)]
@@ -473,10 +555,12 @@ impl Drop for TrustedForPairing {
 }
 
 /// `PUT /v1/devices/self`: the calling device says what it is now, each
-/// time it connects. The host takes the name it sends ([`DeviceHello`]).
+/// time it connects. The host takes the name it sends ([`DeviceHello`]),
+/// and stores whether it supports downloads, its storage and its shape.
 /// 204, 400 for a name with nothing visible in it, or 429 with
 /// `Retry-After` for a change within [`HostLimits::rename_interval`] of the
-/// device's last one. The name it has already is always 204.
+/// device's last one. The name it has already is always 204. The other
+/// fields are stored whatever happens to the name, 429 included.
 async fn device_hello(
     State(state): State<AppState>,
     Extension(device): Extension<AuthedDevice>,
@@ -492,9 +576,26 @@ async fn device_hello(
     let renamed = blocking({
         let id = id.clone();
         move || {
-            devices
+            let renamed = devices
                 .rename_if(&id, &name, || renames.take(&id, now))
-                .map_err(HostLibraryError::storage)
+                .map_err(HostLibraryError::storage)?;
+            if renamed.is_some() {
+                devices
+                    .store_hello(
+                        &id,
+                        hello.supports_downloads,
+                        hello.free_bytes,
+                        hello.total_bytes,
+                    )
+                    .map_err(HostLibraryError::storage)?;
+                devices
+                    .store_shape(&id, hello.shape.as_ref())
+                    .map_err(HostLibraryError::storage)?;
+                devices
+                    .store_capabilities(&id, hello.capabilities.as_ref())
+                    .map_err(HostLibraryError::storage)?;
+            }
+            Ok(renamed)
         }
     })
     .await?;
@@ -516,6 +617,334 @@ async fn device_hello(
             Ok(StatusCode::NO_CONTENT.into_response())
         }
     }
+}
+
+/// `PUT /v1/devices/self/sync`: the calling device holds the library up to
+/// a rev ([`SyncCursor`]): it stored the changes or snapshot it fetched, or
+/// `GET /v1/sync/state` showed nothing new. The host keeps when, and which
+/// rev, for its UI (see [`DeviceStore::synced`]).
+///
+/// - 204 once noted.
+/// - 409 when the cursor isn't this library's, or is past its latest rev:
+///   the device holds another library, such as one the host has since
+///   switched away from.
+/// - 400 for a body that isn't a cursor; 404 for a host without pairing.
+async fn device_synced(
+    State(state): State<AppState>,
+    Extension(device): Extension<AuthedDevice>,
+    body: Result<Json<SyncCursor>, JsonRejection>,
+) -> Result<Response, ApiError> {
+    let devices = state.devices.ok_or(ApiError::NotFound)?;
+    let Json(cursor) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    let host = state.library.host_state().await?;
+    if cursor.library_id != host.library_id {
+        return Err(ApiError::Conflict(
+            "the device holds another library".into(),
+        ));
+    }
+    if cursor.rev > host.rev {
+        return Err(ApiError::Conflict(
+            "the device is past this library's latest rev".into(),
+        ));
+    }
+    let at_ms = now_ms();
+    blocking(move || {
+        devices
+            .synced(&device.device_id, cursor.rev.0, at_ms)
+            .map_err(HostLibraryError::storage)
+    })
+    .await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+/// `GET /v1/devices/self/live`: the calling device's live channel, a
+/// WebSocket it holds open for as long as it can. The device is connected
+/// until it closes (see [`DeviceStore::presence`]).
+///
+/// The host pings, and drops a device that stops answering. It closes the
+/// channel with 1008 once the device is revoked, and 1001 when it stops.
+///
+/// - 101 once upgraded.
+/// - 400 or 426 for a request that isn't an HTTP/1.1 WebSocket upgrade.
+/// - 404 for a host without pairing, or a token that names no paired device.
+async fn device_live(
+    State(state): State<AppState>,
+    Extension(device): Extension<AuthedDevice>,
+    stopping: Option<Extension<HostStopping>>,
+    upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
+) -> Result<Response, ApiError> {
+    let devices = state.devices.ok_or(ApiError::NotFound)?;
+    let upgrade = match upgrade {
+        Ok(upgrade) => upgrade,
+        Err(e) => return Ok(error_response(e.status(), &e.body_text())),
+    };
+    // Subscribed before the hold, so a revoke in between isn't missed.
+    let presence = devices.presence().subscribe();
+    let hold = devices.presence().hold(&device.device_id);
+    if !hold.is_holding() {
+        return Err(ApiError::NotFound);
+    }
+    let sync = devices.sync_progress().reporter(&device.device_id);
+    let plan = live::PlanEdits::new(devices.plan_edits.subscribe(), device.device_id);
+    let customization =
+        live::CustomizationChanges::new(state.customization.as_ref().map(|c| c.revisions()));
+    Ok(upgrade
+        .max_message_size(live::MAX_MESSAGE_BYTES)
+        .max_frame_size(live::MAX_MESSAGE_BYTES)
+        .on_upgrade(move |socket| async move {
+            let stopping = async {
+                match stopping {
+                    Some(Extension(stopping)) => stopping.wait().await,
+                    // A lone connection has no server to stop.
+                    None => std::future::pending().await,
+                }
+            };
+            live::run(socket, hold, presence, sync, plan, customization, stopping).await;
+        }))
+}
+
+/// `GET /v1/customization`: what the calling device should show, for what
+/// its last hello said it renders.
+async fn customization(
+    State(state): State<AppState>,
+    Extension(device): Extension<AuthedDevice>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let source = state.customization.ok_or(ApiError::NotFound)?;
+    let devices = state.devices.ok_or(ApiError::NotFound)?;
+    let capabilities = blocking(move || {
+        devices
+            .capabilities(&device.device_id)
+            .map_err(HostLibraryError::storage)
+    })
+    .await?
+    // A device that never said renders nothing.
+    .unwrap_or_default();
+    let response = custom::servable(source.customization(&capabilities).await?, &capabilities);
+    let etag = HeaderValue::try_from(custom::etag(&response)).expect("hex makes a valid header");
+    let mut response = if if_none_match(&headers, &etag) {
+        StatusCode::NOT_MODIFIED.into_response()
+    } else {
+        Json(response).into_response()
+    };
+    response.headers_mut().insert(ETAG, etag);
+    response
+        .headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
+    Ok(response)
+}
+
+/// Files never change under their hash.
+const FILE_CACHE_CONTROL: &str = "private, max-age=31536000, immutable";
+
+/// `GET /v1/files/{sha256}`: a file a current slot names, within its kind's
+/// limits and checked against its hash.
+///
+/// The file is opened once, hashed, and that same handle is streamed (see
+/// [`file_body`]), so a file replaced after the check isn't what is sent,
+/// and a whole file rewritten in place mid-send ends short. Devices still
+/// hash every download and discard any that doesn't match.
+///
+/// A range request checks the whole file again, so every range of a 64 MiB
+/// video costs a 64 MiB read. That is accepted rather than cached: devices
+/// download each file whole into their cache and play it from there, so
+/// they don't ask in ranges. Ranges work for any client that does, at that
+/// cost, and the file permits bound how many such checks run at once.
+async fn customization_file(
+    State(state): State<AppState>,
+    hash: Result<UrlPath<String>, PathRejection>,
+    request: Request,
+) -> Result<Response, ApiError> {
+    let source = state.customization.ok_or(ApiError::NotFound)?;
+    let UrlPath(hash) = hash.map_err(|_| ApiError::NotFound)?;
+    // A malformed hash names nothing, like an unknown one.
+    let hash = FileHash::parse(&hash).ok_or(ApiError::NotFound)?;
+    let file = source.file(&hash).await?.ok_or(ApiError::NotFound)?;
+    let etag = HeaderValue::try_from(format!("\"{hash}\"")).expect("hex makes a valid header");
+    let cache_control = HeaderValue::from_static(FILE_CACHE_CONTROL);
+    if if_none_match(request.headers(), &etag) {
+        let mut response = StatusCode::NOT_MODIFIED.into_response();
+        response.headers_mut().insert(ETAG, etag);
+        response.headers_mut().insert(CACHE_CONTROL, cache_control);
+        return Ok(response);
+    }
+    let permit = limits::try_permit(&state.file_permits).ok_or(ApiError::Busy)?;
+    let content_type = HeaderValue::try_from(file.media_type.as_str()).ok();
+    let checked_hash = hash.clone();
+    let checked = blocking(move || match custom::check_file(&file, &checked_hash) {
+        Ok(opened) => Ok(Some(opened)),
+        Err(FileError::Refused(reason)) => {
+            tracing::warn!(hash = %checked_hash, %reason, "refused a customization file");
+            Ok(None)
+        }
+        Err(FileError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(FileError::Io(e)) => Err(HostLibraryError::storage(e)),
+    })
+    .await?;
+    let (opened, len) = checked.ok_or(ApiError::NotFound)?;
+    // Streamed from the handle just hashed, with range requests, like audio.
+    let mut response = file_body::file_response(opened, len, request.headers(), &etag, hash)
+        .map_err(|e| ApiError::Library(HostLibraryError::storage(e)))?;
+    let status = response.status();
+    if status.is_success() || status == StatusCode::NOT_MODIFIED {
+        if let Some(content_type) = content_type {
+            response.headers_mut().insert(CONTENT_TYPE, content_type);
+        }
+        response.headers_mut().insert(ETAG, etag);
+        response.headers_mut().insert(CACHE_CONTROL, cache_control);
+    }
+    Ok(limits::hold_until_sent(response, permit))
+}
+
+/// `PUT /v1/devices/self/customization/status`: how showing its
+/// customization went, as the calling device reports it.
+async fn customization_status(
+    State(state): State<AppState>,
+    Extension(device): Extension<AuthedDevice>,
+    body: Result<Json<CustomizationStatus>, JsonRejection>,
+) -> Result<Response, ApiError> {
+    let devices = state.devices.ok_or(ApiError::NotFound)?;
+    if state.customization.is_none() {
+        return Err(ApiError::NotFound);
+    }
+    let Json(status) = body.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    let status = custom::clean_status(status)
+        .ok_or_else(|| ApiError::BadRequest("the status has too many slots".into()))?;
+    blocking(move || {
+        devices
+            .store_customization_status(&device.device_id, &status)
+            .map_err(HostLibraryError::storage)
+    })
+    .await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+/// A download route's JSON body. A body over the route's limit is 413, as
+/// the size check before it would have said had the length been declared;
+/// anything else malformed is 400.
+fn downloads_body<T>(body: Result<Json<T>, JsonRejection>) -> Result<T, Box<Response>> {
+    match body {
+        Ok(Json(body)) => Ok(body),
+        Err(rejection) if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE => Err(Box::new(
+            error_response(StatusCode::PAYLOAD_TOO_LARGE, "request body too large"),
+        )),
+        Err(rejection) => Err(Box::new(error_response(
+            StatusCode::BAD_REQUEST,
+            &rejection.body_text(),
+        ))),
+    }
+}
+
+/// A plan with its `ETag`. Clients revalidate rather than reuse it unasked.
+fn plan_response(plan: &spiral_sync::DownloadPlan) -> Response {
+    let etag = HeaderValue::try_from(plan_etag(plan)).expect("hex makes a valid header");
+    let mut response = Json(plan).into_response();
+    response.headers_mut().insert(ETAG, etag);
+    response
+        .headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
+    response
+}
+
+/// `GET /v1/devices/self/downloads/plan`: the calling device's
+/// [`DownloadPlan`](spiral_sync::DownloadPlan), with an `ETag`.
+///
+/// - 200 with the plan; the default (auto off, no overrides) until anyone
+///   edits it.
+/// - 304 when `If-None-Match` names the plan's current tag.
+/// - 404 for a host without pairing, or a token that names no paired device.
+async fn download_plan(
+    State(state): State<AppState>,
+    Extension(device): Extension<AuthedDevice>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let devices = state.devices.ok_or(ApiError::NotFound)?;
+    let plan = blocking(move || {
+        devices
+            .download_plan(&device.device_id)
+            .map_err(HostLibraryError::storage)
+    })
+    .await?
+    .ok_or(ApiError::NotFound)?;
+    let etag = HeaderValue::try_from(plan_etag(&plan)).expect("hex makes a valid header");
+    if if_none_match(&headers, &etag) {
+        let mut response = StatusCode::NOT_MODIFIED.into_response();
+        response.headers_mut().insert(ETAG, etag);
+        response
+            .headers_mut()
+            .insert(CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
+        return Ok(response);
+    }
+    Ok(plan_response(&plan))
+}
+
+/// `PATCH /v1/devices/self/downloads/plan`: the calling device's own edits
+/// ([`PlanPatch`]), applied in order. Answers 200 with the whole plan after
+/// them and its `ETag`, as `GET` would.
+///
+/// An edit time ahead of the host's clock counts as the host's time now.
+/// Switching off with `keep` pins the tracks the host last heard the device
+/// holds (`PUT /v1/devices/self/downloads`), so report before switching.
+/// 400 for a body that isn't a patch, 413 for one over
+/// [`HostLimits::max_downloads_body_bytes`], 404 as for `GET`.
+async fn edit_download_plan(
+    State(state): State<AppState>,
+    Extension(device): Extension<AuthedDevice>,
+    body: Result<Json<PlanPatch>, JsonRejection>,
+) -> Result<Response, ApiError> {
+    let devices = state.devices.ok_or(ApiError::NotFound)?;
+    let patch = match downloads_body(body) {
+        Ok(patch) => patch,
+        Err(response) => return Ok(*response),
+    };
+    let at_ms = now_ms();
+    let plan = blocking(move || {
+        devices
+            .edit_download_plan(&device.device_id, &patch.edits, at_ms)
+            .map_err(HostLibraryError::storage)
+    })
+    .await?
+    .ok_or(ApiError::NotFound)?;
+    Ok(plan_response(&plan))
+}
+
+/// `PUT /v1/devices/self/downloads`: what the calling device holds now
+/// ([`HeldReport`]). Answers 200 with a
+/// [`HeldReportResponse`]:
+///
+/// - a delta is applied to the host's copy and the result hashed: `ok` if
+///   it matches the delta's hash, and the copy is kept; `inventory_needed`
+///   if not, and the copy is left as it was. The device then sends an
+///   inventory.
+/// - an inventory replaces the host's copy: `ok`.
+///
+/// 400 for a body that isn't a report, 413 for one over
+/// [`HostLimits::max_downloads_body_bytes`], 404 as for the plan.
+async fn report_held(
+    State(state): State<AppState>,
+    Extension(device): Extension<AuthedDevice>,
+    body: Result<Json<HeldReport>, JsonRejection>,
+) -> Result<Response, ApiError> {
+    let devices = state.devices.ok_or(ApiError::NotFound)?;
+    let report = match downloads_body(body) {
+        Ok(report) => report,
+        Err(response) => return Ok(*response),
+    };
+    let answer = blocking(move || {
+        let answer = devices
+            .report_held(&device.device_id, &report)
+            .map_err(HostLibraryError::storage)?;
+        if answer == Some(HeldReportResponse::Ok) {
+            devices.transfers().confirmed(&device.device_id);
+            devices
+                .synced_downloads(&device.device_id, now_ms())
+                .map_err(HostLibraryError::storage)?;
+        }
+        Ok(answer)
+    })
+    .await?
+    .ok_or(ApiError::NotFound)?;
+    Ok(Json(answer).into_response())
 }
 
 /// `POST /v1/devices/self/reconnect`: the calling device, already paired,
@@ -641,6 +1070,7 @@ async fn changes(
 /// clients read.
 async fn track_audio(
     State(state): State<AppState>,
+    Extension(device): Extension<AuthedDevice>,
     id: Result<UrlPath<String>, PathRejection>,
     request: Request,
 ) -> Result<Response, ApiError> {
@@ -651,8 +1081,34 @@ async fn track_audio(
         .track_file(&id)
         .await?
         .ok_or(ApiError::NotFound)?;
-    let response = serve_file(path, request).await?;
+    let content_type = audio_content_type(&path);
+    let whole = !request.headers().contains_key(RANGE);
+    let mut response = serve_file(path, request).await?;
+    if let Some(content_type) = content_type {
+        if response.status().is_success() {
+            response
+                .headers_mut()
+                .insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
+        }
+    }
+    if let Some(devices) = state.devices {
+        if whole && response.status() == StatusCode::OK {
+            response = devices.transfers().watch(&device.device_id, &id, response);
+        }
+    }
     Ok(limits::hold_until_sent(response, permit))
+}
+
+/// The `Content-Type` to send for audio whose guessed type players refuse.
+/// `ServeFile` names `.m4a` `audio/m4a`, which is not a registered type, and
+/// AVPlayer won't play a stream labelled with it. MPEG-4 audio (AAC or ALAC
+/// in an MP4 container) is `audio/mp4` (RFC 4337). `None` keeps the guess.
+fn audio_content_type(path: &Path) -> Option<&'static str> {
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    match extension.as_str() {
+        "m4a" | "m4b" | "m4p" | "mp4" | "alac" => Some("audio/mp4"),
+        _ => None,
+    }
 }
 
 /// Serves `path` with `ServeFile`: ranges (`206`, `Content-Range`, `If-Range`)
@@ -829,6 +1285,8 @@ enum ApiError {
     /// the right pairing secret.
     PairRefused(PairRefusedReason),
     NotFound,
+    /// 409: the request doesn't fit the library as it is now.
+    Conflict(String),
     /// A route's own limit is reached: 503 with `Retry-After`.
     Busy,
     Library(HostLibraryError),
@@ -853,6 +1311,7 @@ impl IntoResponse for ApiError {
             )
                 .into_response(),
             ApiError::NotFound => error_response(StatusCode::NOT_FOUND, "not found"),
+            ApiError::Conflict(message) => error_response(StatusCode::CONFLICT, &message),
             ApiError::Busy => limits::busy(),
             ApiError::Library(HostLibraryError::Unsupported) => {
                 error_response(StatusCode::NOT_IMPLEMENTED, "not implemented")

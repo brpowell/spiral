@@ -292,7 +292,7 @@ const TRACKS: Table = Table {
     select: "SELECT id, title, artist, album, album_artist, track_number, total_tracks,
                     disc_number, total_discs, year, genre, duration_seconds, sample_rate,
                     bitrate, codec, date_added, recording_mbid, release_mbid, artist_mbids,
-                    album_artist_mbids, file_size, file_mtime_ms
+                    album_artist_mbids, file_size, file_mtime_ms, audio_version
              FROM tracks",
     by_key: "id = ?1",
     order: "id",
@@ -397,6 +397,8 @@ fn track(r: &Row) -> Result<Track> {
         album_artist_mbids: mbid_list(r.get::<_, Option<String>>(19)?.as_deref()),
         file_size: r.get(20)?,
         file_mtime_ms: r.get(21)?,
+        // An integer on the host; opaque text on the wire.
+        audio_version: r.get::<_, i64>(22)?.to_string(),
     })
 }
 
