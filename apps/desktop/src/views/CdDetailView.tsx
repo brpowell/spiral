@@ -22,6 +22,7 @@ import {
   mergeDiscDisplayLayers,
 } from "@/lib/cd/cdMetadata";
 import { ensureCdHeroArtValid } from "@/lib/cd/cdArt";
+import { discFreeSeconds, isBlankDisc } from "@/lib/cd/cdDiscState";
 import {
   startCdHeroArtFetch,
   startCdMetadataFetch,
@@ -293,9 +294,18 @@ export function CdDetailView({ driveId, albums, artists }: CdDetailViewProps) {
   }
 
   const title = cdSidebarDiscLabel(disc);
-  const artistLine = disc
-    ? disc.artist?.trim() || t("common:unknownArtist")
-    : null;
+  const isBlank = isBlankDisc(disc);
+  const artistLine =
+    disc && !isBlank ? disc.artist?.trim() || t("common:unknownArtist") : null;
+  const freeSeconds = disc && isBlank ? discFreeSeconds(disc) : null;
+  const blankStats = isBlank
+    ? [
+        disc?.rewritable ? t("library:cd.blank.rewritable") : null,
+        freeSeconds != null
+          ? t("library:cd.blank.freeTime", { time: formatTime(freeSeconds) })
+          : null,
+      ].filter(Boolean)
+    : [];
   const totalDuration = disc ? albumTotalDurationSecondsFromCd(disc.tracks) : 0;
   const hasTracks = disc != null && disc.tracks.length > 0;
   const checkedCount = checkedTrackIds.length;
@@ -349,6 +359,9 @@ export function CdDetailView({ driveId, albums, artists }: CdDetailViewProps) {
                     .join(" · ")}
                 </p>
               ) : null}
+              {blankStats.length > 0 ? (
+                <p className="cd-detail__stats">{blankStats.join(" · ")}</p>
+              ) : null}
               <div className="detail-view__actions">
                 {hasTracks ? (
                   <>
@@ -390,7 +403,9 @@ export function CdDetailView({ driveId, albums, artists }: CdDetailViewProps) {
                       <ContextMenuItem
                         icon={<IconPencil />}
                         label={t("library:cd.editor.editAlbum")}
-                        disabled={disc == null || isLoading || isEjecting}
+                        disabled={
+                          disc == null || isBlank || isLoading || isEjecting
+                        }
                         onClick={() => {
                           close();
                           openCdAlbumEditor(driveId);
@@ -407,6 +422,7 @@ export function CdDetailView({ driveId, albums, artists }: CdDetailViewProps) {
                         }
                         disabled={
                           disc == null ||
+                          isBlank ||
                           isLoading ||
                           isEjecting ||
                           isFetchingMetadata
@@ -460,6 +476,10 @@ export function CdDetailView({ driveId, albums, artists }: CdDetailViewProps) {
           ) : disc == null ? (
             <p className="detail-view__status">
               {t("library:cd.status.noAudioCd")}
+            </p>
+          ) : isBlank ? (
+            <p className="detail-view__status">
+              {t("library:cd.blank.message")}
             </p>
           ) : disc.tracks.length === 0 ? (
             <p className="detail-view__status">

@@ -1,7 +1,6 @@
 //! Windows CD-ROM platform: drive enum, TOC, presence, eject via Win32 IOCTLs.
 #![cfg(target_os = "windows")]
 
-use std::collections::HashMap;
 use std::mem::{size_of, zeroed};
 use std::sync::Mutex;
 use std::thread;
@@ -17,6 +16,9 @@ use windows::Win32::Media::Multimedia::mciSendStringW;
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, GetDriveTypeW, GetLogicalDriveStringsW, GetVolumeInformationW,
     FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+};
+use windows::Win32::Storage::IscsiDisc::{
+    IOCTL_SCSI_PASS_THROUGH_DIRECT, SCSI_IOCTL_DATA_IN, SCSI_PASS_THROUGH_DIRECT,
 };
 use windows::Win32::System::Ioctl::{
     FSCTL_DISMOUNT_VOLUME, FSCTL_LOCK_VOLUME, IOCTL_STORAGE_CHECK_VERIFY,
@@ -34,6 +36,7 @@ use super::session::{
 use crate::cd::types::{CdDisc, CdDiscCdText, CdDrive, CdTrackTitle};
 
 use super::cd_text_packs::parse_cd_text_response;
+use super::disc_state::{blank_disc, mmc, BlankDisc, DiscContents};
 
 const DISC_READ_ATTEMPTS: u32 = 4;
 const DISC_READ_ATTEMPTS_KNOWN: u32 = 2;
@@ -98,12 +101,17 @@ fn to_wide_null(s: &str) -> Vec<u16> {
 
 /// Open `\\.\D:` for IOCTL access.
 pub fn open_drive_handle(drive_id: &str) -> Result<HANDLE, String> {
+    open_drive_handle_with_access(drive_id, GENERIC_READ.0)
+}
+
+/// SCSI pass-through needs a read/write handle.
+fn open_drive_handle_with_access(drive_id: &str, access: u32) -> Result<HANDLE, String> {
     let path = device_path(drive_id).ok_or_else(|| format!("Invalid drive id: {drive_id}"))?;
     let wide = to_wide_null(&path);
     unsafe {
         CreateFileW(
             PCWSTR(wide.as_ptr()),
-            GENERIC_READ.0,
+            access,
             FILE_SHARE_READ | FILE_SHARE_WRITE,
             None,
             OPEN_EXISTING,
@@ -140,6 +148,78 @@ impl Drop for DriveHandle {
     fn drop(&mut self) {
         close_handle(self.handle);
     }
+}
+
+/// `SCSI_PASS_THROUGH_DIRECT` followed by its sense buffer, as the IOCTL expects.
+#[repr(C)]
+struct SptdWithSense {
+    sptd: SCSI_PASS_THROUGH_DIRECT,
+    sense: [u8; 32],
+}
+
+/// Send a data-in MMC command through SPTD and return the bytes the drive transferred.
+fn scsi_read(handle: HANDLE, cdb: &[u8], alloc: u16) -> Result<Vec<u8>, String> {
+    // u32 backing keeps the data buffer 4-byte aligned for adapters with an alignment mask.
+    let mut buffer = vec![0u32; usize::from(alloc).div_ceil(4)];
+    let mut request = SptdWithSense {
+        sptd: SCSI_PASS_THROUGH_DIRECT {
+            Length: size_of::<SCSI_PASS_THROUGH_DIRECT>() as u16,
+            CdbLength: cdb.len() as u8,
+            SenseInfoLength: 32,
+            DataIn: SCSI_IOCTL_DATA_IN as u8,
+            DataTransferLength: u32::from(alloc),
+            TimeOutValue: 10,
+            DataBuffer: buffer.as_mut_ptr().cast(),
+            SenseInfoOffset: std::mem::offset_of!(SptdWithSense, sense) as u32,
+            ..Default::default()
+        },
+        sense: [0; 32],
+    };
+    request.sptd.Cdb[..cdb.len()].copy_from_slice(cdb);
+    let mut returned = 0u32;
+    unsafe {
+        DeviceIoControl(
+            handle,
+            IOCTL_SCSI_PASS_THROUGH_DIRECT,
+            Some((&request as *const SptdWithSense).cast()),
+            size_of::<SptdWithSense>() as u32,
+            Some((&mut request as *mut SptdWithSense).cast()),
+            size_of::<SptdWithSense>() as u32,
+            Some(&mut returned),
+            None,
+        )
+        .map_err(|err| format!("SCSI pass-through 0x{:02x} failed: {err}", cdb[0]))?;
+    }
+    if request.sptd.ScsiStatus != 0 {
+        return Err(format!(
+            "SCSI command 0x{:02x} returned status 0x{:02x}",
+            cdb[0], request.sptd.ScsiStatus
+        ));
+    }
+    let transferred = (request.sptd.DataTransferLength as usize).min(usize::from(alloc));
+    let bytes: Vec<u8> = buffer.iter().flat_map(|word| word.to_ne_bytes()).collect();
+    Ok(bytes[..transferred].to_vec())
+}
+
+/// Blank recordable CD in the drive, via READ DISC INFORMATION. `None` for anything else,
+/// including drives that refuse pass-through.
+fn read_blank_disc(drive_id: &str) -> Option<BlankDisc> {
+    let raw = open_drive_handle_with_access(drive_id, GENERIC_READ.0 | GENERIC_WRITE.0).ok()?;
+    let handle = DriveHandle { handle: raw };
+    let profile = scsi_read(
+        handle.as_raw(),
+        &mmc::get_configuration_cdb(),
+        mmc::CONFIGURATION_ALLOC,
+    )
+    .ok()
+    .and_then(|buf| mmc::parse_current_profile(&buf));
+    let info = scsi_read(
+        handle.as_raw(),
+        &mmc::read_disc_information_cdb(),
+        mmc::DISC_INFORMATION_ALLOC,
+    )
+    .ok()?;
+    blank_disc(&mmc::parse_disc_information(&info, profile)?)
 }
 
 fn ioctl_empty(handle: HANDLE, control_code: u32) -> Result<(), String> {
@@ -290,14 +370,30 @@ fn probe_presence_unlocked(drive_id: &str) -> Result<bool, String> {
         Ok(()) => {}
         Err(_) => return Ok(false),
     }
-    // Prefer TOC: empty trays / data-only media without readable TOC ⇒ no audio disc.
+    // Prefer TOC; a blank disc has none, so ask the drive whether it is blank.
     match read_toc(handle.as_raw()) {
-        Ok(toc) => Ok(!toc_audio_tracks(&toc).is_empty()),
-        Err(_) => Ok(false),
+        Ok(toc) if !toc_audio_tracks(&toc).is_empty() => Ok(true),
+        _ => Ok(read_blank_disc(drive_id).is_some()),
     }
 }
 
-fn read_disc_tracks_user(drive_id: &str) -> Result<Vec<(u32, f64)>, String> {
+/// Audio tracks from the TOC, else a blank disc. `Ok(None)`: TOC read but no audio.
+fn read_disc_contents(drive_id: &str) -> Result<Option<DiscContents>, String> {
+    let handle = DriveHandle::open(drive_id)?;
+    let toc = read_toc(handle.as_raw());
+    if let Ok(toc) = &toc {
+        let tracks = toc_audio_tracks(toc);
+        if !tracks.is_empty() {
+            return Ok(Some(DiscContents::Audio(tracks)));
+        }
+    }
+    if let Some(blank) = read_blank_disc(drive_id) {
+        return Ok(Some(DiscContents::Blank(blank)));
+    }
+    toc.map(|_| None)
+}
+
+fn read_disc_contents_user(drive_id: &str) -> Result<DiscContents, String> {
     let attempts = if drive_had_successful_read(drive_id) {
         DISC_READ_ATTEMPTS_KNOWN
     } else {
@@ -305,18 +401,14 @@ fn read_disc_tracks_user(drive_id: &str) -> Result<Vec<(u32, f64)>, String> {
     };
     let mut last_error = "Disc present but track info not ready yet".to_string();
     for attempt in 0..attempts {
-        let result = with_drive_lock(|| {
-            let handle = DriveHandle::open(drive_id)?;
-            let toc = read_toc(handle.as_raw())?;
-            Ok::<_, String>(toc_audio_tracks(&toc))
-        });
+        let result = with_drive_lock(|| read_disc_contents(drive_id));
         match result {
-            Ok(Ok(tracks)) if !tracks.is_empty() => {
+            Ok(Ok(Some(contents))) => {
                 update_status_cache(drive_id, Some(true), None);
                 mark_drive_read_success(drive_id);
-                return Ok(tracks);
+                return Ok(contents);
             }
-            Ok(Ok(_)) => {
+            Ok(Ok(None)) => {
                 last_error = "Disc present but track info not ready yet".into();
             }
             Ok(Err(err)) | Err(err) => {
@@ -573,19 +665,13 @@ pub fn get_disc_info(drive_id: &str) -> Result<Option<CdDisc>, String> {
 
     let _read_guard = begin_phase(&drive_id, DriveSessionPhase::ReadingMetadata);
 
-    let toc_tracks = match read_disc_tracks_user(&drive_id) {
-        Ok(tracks) => tracks,
+    let contents = match read_disc_contents_user(&drive_id) {
+        Ok(contents) => contents,
         Err(err) if err == "No audio CD in drive" => return Ok(None),
         Err(err) => return Err(err),
     };
 
-    Ok(Some(super::disc::build_disc_from_tracks(
-        &drive_id,
-        &toc_tracks,
-        None,
-        None,
-        &HashMap::new(),
-    )))
+    Ok(Some(super::disc::build_disc(&drive_id, &contents)))
 }
 
 fn read_cd_text_raw(handle: HANDLE) -> Result<Vec<u8>, String> {

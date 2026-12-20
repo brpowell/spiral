@@ -1,6 +1,7 @@
 import type { CdDisc, CdDiscCdText, CdTrack, DiscTocTrack } from "@/types/cd";
 import { mbidFieldsFrom, type Track, type TrackListId } from "@/types/track";
 import { t } from "@/lib/i18n/i18n";
+import { isBlankDisc } from "./cdDiscState";
 
 const PLACEHOLDER_TRACK_TITLE = /^Track \d+$/;
 
@@ -105,6 +106,7 @@ export function albumTotalDurationSecondsFromCd(tracks: CdTrack[]): number {
 }
 
 export function cdDiscTitle(disc: CdDisc): string {
+  if (isBlankDisc(disc)) return t("library:cd.blank.title");
   if (disc.album?.trim()) return disc.album.trim();
   if (disc.artist?.trim()) return disc.artist.trim();
   return t("common:unknownDisc");

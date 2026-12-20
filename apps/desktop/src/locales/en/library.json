@@ -24,6 +24,12 @@
       "readingTrackTitles": "Reading track titles…",
       "emptyDisc": "No tracks on this disc."
     },
+    "blank": {
+      "title": "Blank CD",
+      "rewritable": "CD-RW",
+      "message": "This disc is blank. Burning audio CDs is coming in a later update.",
+      "freeTime": "{{time}} free"
+    },
     "editor": {
       "editAlbum": "Edit Album",
       "editTracks": "Edit {{count}} tracks",
