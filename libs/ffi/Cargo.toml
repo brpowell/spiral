@@ -1,0 +1,45 @@
+[package]
+name = "spiral-ffi"
+version = "0.1.0"
+edition = "2021"
+description = "UniFFI bindings for Spiral's thin clients: the sync replica and library grouping"
+license = "FSL-1.1-Apache-2.0"
+repository = "https://github.com/brpowell/spiral"
+publish = false
+
+[features]
+# The `uniffi-bindgen` binary that generates the Swift (later Kotlin) sources.
+# Build scripts only: apps never link it.
+bindgen = ["uniffi/cli"]
+
+[dependencies]
+# Visualizer audio frames, analysed the same way as on the desktop.
+spiral-analyser = { path = "../analyser" }
+# Theme colours, derived the same way as on the desktop.
+spiral-appearance = { path = "../appearance" }
+# The theme font ids a theme may name.
+spk-format = { path = "../spk-format", default-features = false }
+spiral-grouping = { path = "../grouping" }
+# Clients link the protocol and the replica only, never the host readers.
+spiral-sync = { path = "../sync", features = ["client"] }
+# The customization cache's state file.
+serde = { version = "1", features = ["derive"] }
+# Request bodies for the download endpoints. Already linked through spiral-sync's `client`.
+serde_json = "1"
+thiserror = "2"
+uniffi = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lib]
+name = "spiral_core"
+path = "src/lib.rs"
+# `lib` for Rust tests, `staticlib` for the iOS XCFramework, `cdylib` for
+# Android and for generating bindings on the build machine.
+crate-type = ["lib", "staticlib", "cdylib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["bindgen"]

@@ -1,0 +1,63 @@
+.segmented-bar {
+  --segmented-bar-empty: color-mix(
+    in srgb,
+    var(--color-border) 80%,
+    transparent
+  );
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.segmented-bar__track {
+  display: flex;
+  gap: 2px;
+  height: 0.5rem;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--segmented-bar-empty);
+}
+
+.segmented-bar__segment {
+  flex: 0 1 var(--segment-size);
+  /* A sliver still shows. */
+  min-width: 3px;
+  background: var(--segment-color);
+  transition: flex-basis 0.3s ease;
+}
+
+.segmented-bar__key {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.8rem;
+  color: var(--color-text-secondary);
+}
+
+.segmented-bar__item {
+  white-space: nowrap;
+}
+
+.segmented-bar__swatch {
+  display: inline-block;
+  width: 0.5rem;
+  height: 0.5rem;
+  margin-right: 0.4rem;
+  border-radius: 50%;
+  background: var(--segment-color, var(--segmented-bar-empty));
+}
+
+.segmented-bar__value {
+  color: var(--color-text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .segmented-bar__segment {
+    transition: none;
+  }
+}

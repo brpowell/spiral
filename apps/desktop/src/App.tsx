@@ -35,6 +35,14 @@ import { usePlaylistStore } from "./store/usePlaylistStore";
 import { useArtistImageStore } from "./store/useArtistImageStore";
 import { useGenreBackgroundStore } from "./store/useGenreBackgroundStore";
 import { setupAppMenu, type AppMenuHandlers } from "./lib/windows/appMenu";
+import { useDevicesAvailable } from "./store/useDevicesAvailableStore";
+import {
+  closeConnectDevice,
+  openConnectDevice,
+  useConnectDeviceStore,
+} from "./store/useConnectDeviceStore";
+import { refreshPairedDevices } from "./store/usePairedDevicesStore";
+import { ConnectDeviceDialog } from "./components/ConnectDeviceDialog/ConnectDeviceDialog";
 import { resetOnboardingCompleted } from "./lib/onboardingPreferences";
 import { toggleStubLocaleAndReload } from "./lib/i18n/appLocale";
 import { t } from "./lib/i18n/i18n";
@@ -50,6 +58,7 @@ import {
   ITEM_UPDATES_CHANGED_EVENT,
 } from "./lib/windows/appearanceWindow";
 import { openAboutWindow } from "./lib/windows/aboutWindow";
+import { startDeviceSyncToasts } from "./lib/devices/deviceSyncToast";
 import { startSourceScanTracking } from "./lib/files/sourceScanTracker";
 import { LIBRARY_TRACKS_CHANGED_EVENT } from "./lib/tauri";
 import { useSourcesStore } from "./store/useSourcesStore";
@@ -69,6 +78,8 @@ import { usePlayerStore } from "./store/usePlayerStore";
 import { useUpdaterStore } from "./store/useUpdaterStore";
 import { useItemUpdatesStore } from "./store/useItemUpdatesStore";
 import type { ItemUpdate } from "./types/itemRegistry";
+import { startLibraryGroupingSync } from "./lib/grouping/libraryGroupingSync";
+import { scheduleDesignCoverBackfill } from "./lib/playlists/designCoverBackfill";
 import "./App.css";
 
 const showCustomWindowChrome = usesCustomWindowChrome();
@@ -83,6 +94,8 @@ function App() {
   const setPreferencesOpen = useLibrarySettingsStore(
     (s) => s.setPreferencesOpen,
   );
+  const devicesAvailable = useDevicesAvailable();
+  const connectDeviceOpen = useConnectDeviceStore((s) => s.open);
   const applyAutomaticChecksEnabled = useUpdaterStore(
     (s) => s.applyAutomaticChecksEnabled,
   );
@@ -121,6 +134,7 @@ function App() {
       fetchMissingLyrics();
     },
     newPlaylist: () => openPlaylistEditor("new"),
+    ...(devicesAvailable ? { connectDevice: openConnectDevice } : {}),
     openPreferences: () => setPreferencesOpen(true),
     checkForUpdates: () => {
       void useUpdaterStore.getState().checkForUpdates({ reason: "manual" });
@@ -190,8 +204,10 @@ function App() {
       stopAutomaticPackChecks = startAutomaticItemUpdateChecks();
     });
     void loadTrackListPreferences();
+    const stopLibraryGrouping = startLibraryGroupingSync();
     loadLibrary();
     void loadPlaylists();
+    const stopDesignCoverBackfill = scheduleDesignCoverBackfill();
     void loadArtistImages();
     void useGenreBackgroundStore.getState().load();
 
@@ -199,6 +215,8 @@ function App() {
       cancelled = true;
       stopAutomaticChecks?.();
       stopAutomaticPackChecks?.();
+      stopLibraryGrouping();
+      stopDesignCoverBackfill();
     };
   }, [
     loadLibrary,
@@ -229,6 +247,10 @@ function App() {
       stopScanTracking();
     };
   }, []);
+
+  useEffect(() => {
+    if (devicesAvailable) return startDeviceSyncToasts();
+  }, [devicesAvailable]);
 
   useEffect(() => {
     let cancelled = false;
@@ -269,7 +291,13 @@ function App() {
     // menuHandlers is a fresh object each render; store actions in the dep list
     // are stable and cover the callbacks that actually change.
     // eslint-disable-next-line react-hooks/exhaustive-deps -- avoid rebinding the native menu every render
-  }, [addToLibrary, openPlaylistEditor, setPreferencesOpen, onboardingOpen]);
+  }, [
+    addToLibrary,
+    openPlaylistEditor,
+    setPreferencesOpen,
+    devicesAvailable,
+    onboardingOpen,
+  ]);
 
   // Native setAsAppMenu accelerators don't apply under custom chrome.
   useEffect(() => {
@@ -345,6 +373,13 @@ function App() {
       <PlaylistEditorModal />
       <ImportDropZone />
       <PreferencesModal />
+      {devicesAvailable ? (
+        <ConnectDeviceDialog
+          open={connectDeviceOpen}
+          onClose={closeConnectDevice}
+          onDevicesChanged={() => void refreshPairedDevices()}
+        />
+      ) : null}
       <ImportChoiceModal />
       <ImportDedupeModal />
       <ConvertConfirmModal />

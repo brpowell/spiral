@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { confirmAndApplyTrackRatings } from "@/lib/tracks/applyTrackRating";
 import { albumTotalDurationSeconds } from "@/lib/albums/albums";
@@ -57,6 +57,8 @@ export function PlaylistDetailView({ playlistId }: PlaylistDetailViewProps) {
 
 function PlaylistDetailContent({ playlist }: { playlist: Playlist }) {
   const { t } = useTranslation("library");
+  // The page scrolls; the track list virtualizes its rows in it.
+  const scrollRef = useRef<HTMLDivElement>(null);
   const openPlaylistEditor = usePlaylistStore((s) => s.openPlaylistEditor);
   const library = usePlayerStore((s) => s.library);
   const playTracks = usePlayerStore((s) => s.playTracks);
@@ -112,7 +114,7 @@ function PlaylistDetailContent({ playlist }: { playlist: Playlist }) {
 
   return (
     <div className="playlist-detail detail-view">
-      <div className="detail-view__body">
+      <div className="detail-view__body" ref={scrollRef}>
         <div className="detail-view__chrome">
           <section className="playlist-detail__hero">
             <PlaylistArt
@@ -200,6 +202,7 @@ function PlaylistDetailContent({ playlist }: { playlist: Playlist }) {
               playlistId={playlist.id}
               showAlbumArt
               fillHeight={false}
+              pageScrollRef={scrollRef}
               tracks={tracks}
               selectedTrackIds={selectedTrackIds}
               currentTrackId={currentTrackId}

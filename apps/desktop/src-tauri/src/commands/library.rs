@@ -18,6 +18,7 @@ use crate::models::{
 use crate::popularity::{self, PopularityParams, TrackPopularity};
 use crate::rating_sync::{schedule_rating_file_write, RatingSync};
 use crate::settings;
+use crate::source_scan;
 use crate::sources::{self, LibraryRoots};
 use crate::track_identity;
 use crate::transcoder;
@@ -741,6 +742,8 @@ fn adopt_replacement(
         [track_id],
     )
     .map_err(|e| e.to_string())?;
+    // New audio: devices holding the old file fetch this one.
+    source_scan::record_stat(&tx, track_id, new_path, true)?;
     lyrics_normalize::persist_import_lyrics(&tx, track_id, lyrics).map_err(|e| {
         eprintln!("persist_import_lyrics error: {e}");
         e.to_string()
@@ -856,7 +859,9 @@ fn replace_track_file(
     // through the edit's confirmation, so it keeps its own lyrics here (the
     // library keeps the track's).
     if copy_to.is_some() {
-        project_lyrics_to_file(&new_path, canonical_lyrics.as_ref(), sidecar_enabled)?;
+        source_scan::own_write(db, track_id, &new_path, || {
+            project_lyrics_to_file(&new_path, canonical_lyrics.as_ref(), sidecar_enabled)
+        })?;
     }
 
     let conn = db.lock().map_err(|e| e.to_string())?;
@@ -1088,6 +1093,8 @@ fn convert_track_impl(
             e.to_string()
         })?;
         db::set_track_source(&conn, track_id, target.source_id).map_err(|e| e.to_string())?;
+        // New audio: devices holding the old file fetch this one.
+        source_scan::record_stat(&conn, track_id, &final_path, true)?;
     }
 
     let conn = state.0.lock().map_err(|e| e.to_string())?;
@@ -1581,6 +1588,32 @@ mod tests {
                 assert!(outside.is_file());
                 assert_eq!(files_in(&lib.tmp.0.join("B")), vec!["got.wav"]);
                 assert_eq!(track_ids(&conn), vec![lib.track.clone()]);
+            }
+
+            #[test]
+            fn a_replacement_is_new_audio_with_its_stat_recorded() {
+                let lib = library("replace-version");
+                let outside = lib.tmp.dir("Downloads").join("got.wav");
+                crate::test_fixtures::wav::write_minimal(&outside);
+                replace(&lib, &outside);
+
+                let conn = lib.db.lock().unwrap();
+                let track = track_in(&conn, &lib.track);
+                let meta = fs::metadata(&track.file_path).unwrap();
+                let mtime = meta
+                    .modified()
+                    .unwrap()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_millis() as i64;
+                let stored: (i64, i64, i64) = conn
+                    .query_row(
+                        "SELECT audio_version, file_size, file_mtime_ms FROM tracks WHERE id = ?1",
+                        [&lib.track],
+                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                    )
+                    .unwrap();
+                assert_eq!(stored, (2, meta.len() as i64, mtime));
             }
         }
 

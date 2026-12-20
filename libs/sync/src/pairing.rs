@@ -15,9 +15,11 @@
 //! [`HostAddresses`] to try if the pin is the one it saved. It saves them
 //! only once it has reached its host there, and never pairs again.
 
+use crate::customization::Capabilities;
 use crate::ids::LibraryId;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
 use std::net::IpAddr;
@@ -647,6 +649,88 @@ pub struct DeviceHello {
     /// The device's name now. The host cleans it with
     /// [`clean_device_name`].
     pub device_name: String,
+    /// The device can store tracks for offline playback. Older clients
+    /// leave it out: they can't.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_downloads: bool,
+    /// Free space for downloads on the device, in bytes, when it knows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub free_bytes: Option<u64>,
+    /// The size of the device's storage, in bytes, when it knows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_bytes: Option<u64>,
+    /// What the device looks like, when it knows. One this build can't read
+    /// counts as left out, so it never costs the rest of the hello.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "readable_or_none"
+    )]
+    pub shape: Option<DeviceShape>,
+    /// The customization kinds and fonts the device renders. Older clients
+    /// leave it out: the host shows them nothing. One this build can't read
+    /// counts as left out too.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "readable_or_none"
+    )]
+    pub capabilities: Option<Capabilities>,
+}
+
+/// Roughly what a device looks like, for a host to draw a generic one. It
+/// never names the model: the host needs no list of them, and draws nobody's
+/// product.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceShape {
+    pub kind: DeviceKind,
+    /// The screen's width and height in pixels, held upright.
+    pub screen: [u32; 2],
+    pub front: DeviceFront,
+}
+
+/// A kind this build doesn't know reads as a phone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeviceKind {
+    Tablet,
+    #[serde(other)]
+    Phone,
+}
+
+/// What interrupts a device's screen. One this build doesn't know reads as
+/// [`Plain`](Self::Plain).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeviceFront {
+    /// A wide cutout at the top: a notch or an island.
+    Pill,
+    /// A round camera hole at the top.
+    Punch,
+    /// No cutout, and thick borders above and below the screen.
+    HomeButton,
+    /// Nothing.
+    #[serde(other)]
+    Plain,
+}
+
+/// A field from a newer client that this build can't read becomes `None`
+/// rather than failing the whole body.
+fn readable_or_none<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Lenient<T> {
+        Readable(T),
+        Unreadable(IgnoredAny),
+    }
+    Ok(match Lenient::<T>::deserialize(d)? {
+        Lenient::Readable(value) => Some(value),
+        Lenient::Unreadable(_) => None,
+    })
 }
 
 /// The body of `POST /v1/devices/self/reconnect`, sent with the device's

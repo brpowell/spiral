@@ -8,6 +8,7 @@ use crate::models::{
     Track, TrackLyricsInput, TrackLyricsRecord,
 };
 use crate::settings;
+use crate::source_scan;
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, State};
 
@@ -79,7 +80,9 @@ fn save_lyrics(
             .ok_or_else(|| format!("Track {track_id} not found"))?
             .file_path
     };
-    project_lyrics_to_file(Path::new(&file_path), lyrics, sidecar_enabled)?;
+    source_scan::own_write(&state.0, track_id, Path::new(&file_path), || {
+        project_lyrics_to_file(Path::new(&file_path), lyrics, sidecar_enabled)
+    })?;
     let conn = state.0.lock().map_err(|e| e.to_string())?;
     lyrics_normalize::save_track_lyrics(&conn, track_id, lyrics).map_err(|e| {
         eprintln!("save_track_lyrics error: {e}");

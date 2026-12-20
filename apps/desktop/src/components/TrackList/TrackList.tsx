@@ -4,20 +4,18 @@ import {
   useMemo,
   useRef,
   type CSSProperties,
+  type RefObject,
 } from "react";
 import { DragDropProvider, type DragEndEvent } from "@dnd-kit/react";
 import { move, arrayMove } from "@dnd-kit/helpers";
 import { useSortable } from "@dnd-kit/react/sortable";
-import { albumKey } from "@/lib/albums/albums";
-import { groupTracksIntoArtists } from "@/lib/artists/artists";
+import type { TrackGroupKeys } from "@/lib/grouping/libraryGroups";
 import { t } from "@/lib/i18n/i18n";
 import { POPULARITY_COLUMN_PROFILE } from "@/lib/popularity/profiles";
 import { usePopularity } from "@/hooks/usePopularity";
 import { HANDLE_POINTER_SENSOR } from "@/lib/ui/dndSortSensors";
-import {
-  isTrackImporting,
-  isTrackInteractive,
-} from "@/lib/import/pendingImportTrack";
+import { isTrackInteractive } from "@/lib/import/pendingImportTrack";
+import { useLibraryGroups } from "@/store/useLibraryGroupingStore";
 import { useNavigationStore } from "@/store/useNavigationStore";
 import { usePlayerStore } from "@/store/usePlayerStore";
 import { Checkbox } from "@/components/common/Checkbox/Checkbox";
@@ -37,6 +35,7 @@ import {
   type TrackListPresetId,
   type TrackListSortDir,
   type TrackListSortField,
+  type TrackTransferState,
 } from "./types";
 import { checkAllState } from "@/lib/tracks/trackCheckSelection";
 import type { Track, TrackId, TrackListId } from "@/types/track";
@@ -78,6 +77,11 @@ interface TrackListProps {
   onReorderTracks?: (trackIds: TrackId[]) => void;
   readOnly?: boolean;
   canNavigateAlbum?: (track: Track) => boolean;
+  /**
+   * Grouping keys for rows that are not library tracks (a CD's). Library
+   * tracks use the library grouping.
+   */
+  groupKeys?: ReadonlyMap<TrackListId, TrackGroupKeys>;
   cdDriveId?: string;
   checkMode?: boolean;
   checkedTrackIds?: TrackListId[];
@@ -86,8 +90,15 @@ interface TrackListProps {
   cdImportingTrackIds?: ReadonlySet<TrackListId>;
   cdImportingActiveTrackId?: TrackListId | null;
   cdImportCompletedTrackIds?: ReadonlySet<TrackListId>;
+  /** Tracks on their way to a device: greyed out, with an icon for which. */
+  transferStates?: ReadonlyMap<TrackListId, TrackTransferState>;
   /** Grow to fill the parent. Use false when the list lives in a page-style scroller. */
   fillHeight?: boolean;
+  /**
+   * With `fillHeight` false: the page's scroll container the list sits in.
+   * Rows then virtualize against it, as they do in a list that scrolls itself.
+   */
+  pageScrollRef?: RefObject<HTMLElement | null>;
 }
 
 interface ResizeHandleProps {
@@ -191,6 +202,7 @@ export function TrackList({
   onReorderTracks,
   readOnly = false,
   canNavigateAlbum,
+  groupKeys: groupKeysProp,
   cdDriveId,
   checkMode = false,
   checkedTrackIds = [],
@@ -199,12 +211,16 @@ export function TrackList({
   cdImportingTrackIds,
   cdImportingActiveTrackId = null,
   cdImportCompletedTrackIds,
+  transferStates,
   fillHeight = true,
+  pageScrollRef,
 }: TrackListProps) {
   const listRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLOListElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const headerActionsRef = useRef<HTMLDivElement>(null);
+  // Rows virtualize, and scroll into view, in whatever scrolls vertically.
+  const rowScrollRef = pageScrollRef ?? scrollRef;
 
   const canReorder = reorderable && !!onReorderTracks;
   const useVirtualRows = !canReorder && tracks.length > 40;
@@ -217,23 +233,21 @@ export function TrackList({
 
   const openAlbum = useNavigationStore((s) => s.openAlbum);
   const openArtist = useNavigationStore((s) => s.openArtist);
-  const library = usePlayerStore((s) => s.library);
   const selectionAnchorId = usePlayerStore((s) => s.selectionAnchorId);
 
-  const linkableArtistKeys = useMemo(() => {
-    const liveLibrary = library.filter((track) => !isTrackImporting(track));
-    return new Set(
-      groupTracksIntoArtists(liveLibrary, "performers").map(
-        (artist) => artist.key,
-      ),
-    );
-  }, [library]);
+  const groups = useLibraryGroups();
+  const groupKeys = groupKeysProp ?? groups.trackKeys;
+  const linkableArtistKeys = useMemo(
+    () => new Set(groups.performersByKey.keys()),
+    [groups],
+  );
 
   const handleOpenAlbum = useCallback(
     (track: Track) => {
-      openAlbum(albumKey(track));
+      const key = groupKeys.get(track.id)?.albumKey;
+      if (key != null) openAlbum(key);
     },
-    [openAlbum],
+    [openAlbum, groupKeys],
   );
 
   const selectedTrackIdSet = useMemo(
@@ -267,7 +281,7 @@ export function TrackList({
     bodyRef,
     estimateSize: rowEstimateSize,
     getItemKey: getVirtualItemKey,
-    scrollRef,
+    scrollRef: rowScrollRef,
   });
 
   const virtualRows = virtualizer.getVirtualItems();
@@ -393,7 +407,7 @@ export function TrackList({
     selectedTrackIds,
     selectionAnchorId,
     bodyRef,
-    scrollContainerRef: scrollRef,
+    scrollContainerRef: rowScrollRef,
     isRowNavigable,
     onSelectRow: handleKeyboardSelectRow,
     onPlayRow: onPlayTrack,
@@ -606,6 +620,7 @@ export function TrackList({
       onOpenArtist: openArtist,
       onOpenAlbum: handleOpenAlbum,
       linkableArtistKeys,
+      groupKeys,
       canNavigateAlbum,
       readOnly,
       cdDriveId,
@@ -613,6 +628,7 @@ export function TrackList({
       cdImportingTrackIds,
       cdImportingActiveTrackId,
       cdImportCompletedTrackIds,
+      transferState: transferStates?.get(track.id),
       virtualStyle,
       tabIndex: getRowTabIndex(displayIndex),
       rowRef: setRowRef(displayIndex),

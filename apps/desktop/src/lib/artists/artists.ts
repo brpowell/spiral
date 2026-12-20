@@ -1,9 +1,10 @@
-import { compareLocalized } from "@/lib/i18n/appLocale";
-import { normalizeArtistName, parseArtistField } from "./artistNames";
+import type { LibraryGroups } from "@/lib/grouping/libraryGroups";
 import { t } from "@/lib/i18n/i18n";
 import type { Album } from "@/types/album";
 import type { Artist } from "@/types/artist";
 import type { Track } from "@/types/track";
+
+// Artists are grouped in Rust (`spiral-grouping`); see `@/lib/grouping/libraryGroups`.
 
 export type ArtistBrowseMode = "discography" | "performers";
 
@@ -24,148 +25,43 @@ export const ARTIST_BROWSE_MODES: {
   },
 ];
 
-function sortTracksForArtist(a: Track, b: Track): number {
-  const albumCmp = compareLocalized(a.album ?? "", b.album ?? "");
-  if (albumCmp !== 0) return albumCmp;
-  const discA = a.discNumber ?? 1;
-  const discB = b.discNumber ?? 1;
-  if (discA !== discB) return discA - discB;
-  const numA = a.trackNumber ?? Number.MAX_SAFE_INTEGER;
-  const numB = b.trackNumber ?? Number.MAX_SAFE_INTEGER;
-  if (numA !== numB) return numA - numB;
-  return compareLocalized(a.title, b.title);
-}
-
-/** Album-artist identity (matches album grouping). */
-export function albumArtistKey(track: Track): string {
-  return (
-    track.albumArtist?.trim() ||
-    track.artist?.trim() ||
-    t("common:unknownArtist")
-  );
-}
-
-/** Normalized performer keys for a track (may be multiple). */
-export function performerKeysForTrack(track: Track): string[] {
-  const fromArtist = parseArtistField(track.artist);
-  if (fromArtist.length > 0) {
-    return [...new Set(fromArtist.map(normalizeArtistName))];
-  }
-  const fallback = track.albumArtist?.trim() || track.artist?.trim();
-  if (fallback) return [normalizeArtistName(fallback)];
-  return [t("common:unknownArtist")];
-}
-
-/** @deprecated Use {@link albumArtistKey} — kept for call sites that mean discography grouping. */
-export function artistKey(track: Track): string {
-  return albumArtistKey(track);
-}
-
-function displayNameForAlbumArtistKey(key: string, tracks: Track[]): string {
-  const unknown = t("common:unknownArtist");
-  if (key === unknown) return unknown;
-  for (const track of tracks) {
-    const albumArtist = track.albumArtist?.trim();
-    if (albumArtist && albumArtistKey(track) === key) return albumArtist;
-  }
-  for (const track of tracks) {
-    const artist = track.artist?.trim();
-    if (artist && albumArtistKey(track) === key) return artist;
-  }
-  return key;
-}
-
-function displayNameForPerformerKey(key: string, tracks: Track[]): string {
-  const unknown = t("common:unknownArtist");
-  if (key === unknown) return unknown;
-  for (const track of tracks) {
-    for (const name of parseArtistField(track.artist)) {
-      if (normalizeArtistName(name) === key) return name;
-    }
-    const fallback = track.albumArtist?.trim() || track.artist?.trim();
-    if (fallback && normalizeArtistName(fallback) === key) return fallback;
-  }
-  return key;
-}
-
-function buildArtistGroups(
-  tracks: Track[],
-  keyForTrack: (track: Track) => string | string[],
-  displayNameForKey: (key: string, tracks: Track[]) => string,
+/** The artists of a browse mode, sorted for display. */
+export function artistsForMode(
+  groups: LibraryGroups,
+  mode: ArtistBrowseMode,
 ): Artist[] {
-  const groups = new Map<string, Track[]>();
-
-  for (const track of tracks) {
-    const keys = keyForTrack(track);
-    const keyList = typeof keys === "string" ? [keys] : keys;
-    for (const key of keyList) {
-      const list = groups.get(key);
-      if (list) list.push(track);
-      else groups.set(key, [track]);
-    }
-  }
-
-  const artists: Artist[] = [];
-
-  for (const [key, artistTracks] of groups) {
-    const sorted = [...artistTracks].sort(sortTracksForArtist);
-    artists.push({
-      key,
-      name: displayNameForKey(key, sorted),
-      // Artist images are managed separately from album art. Do not default to
-      // album artwork here; artists without an explicit image should render a
-      // generic user/artist placeholder in the UI.
-      artPath: null,
-      tracks: sorted,
-    });
-  }
-
-  return artists.sort((a, b) => compareLocalized(a.name, b.name));
+  return mode === "performers" ? groups.performers : groups.discography;
 }
 
-function groupTracksByAlbumArtist(tracks: Track[]): Artist[] {
-  return buildArtistGroups(
-    tracks,
-    albumArtistKey,
-    displayNameForAlbumArtistKey,
-  );
-}
-
-function groupTracksIntoPerformers(tracks: Track[]): Artist[] {
-  return buildArtistGroups(
-    tracks,
-    performerKeysForTrack,
-    displayNameForPerformerKey,
-  );
-}
-
-export function groupTracksIntoArtists(
-  tracks: Track[],
-  mode: ArtistBrowseMode = "discography",
-): Artist[] {
-  return mode === "performers"
-    ? groupTracksIntoPerformers(tracks)
-    : groupTracksByAlbumArtist(tracks);
-}
-
-export function getArtistByKey(
-  artists: Artist[],
+/** An artist of a browse mode by key. */
+export function artistByKey(
+  groups: LibraryGroups,
+  mode: ArtistBrowseMode,
   key: string,
 ): Artist | undefined {
-  return artists.find((a) => a.key === key);
+  return (
+    mode === "performers" ? groups.performersByKey : groups.discographyByKey
+  ).get(key);
 }
 
+function trackIdSet(artist: Artist): Set<string> {
+  return new Set(artist.tracks.map((track) => track.id));
+}
+
+/**
+ * The artist's albums: in discography mode the albums whose album artist is
+ * the artist, in performers mode every album with a track crediting them.
+ */
 export function albumsForArtist(
   albums: Album[],
   artist: Artist,
   mode: ArtistBrowseMode,
 ): Album[] {
   if (mode === "discography") {
-    return albums.filter((a) => a.artist === artist.name);
+    return albums.filter((a) => a.artistKey === artist.key);
   }
-  return albums.filter((a) =>
-    a.tracks.some((t) => performerKeysForTrack(t).includes(artist.key)),
-  );
+  const credited = trackIdSet(artist);
+  return albums.filter((a) => a.tracks.some((t) => credited.has(t.id)));
 }
 
 /** Tracks on the album credited to this artist for the given browse mode. */
@@ -175,11 +71,10 @@ export function artistTrackCountOnAlbum(
   mode: ArtistBrowseMode,
 ): number {
   if (mode === "discography") {
-    return album.artist === artist.name ? album.tracks.length : 0;
+    return album.artistKey === artist.key ? album.tracks.length : 0;
   }
-  return album.tracks.filter((t) =>
-    performerKeysForTrack(t).includes(artist.key),
-  ).length;
+  const credited = trackIdSet(artist);
+  return album.tracks.filter((t) => credited.has(t.id)).length;
 }
 
 export function artistTotalDurationSeconds(tracks: Track[]): number {

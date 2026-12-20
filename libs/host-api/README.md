@@ -8,10 +8,11 @@ The HTTP API a Spiral library host serves to its clients, such as the iOS app.
 | --- | --- |
 | `HostLibrary` | Where the data comes from. `SqliteHostLibrary` reads a `Library.db`, read-only. |
 | `Authenticator` | Decides which bearer tokens are valid. `DeviceAuth` accepts paired devices' tokens. |
-| `DeviceStore` | The paired devices, in `devices.db`. Add, list, revoke. |
+| `DeviceStore` | The paired devices, in `devices.db`. Add, list, revoke; each device's download plan and held set. |
 | `PairingWindow` | The closed-by-default window during which a device may pair. |
 | `PairingConfirm` | The host's "Pair <name>?" prompt. |
 | `Pairing` | The window, store and prompt, set with `HostApi::with_pairing`. |
+| `CustomizationSource` | What the host shows its devices (themes, visualizers), set with `HostApi::with_customization`. The host app implements it; this crate never opens a pack. |
 | `router(HostApi)` | Builds the API from a library and an authenticator. |
 | `HostLimits` | Per-request limits, set with `HostApi::with_limits`. |
 | `HostIdentity` | The host's TLS key and certificate. |
@@ -65,7 +66,7 @@ show_qr_code(&invite.to_uri());
   `devices.db.lock`), since two stores would keep separate token indexes.
 - **Trusted connections.** A connection is untrusted until a request on it authenticates.
   Untrusted connections get a short life and can be closed to make room for newcomers; trusted
-  ones can't, but one device may hold at most 8 of them (`max_trusted_per_device`), so a
+  ones can't, but one device may hold at most 12 of them (`max_trusted_per_device`), so a
   single token can't take every slot. A route that checks a credential of its own, such as
   pairing, marks its connection trusted with the `ConnectionTrust` in the request's extensions.
   A trusted connection whose request then fails auth, such as a revoked device's, loses its
@@ -295,13 +296,13 @@ The defaults in `ServeConfig`:
 | Open connections | 64 | When every slot is trusted, new connections are closed at once. |
 | Untrusted connections | 16 | When full, one is closed for the newcomer: the oldest still in its TLS handshake, else the oldest. |
 | Untrusted connections per peer | 8 | A peer is one IP address. Over it, the peer's own oldest goes. |
-| Trusted connections per device | 8 | Per paired device (token). Its next connection's request gets 503 and the connection closes; other devices are unaffected. |
+| Trusted connections per device | 12 | Per paired device (token). Its next connection's request gets 503 and the connection closes; other devices are unaffected. |
 | TLS handshake | 10 s | |
 | Untrusted life | 10 s | From the handshake to the first authenticated request. |
 | HTTP/1 request headers | 15 s | |
 | Idle connection | 30 s | No request in flight. A response still streaming counts as in flight. |
 | Write stall | 30 s | Per response: how long the peer may leave a chunk untaken. HTTP/2 pings don't count. |
-| HTTP/2 streams per connection | 32 | |
+| HTTP/2 streams per connection | 8 | |
 | HTTP/2 ping interval | 30 s | A peer that doesn't answer is disconnected. |
 | Drain | 10 s | How long in-flight requests get once a connection is asked to close. |
 
@@ -330,11 +331,20 @@ never takes a slot.
 | Time to respond | 30 s | Until the status and headers are sent. Then 503 `timed out`. Bodies aren't timed. |
 | Requests at once | 128 | Each counts until its headers are sent. |
 | Snapshots at once | 2 | Each counts until its body is sent or dropped. |
-| Audio responses at once | 32 | Each counts until its body is sent or dropped. |
+| Audio responses at once | 64 | Each counts until its body is sent or dropped. |
 | Request body | 4 KiB | Larger is 413, checked before auth. |
+| Download request body | 16 MiB | `PUT /v1/devices/self/downloads` and `PATCH /v1/devices/self/downloads/plan` only (see below). |
+| Download requests at once | 2 | The two routes above, across all devices. One more is 503 before its body is read. |
 | Name changes | 1 per 10 s per device | `PUT /v1/devices/self` with a new name sooner is 429 with `Retry-After`. |
 
 A request over a count limit gets 503 `busy` with `Retry-After` at once. It is never queued.
+
+A held-set inventory lists every track a device holds: about 75 bytes a track, so some 7.5 MB
+for a 100,000-track library. The two download routes that take a body get their own limit for
+that (`max_downloads_body_bytes`). The check before auth lets those two paths declare up to it,
+but nothing reads a body before auth: without a valid token the answer is 401 and the body is
+never read. Inside auth the routes check their limit again, and take one of
+`max_downloads_requests` before reading, so at most that many large bodies are in memory at once.
 
 ## Endpoints
 
@@ -351,6 +361,14 @@ Sync routes (`/v1/sync/*`) let a client mirror the catalog. Content routes serve
 | `GET /v1/artwork/{hash}?max=N` | An image by content hash, original or resized |
 | `PUT /v1/devices/self` | 204: the calling device says its name now (see below) |
 | `DELETE /v1/devices/self` | 204: the calling device unpairs itself (see below) |
+| `GET /v1/devices/self/live` | A WebSocket: the calling device's live channel (see below) |
+| `PUT /v1/devices/self/sync` | 204: the calling device holds the library up to a rev (see below) |
+| `GET /v1/devices/self/downloads/plan` | The calling device's download plan, with an `ETag` (see below) |
+| `PATCH /v1/devices/self/downloads/plan` | The whole plan, after the device's edits |
+| `PUT /v1/devices/self/downloads` | `ok`, or `inventory_needed`: what the calling device holds |
+| `GET /v1/customization` | What the calling device should show, with an `ETag` (see below) |
+| `GET /v1/files/{sha256}` | A file a current customization slot names. Immutable. |
+| `PUT /v1/devices/self/customization/status` | 204: how showing its customization went, as the device reports it |
 
 ### Saying hello
 
@@ -364,6 +382,116 @@ change tells the host's UI to reload its device list, so a device may change its
 every 10 s (`HostLimits::rename_interval`): a change sooner is 429 with `Retry-After` and is
 dropped, and the name it sends on its next connection wins. The name it has already is always
 204.
+
+The hello may also say `"supports_downloads": true`, `"free_bytes": N` and
+`"total_bytes": N` (the size of its storage). The host stores them in `devices.db` whatever happens to the name, 429 included, for its device page. Leaving them out
+means no downloads and unknown storage.
+
+It may also say roughly what the device looks like, for the host to draw a generic one:
+`"shape": { "kind": "phone", "screen": [1206, 2622], "front": "pill" }`. `kind` is `phone` or
+`tablet`, `screen` its width and height in pixels held upright, and `front` one of `pill` (a notch
+or island), `punch`, `home_button` or `plain`. It never names the model. Values the host doesn't
+know read as `phone` and `plain`; a shape it can't read counts as left out.
+
+And it may say which customization kinds and fonts it renders:
+`"capabilities": { "kinds": { "theme": [1], "visualizer": [1] }, "fonts": ["inter", "rubik"] }`.
+The host keeps them for `GET /v1/customization`. Leaving them out means the device renders none;
+capabilities the host can't read count as left out.
+
+### Reporting a sync
+
+After a sync, a device sends `PUT /v1/devices/self/sync` with the cursor it holds now,
+`{ "library_id": "...", "rev": N }`: after storing the changes or snapshot it fetched, or when
+`GET /v1/sync/state` showed nothing new. Fetching alone doesn't count, since a download can drop
+or fail to apply. The host keeps the time and rev in `devices.db` (`last_synced_at_ms`,
+`last_synced_rev`) so its UI can show when each device last synced and how far behind it is. A
+cursor for another library, or past the latest rev, is 409 and isn't kept. A new rev is stored at
+once; the same rev again refreshes the time at most once a minute. Each stored sync tells the
+host's UI to reload its device list (`DeviceStore::subscribe`). Pairing again clears it.
+
+A report of what the device holds (`PUT /v1/devices/self/downloads`) refreshes the time too, at
+most once a minute: removing a download, or finishing one, is also a sync.
+
+### The live channel
+
+A device holds `wss://…/v1/devices/self/live` open for as long as it can, and is connected
+(`DeviceStore::presence`) meanwhile. It is an HTTP/1.1 upgrade with the usual bearer token.
+
+- The host pings every 8 s. Two pings unanswered, and it drops the device: 16 to 24 s after it
+  vanished.
+- A close by the device, or a broken connection, drops it at once, unless a request of its is
+  still in flight (an audio stream); then, when that ends.
+- The host closes with 1008 when the device is revoked or pairs again (the next call answers
+  401), and 1001 when it stops.
+- Without a channel, a device is connected during a request and for 20 s after (`IDLE_WINDOW`).
+
+Messages are JSON text, `{ "v": 1, "type": ... }` (`libs/sync/src/live.rs`). Either end ignores a
+`v` or `type` it doesn't know. They are only notices; data stays on the HTTP routes. A device says
+which types it wants with `{ "v": 1, "type": "subscribe", "types": ["plan_changed"] }`. The host
+sends `plan_changed` when its device page edits the device's download plan, so the device syncs
+at once.
+
+While a device syncs it says how far along it is, `{ "v": 1, "type": "sync", "percent": 42 }`, and
+a `null` percent when it's done. The host keeps that for its UI (`DeviceStore::sync_progress`) until
+the channel closes.
+
+The host sees for itself which tracks a device is downloading (`DeviceStore::transfers`): those it
+asks for whole, since playing a track asks for ranges of it. So this shows even while iOS downloads
+with the app suspended.
+
+### Customization
+
+Devices never receive `.spk` packs. The host app resolves what each device shows, slot by slot,
+and serves it through a `CustomizationSource`; without one, the routes below are 404.
+
+- `GET /v1/customization` answers `{ "revision": N, "slots": [...] }` (`spiral_sync::CustomizationResponse`)
+  for the capabilities in the device's last hello. The host drops slots of kinds the device didn't
+  list, and slots whose files are outside their kind's limits (`SlotKind::limits`: media types,
+  a size per file by media type, and one per slot). The `ETag` is a hash of the body, so it changes with the revision
+  and with the device's capabilities; `If-None-Match` with it is 304.
+- `GET /v1/files/{sha256}` serves a file only while a current slot names it, only within its kind's
+  limits, and only if its bytes still hash to the name. Anything else, a malformed hash included,
+  is 404. The host opens the file once (refusing a symlink at the path's last part; the hash check
+  covers the rest), hashes it in chunks, then streams that same handle, so a file replaced after
+  the check isn't what's sent. A whole-file response also hashes as it sends and holds back its
+  last piece until the hash matches: a file rewritten in place mid-send ends short, never whole
+  and wrong. One range per request is honoured (others get the whole file); each range checks the
+  whole file again, which is fine because devices download files whole into their cache. Devices
+  still hash what they download. The body is `Cache-Control: private, max-age=31536000,
+  immutable`. Four are checked or sent at once across all devices; one more is 503.
+- The live channel sends `{ "v": 1, "type": "customization_changed", "revision": N }` to a device
+  subscribed to `customization_changed` when the revision moves on. A change while it isn't
+  subscribed is sent when it subscribes.
+- `PUT /v1/devices/self/customization/status` takes `spiral_sync::CustomizationStatus`: per slot,
+  `shown`, `fallback` or `failed`, with an optional `detail`. The host keeps the latest in
+  `devices.db` for its device page, with details cut to 200 characters and control characters
+  dropped. More than 16 slots is 400.
+
+Pairing again clears a device's capabilities and status.
+
+### Offline downloads
+
+The host keeps a download plan per device (`spiral_sync::DownloadPlan`): the auto-download
+switch, and pinned or excluded tracks. The device alone says what it holds: the held set, each
+track with its audio version. Both live in `devices.db`, keyed by device. A revoke or unpair
+deletes them; pairing again with the same install id keeps them, since the device may still hold
+the files.
+
+- `GET /v1/devices/self/downloads/plan` answers the plan with a strong `ETag` and
+  `Cache-Control: private, no-cache`. `If-None-Match` with the current tag is 304. A device that
+  never edited it gets the default: auto off, no overrides.
+- `PATCH /v1/devices/self/downloads/plan` takes `{ "edits": [...] }` (`PlanPatch`), applies them
+  in order and answers the whole plan with its tag. An edit time ahead of the host's clock is
+  clamped to it. Switching off with `"downloaded": "keep"` pins the held set the host has, so a
+  device reports what it holds first.
+- `PUT /v1/devices/self/downloads` takes a `HeldReport`. A `delta` is applied to the host's copy
+  and the result hashed (`HeldSet::hash`): a match answers `{ "status": "ok" }` and is kept; a
+  mismatch answers `{ "status": "inventory_needed" }` and changes nothing, and the device sends
+  an `inventory`, which replaces the host's copy.
+
+The host's own UI reads and edits plans through `DeviceStore` (`download_plan`, `held_set`,
+`edit_download_plan_as_host`, whose edits carry the host's clock now) and hears of changes with
+`DeviceStore::subscribe_downloads`. `spiral_sync::download_status` says where one track stands.
 
 ### Unpairing
 
@@ -416,6 +544,7 @@ cargo run -p spiral-host-api --features dev-host --bin dev-host -- --db /path/to
 | `--token-file` | None. Read instead of `SPIRAL_DEV_TOKEN`. |
 | `--pair` | Off. Lets devices pair (see below). |
 | `--advertise` | Off. Advertises over Bonjour while it runs. Needs a LAN `--addr`, such as `0.0.0.0:7878`. |
+| `--theme` | None. A theme pack's `theme.json` to show devices in their `appearance` slot (see below). |
 
 - The per-user data folder is `spiral-dev-host` in `~/Library/Application Support` (macOS),
   `$XDG_DATA_HOME` or `~/.local/share` (Linux) or `%LOCALAPPDATA%` (Windows). It is never the
@@ -424,6 +553,10 @@ cargo run -p spiral-host-api --features dev-host --bin dev-host -- --db /path/to
   because other processes can read those. It must be at least 22 characters (128 bits). With
   `--pair` it is optional.
 - The cache and identity folders can't be inside the Spiral folder.
+- With `--theme`, devices get the file's colour tokens and `font-ui` as a `theme@1` slot, as the
+  desktop app will send its active theme. dev-host reads the file again when it changes and tells
+  subscribed devices (`customization_changed`). It sends the tokens unchecked, so a broken file
+  tests a device's fallback.
 
 On start, dev-host prints its pin, `sha256//<base64>`. Pass it to curl with `--pinnedpubkey`.
 curl also needs `-k` because the certificate is self-signed; the pin is still checked, and a

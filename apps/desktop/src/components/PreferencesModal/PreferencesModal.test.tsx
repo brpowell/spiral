@@ -57,34 +57,44 @@ describe("PreferencesModal › Devices", () => {
     });
   });
 
-  it("leaves Devices out when the backend says the build doesn't ship it", async () => {
+  it("keeps Devices for CD encoding when the build doesn't ship device connections", async () => {
     tauri.getDevicesAvailable.mockResolvedValue(false);
     await openPreferences();
 
     expect(tauri.getDevicesAvailable).toHaveBeenCalled();
-    expect(sidebar().getByText("Library")).toBeInTheDocument();
-    expect(sidebar().queryByText("Devices")).not.toBeInTheDocument();
-    // Even asked to open on Devices, it shows no Devices section.
+    expect(sidebar().getByText("Devices")).toBeInTheDocument();
+    expect(sidebar().queryByText("CD")).not.toBeInTheDocument();
+    expect(
+      screen.getByLabelText("CD import encoding profile"),
+    ).toBeInTheDocument();
     expect(screen.queryByTestId("devices-section")).not.toBeInTheDocument();
   });
 
-  it("lists and shows Devices when the backend says it's available", async () => {
+  it("shows device connections above CD encoding when available", async () => {
     tauri.getDevicesAvailable.mockResolvedValue(true);
     await openPreferences();
 
-    expect(await screen.findByTestId("devices-section")).toBeInTheDocument();
+    const section = await screen.findByTestId("devices-section");
+    const encoding = screen.getByLabelText("CD import encoding profile");
+    // Connections first, a separator, then the CD setting.
+    expect(
+      section.compareDocumentPosition(encoding) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(section.nextElementSibling?.tagName).toBe("HR");
+
     fireEvent.click(sidebar().getByText("Library"));
     expect(screen.queryByTestId("devices-section")).not.toBeInTheDocument();
     fireEvent.click(sidebar().getByText("Devices"));
     expect(screen.getByTestId("devices-section")).toBeInTheDocument();
   });
 
-  it("shows nothing for Devices when the check fails", async () => {
+  it("leaves device connections out when the check fails", async () => {
     tauri.getDevicesAvailable.mockRejectedValue(new Error("no backend"));
     vi.spyOn(console, "error").mockImplementation(() => {});
     await openPreferences();
 
-    expect(sidebar().queryByText("Devices")).not.toBeInTheDocument();
+    expect(sidebar().getByText("Devices")).toBeInTheDocument();
     expect(screen.queryByTestId("devices-section")).not.toBeInTheDocument();
   });
 });

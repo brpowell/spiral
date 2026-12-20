@@ -36,6 +36,7 @@ import {
   installCrashDevConsole,
 } from "./lib/activity/crashReport";
 import { installToastDevConsole } from "./lib/toast/toastDevConsole";
+import { installReleaseCancelledAnimations } from "./lib/ui/releaseCancelledAnimations";
 import { installDevUserTimingGuard } from "./lib/dev/devUserTimingGuard";
 import {
   bootstrapWindowRole,
@@ -106,6 +107,7 @@ async function start() {
   installCrashDevConsole();
   installToastDevConsole();
   installDevUserTimingGuard();
+  installReleaseCancelledAnimations();
   if (import.meta.env.DEV) {
     const { installSoundDevConsole } =
       await import("./lib/dev/soundDevConsole");

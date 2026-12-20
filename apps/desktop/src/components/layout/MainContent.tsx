@@ -2,9 +2,10 @@ import { AnimatePresence, motion } from "framer-motion";
 import { useLayoutEffect, useMemo, useRef } from "react";
 import { isTrackImporting } from "@/lib/import/pendingImportTrack";
 import { applyArtistImages } from "@/lib/artists/artistArt";
-import { groupTracksIntoAlbums } from "@/lib/albums/albums";
 import { groupTracksIntoGenres } from "@/lib/genres/genres";
-import { groupTracksIntoArtists } from "@/lib/artists/artists";
+import { artistsForMode } from "@/lib/artists/artists";
+import { useLibraryGroups } from "@/store/useLibraryGroupingStore";
+import { mainContentKey } from "@/lib/ui/mainContentKey";
 import { viewTransition } from "@/lib/ui/motion";
 import { useArtistImageStore } from "@/store/useArtistImageStore";
 import { useNavigationStore } from "@/store/useNavigationStore";
@@ -17,6 +18,7 @@ import { PlaylistDetailView } from "@/views/PlaylistDetailView";
 import { GenreDetailView } from "@/views/GenreDetailView";
 import { GenresView } from "@/views/GenresView";
 import { CdDetailView } from "@/views/CdDetailView";
+import { DeviceDetailView } from "@/views/DeviceDetailView";
 import { TracksView } from "@/views/TracksView";
 import "./MainContent.css";
 
@@ -30,40 +32,37 @@ export function MainContent() {
   const genreKey = useNavigationStore((s) => s.genreKey);
   const playlistId = useNavigationStore((s) => s.playlistId);
   const cdDriveId = useNavigationStore((s) => s.cdDriveId);
+  const deviceId = useNavigationStore((s) => s.deviceId);
 
   const liveLibrary = useMemo(
     () => library.filter((track) => !isTrackImporting(track)),
     [library],
   );
-  const albums = useMemo(
-    () => groupTracksIntoAlbums(liveLibrary),
-    [liveLibrary],
-  );
+  const groups = useLibraryGroups();
+  const albums = groups.albums;
   const genres = useMemo(
     () => groupTracksIntoGenres(liveLibrary),
     [liveLibrary],
   );
-  const artists = useMemo(() => {
-    const grouped = groupTracksIntoArtists(liveLibrary, artistBrowseMode);
-    return applyArtistImages(grouped, imagesByKey);
-  }, [liveLibrary, artistBrowseMode, imagesByKey]);
-  const performerArtists = useMemo(() => {
-    const grouped = groupTracksIntoArtists(liveLibrary, "performers");
-    return applyArtistImages(grouped, imagesByKey);
-  }, [liveLibrary, imagesByKey]);
+  const artists = useMemo(
+    () =>
+      applyArtistImages(artistsForMode(groups, artistBrowseMode), imagesByKey),
+    [groups, artistBrowseMode, imagesByKey],
+  );
+  const performerArtists = useMemo(
+    () => applyArtistImages(groups.performers, imagesByKey),
+    [groups, imagesByKey],
+  );
 
-  const contentKey =
-    cdDriveId != null
-      ? `cd-${cdDriveId}`
-      : playlistId != null
-        ? `playlist-${playlistId}`
-        : albumKey != null
-          ? `album-${albumKey}`
-          : artistKey != null
-            ? `artist-${artistKey}`
-            : view === "genres" && genreKey != null
-              ? `genre-${genreKey}`
-              : view;
+  const contentKey = mainContentKey({
+    view,
+    albumKey,
+    artistKey,
+    genreKey,
+    playlistId,
+    cdDriveId,
+    deviceId,
+  });
 
   const mainRef = useRef<HTMLElement>(null);
   const scrollTopRef = useRef(0);
@@ -97,7 +96,15 @@ export function MainContent() {
       }}
     >
       <AnimatePresence mode="popLayout" initial={false}>
-        {cdDriveId != null ? (
+        {deviceId != null ? (
+          <motion.div
+            key={contentKey}
+            className="main-content__view main-content__view--contained"
+            {...viewProps}
+          >
+            <DeviceDetailView deviceId={deviceId} />
+          </motion.div>
+        ) : cdDriveId != null ? (
           <motion.div
             key={contentKey}
             className="main-content__view main-content__view--contained"

@@ -47,6 +47,11 @@
   margin-top: 0;
 }
 
+/* Wide enough for the longest profile name, not the whole panel. */
+.preferences__cd-encoding {
+  max-width: 16rem;
+}
+
 .preferences__path-row {
   display: flex;
   gap: 0.5rem;

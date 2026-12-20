@@ -22,8 +22,9 @@
   cursor: not-allowed;
 }
 
+/* Only the control, which keeps its size beside a long description. */
 .switch--bare {
-  display: inline-flex;
+  flex-shrink: 0;
 }
 
 .switch__control {

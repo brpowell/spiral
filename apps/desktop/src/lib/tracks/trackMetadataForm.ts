@@ -1,4 +1,8 @@
-import { albumKey, pickArtPath } from "@/lib/albums/albums";
+import {
+  albumForTrack,
+  tracksShareAlbum,
+  type LibraryGroups,
+} from "@/lib/grouping/libraryGroups";
 import {
   artistNamesEqual,
   parseArtistField,
@@ -13,12 +17,6 @@ import {
   lyricsEditorStatesEquivalent,
 } from "@/lib/lyrics/lyrics";
 import { UNRATED, type CanonicalRating } from "./trackRating";
-
-function tracksShareAlbum(tracks: Track[]): boolean {
-  if (tracks.length <= 1) return true;
-  const key = albumKey(tracks[0]);
-  return tracks.every((t) => albumKey(t) === key);
-}
 
 export interface TrackEditorForm {
   title: string;
@@ -215,18 +213,28 @@ export function isTrackEditorFieldMixed(
   }
 }
 
-export function sharedArtPath(tracks: Track[]): string | null {
+/**
+ * The art to show for tracks edited together: theirs when they all have the
+ * same, else their album's front pick when they are one album's (from the
+ * library grouping), else none.
+ */
+export function sharedArtPath(
+  tracks: Track[],
+  groups: LibraryGroups,
+): string | null {
   if (tracks.length === 0) return null;
   const first = tracks[0].artPath;
   if (tracks.every((t) => t.artPath === first)) return first;
-  if (tracksShareAlbum(tracks)) return pickArtPath(tracks);
+  if (tracksShareAlbum(groups, tracks)) {
+    return albumForTrack(groups, tracks[0].id)?.artPath ?? null;
+  }
   return null;
 }
 
-export function isArtMixed(tracks: Track[]): boolean {
+export function isArtMixed(tracks: Track[], groups: LibraryGroups): boolean {
   if (tracks.length <= 1) return false;
   if (tracks.every((t) => t.artPath === tracks[0].artPath)) return false;
-  return sharedArtPath(tracks) == null;
+  return sharedArtPath(tracks, groups) == null;
 }
 
 export function parseOptionalInt(value: string): number | null {

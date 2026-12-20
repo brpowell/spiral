@@ -26,6 +26,8 @@ interface NavigationState {
   artistBrowseMode: ArtistBrowseMode;
   playlistId: PlaylistId | null;
   cdDriveId: string | null;
+  /** A paired device's page, opened from the sidebar. */
+  deviceId: string | null;
   albumReturnContext: DetailReturnContext | null;
   artistReturnContext: DetailReturnContext | null;
   playlistReturnContext: DetailReturnContext | null;
@@ -42,6 +44,8 @@ interface NavigationState {
   closePlaylist: () => void;
   openCdDrive: (id: string) => void;
   closeCdDrive: () => void;
+  openDevice: (id: string) => void;
+  closeDevice: () => void;
 }
 
 function playlistsForCapture() {
@@ -57,6 +61,7 @@ export const useNavigationStore = create<NavigationState>((set) => ({
   artistBrowseMode: loadArtistBrowseMode(),
   playlistId: null,
   cdDriveId: null,
+  deviceId: null,
   albumReturnContext: null,
   artistReturnContext: null,
   playlistReturnContext: null,
@@ -71,6 +76,7 @@ export const useNavigationStore = create<NavigationState>((set) => ({
       genreTitle: null,
       playlistId: null,
       cdDriveId: null,
+      deviceId: null,
       albumReturnContext: null,
       artistReturnContext: null,
       playlistReturnContext: null,
@@ -90,6 +96,7 @@ export const useNavigationStore = create<NavigationState>((set) => ({
       genreKey: null,
       genreTitle: null,
       cdDriveId: null,
+      deviceId: null,
       albumReturnContext: captureReturnContext(state, playlistsForCapture()),
     })),
 
@@ -109,6 +116,7 @@ export const useNavigationStore = create<NavigationState>((set) => ({
       genreTitle: null,
       playlistId: null,
       cdDriveId: null,
+      deviceId: null,
       artistReturnContext: captureReturnContext(state, playlistsForCapture()),
     })),
 
@@ -128,6 +136,7 @@ export const useNavigationStore = create<NavigationState>((set) => ({
       artistKey: null,
       playlistId: null,
       cdDriveId: null,
+      deviceId: null,
       albumReturnContext: null,
       artistReturnContext: null,
     }),
@@ -142,6 +151,7 @@ export const useNavigationStore = create<NavigationState>((set) => ({
       genreKey: null,
       genreTitle: null,
       cdDriveId: null,
+      deviceId: null,
       albumReturnContext: null,
       artistReturnContext: null,
       playlistReturnContext: { kind: "sidebar", view: state.view },
@@ -153,6 +163,7 @@ export const useNavigationStore = create<NavigationState>((set) => ({
   openCdDrive: (cdDriveId) =>
     set((state) => ({
       cdDriveId,
+      deviceId: null,
       albumKey: null,
       artistKey: null,
       genreKey: null,
@@ -162,4 +173,22 @@ export const useNavigationStore = create<NavigationState>((set) => ({
     })),
 
   closeCdDrive: () => set((state) => stateAfterCloseCd(state.cdReturnContext)),
+
+  openDevice: (deviceId) =>
+    set({
+      deviceId,
+      albumKey: null,
+      artistKey: null,
+      genreKey: null,
+      genreTitle: null,
+      playlistId: null,
+      cdDriveId: null,
+      albumReturnContext: null,
+      artistReturnContext: null,
+      playlistReturnContext: null,
+      cdReturnContext: null,
+    }),
+
+  // Only the sidebar opens it, so closing goes back to the sidebar view.
+  closeDevice: () => set({ deviceId: null }),
 }));

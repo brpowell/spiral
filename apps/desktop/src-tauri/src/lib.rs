@@ -8,6 +8,7 @@ mod activity_log;
 mod agent_bridge;
 mod app_windows;
 mod art_cache;
+mod art_palette;
 mod art_thumb;
 mod artist_art_fetch;
 mod artist_tags;
@@ -37,6 +38,7 @@ mod ids;
 mod image_crop;
 mod import_files;
 mod itunes_smpb;
+mod library_grouping;
 mod library_host;
 mod library_organize;
 mod library_paths;
@@ -153,7 +155,7 @@ pub fn run() {
         .on_page_load(|webview, payload| {
             #[cfg(target_os = "linux")]
             if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
-                linux_webgl_workers::enable(webview);
+                linux_webgl_workers::enable(webview, payload.url());
             }
 
             // The webview owns playback state, so a reload would orphan any
@@ -246,6 +248,8 @@ pub fn run() {
             commands::files::file_exists,
             commands::library::save_track,
             commands::library::get_library,
+            commands::grouping::get_library_grouping,
+            commands::grouping::get_grouping_keys,
             commands::library::refresh_library_metadata,
             commands::library::replace_track_from_import,
             commands::library::convert_track,
@@ -254,6 +258,8 @@ pub fn run() {
             commands::playlists::create_playlist,
             commands::playlists::update_playlist,
             commands::playlists::store_cropped_playlist_art,
+            commands::playlists::get_playlists_missing_design_cover,
+            commands::playlists::store_playlist_design_cover,
             commands::playlists::touch_playlist,
             commands::playlists::add_tracks_to_playlist,
             commands::playlists::remove_tracks_from_playlist,
@@ -313,6 +319,8 @@ pub fn run() {
             commands::genre_settings::rename_genre_settings_key,
             commands::metadata::write_track_metadata,
             commands::metadata::rename_album_artwork,
+            commands::themes::derive_theme_palettes,
+            commands::visualizers::art_palette_swatches,
             commands::themes::get_builtin_themes,
             commands::themes::load_user_themes,
             commands::themes::save_active_theme_id,
@@ -394,6 +402,9 @@ pub fn run() {
             commands::library_host::open_pairing_window,
             commands::library_host::close_pairing_window,
             commands::library_host::answer_pairing_request,
+            commands::library_host::get_device_downloads,
+            commands::library_host::edit_device_downloads,
+            commands::library_host::auto_download_new_tracks,
             commands::playback_session::get_playback_session,
             commands::playback_session::save_playback_session,
             commands::track_list_preferences::get_track_list_preferences,

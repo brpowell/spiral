@@ -1,4 +1,7 @@
-import { groupTracksIntoAlbums } from "@/lib/albums/albums";
+import {
+  albumForTrack,
+  type LibraryGroups,
+} from "@/lib/grouping/libraryGroups";
 import {
   aggregateScores,
   rankByScore,
@@ -16,8 +19,19 @@ import type { Genre } from "./genres";
 export function topAlbumForGenre(
   genre: Pick<Genre, "tracks">,
   scores: TrackScores,
+  groups: LibraryGroups,
 ): Album | null {
-  const albums = groupTracksIntoAlbums([...genre.tracks])
+  // The genre's albums (from the library grouping), each with only its
+  // tracks in the genre.
+  const byKey = new Map<string, Album>();
+  for (const track of genre.tracks) {
+    const album = albumForTrack(groups, track.id);
+    if (!album) continue;
+    const entry = byKey.get(album.key);
+    if (entry) entry.tracks.push(track);
+    else byKey.set(album.key, { ...album, tracks: [track] });
+  }
+  const albums = [...byKey.values()]
     .filter((album) => album.artPath != null)
     .sort((a, b) => a.title.localeCompare(b.title));
   if (albums.length === 0) return null;

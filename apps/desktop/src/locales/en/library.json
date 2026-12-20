@@ -360,7 +360,8 @@
     "sampleRate": "Sample rate",
     "bitrate": "Bitrate",
     "lyrics": "Lyrics",
-    "source": "Source"
+    "source": "Source",
+    "size": "Size"
   },
   "popularity": {
     "score": "Popularity: {{score}}",
@@ -421,6 +422,47 @@
       "unavailable": "That music folder isn't available. Connect its drive and try again.",
       "lastSource": "Spiral needs at least one music folder. Add another before removing this one.",
       "overlap": "That folder overlaps one of your sources. Pick one that doesn't contain, or sit inside, another source."
+    }
+  },
+  "device": {
+    "connected": "Connected",
+    "lastSynced": "Last synced {{date}}",
+    "neverSynced": "Not synced yet",
+    "syncing": "Syncing…",
+    "storage": {
+      "label": "Device storage",
+      "spiral": "Spiral",
+      "other": "Other",
+      "free": "Free",
+      "adding": "To download",
+      "freeAfter": "Free after"
+    },
+    "manage": {
+      "button": "Edit Settings",
+      "title": "Device settings",
+      "more": "More device actions",
+      "unpair": "Unpair"
+    },
+    "unpair": {
+      "title": "Unpair this device?",
+      "body": "<name></name> will no longer be able to connect. To use it again, pair it again.",
+      "confirm": "Unpair"
+    },
+    "downloads": {
+      "unsupported": "This device doesn't support downloads.",
+      "waiting": "Waiting for {{name}} to connect. Downloads show here once it does.",
+      "auto": "Automatically download tracks",
+      "autoDescription": "When new tracks are added to your library, download them to this device when it syncs",
+      "empty": "Nothing is on {{name}} yet.",
+      "trackWaiting": "Waiting to sync",
+      "trackDownloading": "Downloading to device",
+      "switchOn": {
+        "title": "Download your full library now?",
+        "body": "If not, new tracks will still automatically download later.",
+        "tooBig": "That's more than the space {{name}} has free.",
+        "everything": "Download everything",
+        "notNow": "Not now"
+      }
     }
   }
 }

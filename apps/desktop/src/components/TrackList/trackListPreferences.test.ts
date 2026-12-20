@@ -3,6 +3,7 @@ import {
   columnIdsForPreset,
   defaultTrackListPreferences,
   hiddenColumnIdsForPreset,
+  hiddenColumnsForPreset,
   reorderColumnIds,
   type TrackListPreferences,
 } from "./trackListPreferences";
@@ -31,6 +32,7 @@ describe("columnIdsForPreset", () => {
       "bitrate",
       "lyrics",
       "source",
+      "size",
       "duration",
     ]);
   });
@@ -113,7 +115,17 @@ describe("columnIdsForPreset", () => {
       "bitrate",
       "lyrics",
       "source",
+      "size",
     ]);
+  });
+
+  it("shows size by default on a device, and only there", () => {
+    const prefs = defaultTrackListPreferences();
+    expect(columnIdsForPreset("device", prefs)).toEqual(
+      columnIdsForPreset("library", prefs),
+    );
+    expect(hiddenColumnsForPreset("device", prefs).has("size")).toBe(false);
+    expect(hiddenColumnsForPreset("library", prefs).has("size")).toBe(true);
   });
 });
 

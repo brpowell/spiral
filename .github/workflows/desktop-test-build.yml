@@ -35,6 +35,10 @@ on:
         description: "Linux ARM64"
         type: boolean
         default: true
+      devices:
+        description: "Devices (Settings › Devices, connect a device)"
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -137,8 +141,12 @@ jobs:
         shell: bash
         run: echo '{"bundle":{"createUpdaterArtifacts":false}}' > apps/desktop/test-build.conf.json
 
+      # Release builds leave devices off unless SPIRAL_ENABLE_DEVICES is set at compile time
+      # (see apps/desktop/src-tauri/src/library_host/gate.rs). Test builds turn it on by default.
       - name: Build installers
         uses: tauri-apps/tauri-action@v1
+        env:
+          SPIRAL_ENABLE_DEVICES: ${{ inputs.devices && '1' || '0' }}
         with:
           projectPath: apps/desktop
           args: ${{ matrix.args }} --config test-build.conf.json

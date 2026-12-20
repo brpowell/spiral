@@ -10,6 +10,7 @@ import { useDebouncedValue } from "@/hooks/useDebouncedValue";
 import { SearchField } from "@/components/SearchField/SearchField";
 import { linkableArtistKey } from "@/lib/tracks/trackNavigation";
 import { createFuzzyMatcher } from "@/lib/ui/fuzzySearch";
+import { useLibraryGroups } from "@/store/useLibraryGroupingStore";
 import { useNavigationStore } from "@/store/useNavigationStore";
 import type { Album } from "@/types/album";
 import type { Artist } from "@/types/artist";
@@ -30,6 +31,7 @@ export function AlbumsView({ albums, artists }: AlbumsViewProps) {
   const deferredSearch = useDebouncedValue(search, 150);
   const scrollRef = useRef<HTMLDivElement>(null);
   const artistBrowseMode = useNavigationStore((s) => s.artistBrowseMode);
+  const { trackKeys } = useLibraryGroups();
   const libraryArtistKeys = useMemo(
     () => new Set(artists.map((artist) => artist.key)),
     [artists],
@@ -46,13 +48,13 @@ export function AlbumsView({ albums, artists }: AlbumsViewProps) {
       <AlbumCard
         album={album}
         artistKey={linkableArtistKey(
-          album.tracks[0],
+          album.tracks[0] && trackKeys.get(album.tracks[0].id),
           libraryArtistKeys,
           artistBrowseMode,
         )}
       />
     ),
-    [libraryArtistKeys, artistBrowseMode],
+    [libraryArtistKeys, artistBrowseMode, trackKeys],
   );
 
   if (albums.length === 0) {

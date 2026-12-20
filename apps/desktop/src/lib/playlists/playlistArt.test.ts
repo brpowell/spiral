@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { testGroups } from "@/test/libraryGroups";
 import type { Track } from "@/types/track";
 import { DEFAULT_LIBRARY_ICON_ID, resolveIconId } from "@/lib/iconLibrary";
 import {
@@ -37,49 +38,35 @@ function track(overrides: Partial<Track> & Pick<Track, "id">): Track {
   };
 }
 
+/** Library groups with the given album membership (keys as Rust would give them). */
+function groups(albums: Record<string, Track[]>) {
+  return testGroups({
+    albums: Object.entries(albums).map(([key, tracks]) => ({
+      key,
+      title: key,
+      tracks,
+    })),
+  });
+}
+
 describe("uniqueAlbumArtPaths", () => {
   it("uses a single tile when multiple tracks share an album but different art paths", () => {
     const tracks = [
-      track({
-        id: "1",
-        album: "OK Computer",
-        albumArtist: "Radiohead",
-        artPath: "/cache/art-a.png",
-      }),
-      track({
-        id: "2",
-        album: "OK Computer",
-        albumArtist: "Radiohead",
-        artPath: "/cache/art-b.png",
-      }),
+      track({ id: "1", artPath: "/cache/art-a.png" }),
+      track({ id: "2", artPath: "/cache/art-b.png" }),
     ];
-
-    expect(uniqueAlbumArtPaths(tracks)).toEqual(["/cache/art-a.png"]);
+    expect(
+      uniqueAlbumArtPaths(tracks, groups({ "OK Computer": tracks })),
+    ).toEqual(["/cache/art-a.png"]);
   });
 
   it("keeps playlist order across distinct albums", () => {
-    const tracks = [
-      track({
-        id: "1",
-        album: "Album A",
-        albumArtist: "Artist",
-        artPath: "/cache/a.png",
-      }),
-      track({
-        id: "2",
-        album: "Album A",
-        albumArtist: "Artist",
-        artPath: "/cache/a2.png",
-      }),
-      track({
-        id: "3",
-        album: "Album B",
-        albumArtist: "Artist",
-        artPath: "/cache/b.png",
-      }),
+    const a = [
+      track({ id: "1", artPath: "/cache/a.png" }),
+      track({ id: "2", artPath: "/cache/a2.png" }),
     ];
-
-    expect(uniqueAlbumArtPaths(tracks)).toEqual([
+    const b = [track({ id: "3", artPath: "/cache/b.png" })];
+    expect(uniqueAlbumArtPaths([...a, ...b], groups({ A: a, B: b }))).toEqual([
       "/cache/a.png",
       "/cache/b.png",
     ]);
@@ -87,33 +74,20 @@ describe("uniqueAlbumArtPaths", () => {
 
   it("skips tracks without art and still picks later art from that album", () => {
     const tracks = [
-      track({
-        id: "1",
-        album: "Album A",
-        albumArtist: "Artist",
-        artPath: null,
-      }),
-      track({
-        id: "2",
-        album: "Album A",
-        albumArtist: "Artist",
-        artPath: "/cache/a.png",
-      }),
+      track({ id: "1", artPath: null }),
+      track({ id: "2", artPath: "/cache/a.png" }),
     ];
-
-    expect(uniqueAlbumArtPaths(tracks)).toEqual(["/cache/a.png"]);
+    expect(uniqueAlbumArtPaths(tracks, groups({ A: tracks }))).toEqual([
+      "/cache/a.png",
+    ]);
   });
 
   it("limits to four unique albums", () => {
-    const tracks = [
-      track({ id: "1", album: "A", artPath: "/a.png" }),
-      track({ id: "2", album: "B", artPath: "/b.png" }),
-      track({ id: "3", album: "C", artPath: "/c.png" }),
-      track({ id: "4", album: "D", artPath: "/d.png" }),
-      track({ id: "5", album: "E", artPath: "/e.png" }),
-    ];
-
-    expect(uniqueAlbumArtPaths(tracks)).toEqual([
+    const tracks = ["a", "b", "c", "d", "e"].map((name, i) =>
+      track({ id: String(i), artPath: `/${name}.png` }),
+    );
+    const albums = Object.fromEntries(tracks.map((t) => [t.id, [t]]));
+    expect(uniqueAlbumArtPaths(tracks, groups(albums))).toEqual([
       "/a.png",
       "/b.png",
       "/c.png",
@@ -121,23 +95,15 @@ describe("uniqueAlbumArtPaths", () => {
     ]);
   });
 
-  it("treats different album artists as distinct albums", () => {
+  it("counts tracks the grouping lacks as their own albums", () => {
     const tracks = [
-      track({
-        id: "1",
-        album: "Greatest Hits",
-        albumArtist: "Artist A",
-        artPath: "/a.png",
-      }),
-      track({
-        id: "2",
-        album: "Greatest Hits",
-        albumArtist: "Artist B",
-        artPath: "/b.png",
-      }),
+      track({ id: "1", artPath: "/a.png" }),
+      track({ id: "2", artPath: "/b.png" }),
     ];
-
-    expect(uniqueAlbumArtPaths(tracks)).toEqual(["/a.png", "/b.png"]);
+    expect(uniqueAlbumArtPaths(tracks, groups({}))).toEqual([
+      "/a.png",
+      "/b.png",
+    ]);
   });
 });
 

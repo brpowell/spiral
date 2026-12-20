@@ -53,6 +53,26 @@ pub const THEME_FONT_IDS: &[&str] = &[
     "monospace",
 ];
 
+/// Colour tokens a theme may set. Each must be `#rgb` or `#rrggbb`: the forms the
+/// shared colour derivation (`libs/appearance`) reads, so every client can derive
+/// the rest of the palette from them.
+pub const THEME_COLOR_TOKEN_KEYS: &[&str] = &[
+    "color-bg",
+    "color-text-primary",
+    "color-accent",
+    "color-danger",
+    "color-alert-info",
+    "color-alert-success",
+    "color-alert-warning",
+];
+
+/// `#rgb` or `#rrggbb`, either case.
+fn is_theme_color(value: &str) -> bool {
+    value
+        .strip_prefix('#')
+        .is_some_and(|hex| matches!(hex.len(), 3 | 6) && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 /// Strict theme contribution check used by pack install/export.
 pub fn validate_theme_contribution_at(manifest_path: &Path) -> Result<(), String> {
     let contents = fs::read_to_string(manifest_path)
@@ -87,6 +107,20 @@ pub fn validate_theme_contribution_at(manifest_path: &Path) -> Result<(), String
     if !missing.is_empty() {
         return Err(format!("missing required tokens: {}", missing.join(", ")));
     }
+    let mut not_hex: Vec<String> = THEME_COLOR_TOKEN_KEYS
+        .iter()
+        .filter_map(|key| {
+            let value = file.tokens.get(*key)?.trim();
+            (!is_theme_color(value)).then(|| format!("{key} ({value})"))
+        })
+        .collect();
+    if !not_hex.is_empty() {
+        not_hex.sort();
+        return Err(format!(
+            "colour tokens must be #rgb or #rrggbb: {}",
+            not_hex.join(", ")
+        ));
+    }
     let font = file.tokens["font-ui"].trim();
     if !THEME_FONT_IDS.contains(&font) {
         return Err(format!(
@@ -112,7 +146,7 @@ mod tests {
         let pairs: Vec<String> = REQUIRED_THEME_TOKEN_KEYS
             .iter()
             .map(|k| {
-                let value = if *k == "font-ui" { "inter" } else { "x" };
+                let value = if *k == "font-ui" { "inter" } else { "#123abc" };
                 format!(r#"    "{k}": "{value}""#)
             })
             .collect();
@@ -163,6 +197,38 @@ mod tests {
         let err = validate_theme_contribution_at(&path).unwrap_err();
         assert!(err.contains("font-ui must be one of"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rejects_colours_the_derivation_cannot_read() {
+        for (value, ok) in [
+            ("#abc", true),
+            ("#A1B2C3", true),
+            ("rgb(0 0 0)", false),
+            ("tomato", false),
+            ("#1234", false),
+            ("#12345678", false),
+            ("#ggg", false),
+            ("123abc", false),
+        ] {
+            let dir = std::env::temp_dir().join(format!(
+                "spk-theme-colour-{}-{}",
+                std::process::id(),
+                value.len()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            let json = format!(
+                "{{\n  \"id\": \"noir\",\n  \"name\": \"Noir\",\n  \"tokens\": {{\n{},\n    \"color-alert-info\": \"{value}\"\n  }}\n}}",
+                tokens_json()
+            );
+            let path = write_theme(&dir, &json);
+            let result = validate_theme_contribution_at(&path);
+            assert_eq!(result.is_ok(), ok, "{value}: {result:?}");
+            if !ok {
+                assert!(result.unwrap_err().contains("color-alert-info"));
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     #[test]

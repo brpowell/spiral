@@ -1,4 +1,4 @@
-import { Vibrant } from "node-vibrant/browser";
+import { artPaletteSwatches } from "@/lib/tauri";
 
 const FALLBACK_PALETTE = [
   "#96c836",
@@ -7,16 +7,6 @@ const FALLBACK_PALETTE = [
   "#3f6410",
   "#e4ecb4",
 ] as const;
-
-const SWATCH_KEYS = [
-  "Vibrant",
-  "LightVibrant",
-  "Muted",
-  "DarkVibrant",
-  "LightMuted",
-] as const;
-
-type SwatchLike = { hex: string } | null;
 
 /**
  * A swatch may sit this far below the palette's median lightness.
@@ -123,34 +113,23 @@ function paletteFromAccent(accent: string): string[] | null {
   ];
 }
 
-function paletteToColors(
-  palette: Record<string, SwatchLike>,
-  fallbackAccent?: string,
-): string[] {
-  const colors: string[] = [];
-  for (const key of SWATCH_KEYS) {
-    const swatch = palette[key];
-    if (swatch) {
-      colors.push(swatch.hex);
-    }
-  }
-  return colors.length > 0
-    ? normalizeVisualizerPalette(colors)
-    : getDefaultPalette(fallbackAccent);
-}
-
-/** `fallbackAccent` colours the fallback palette when the art has no usable swatches. */
-export async function extractPaletteFromImageUrl(
-  imageUrl: string,
+/**
+ * Colours for visualizers from a cover: its swatches, picked by the backend
+ * (`spiral_appearance`, the same on every device) and cached there per cover,
+ * or shades of `fallbackAccent` when the art can't be read or has no usable
+ * colour.
+ */
+export async function artPalette(
+  artPath: string,
   fallbackAccent?: string,
 ): Promise<string[]> {
   try {
-    const palette = await Vibrant.from(imageUrl).getPalette();
-    return paletteToColors(palette, fallbackAccent);
+    const swatches = await artPaletteSwatches(artPath);
+    if (swatches.length > 0) return swatches;
   } catch (err) {
-    console.warn("Failed to extract palette from album art:", err);
-    return getDefaultPalette(fallbackAccent);
+    console.warn("Failed to read colours from album art:", err);
   }
+  return getDefaultPalette(fallbackAccent);
 }
 
 /**

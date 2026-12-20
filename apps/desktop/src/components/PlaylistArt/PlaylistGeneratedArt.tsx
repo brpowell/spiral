@@ -1,5 +1,6 @@
 import { useAssetUrl } from "@/hooks/useAssetUrl";
 import { uniqueAlbumArtPaths } from "@/lib/playlists/playlistArt";
+import { useLibraryGroups } from "@/store/useLibraryGroupingStore";
 import type { Track } from "@/types/track";
 import { IconAlbums } from "@/components/icons";
 import "./PlaylistArt.css";
@@ -23,7 +24,8 @@ export function PlaylistGeneratedArt({
   className = "",
   alt = "",
 }: PlaylistGeneratedArtProps) {
-  const artPaths = uniqueAlbumArtPaths(tracks);
+  const groups = useLibraryGroups();
+  const artPaths = uniqueAlbumArtPaths(tracks, groups);
 
   if (artPaths.length === 0) {
     return (

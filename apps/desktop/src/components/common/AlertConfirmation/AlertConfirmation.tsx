@@ -28,6 +28,8 @@ export interface AlertConfirmationProps {
   onSecondary?: () => void | Promise<void>;
   secondaryVariant?: ButtonVariant;
   cancelLabel?: string;
+  /** No cancel button, when both actions are answers. Escape still cancels. */
+  hideCancel?: boolean;
   titleId?: string;
   size?: ModalSize;
   panelClassName?: string;
@@ -58,6 +60,7 @@ export function AlertConfirmation({
   onSecondary,
   secondaryVariant = "secondary",
   cancelLabel = t("common:cancel"),
+  hideCancel = false,
   titleId: titleIdProp,
   size = "sm",
   panelClassName,
@@ -111,7 +114,10 @@ export function AlertConfirmation({
         <div className="alert-confirmation__message">{children}</div>
       </ModalBody>
 
-      <ModalFooter onCancel={onClose} cancelLabel={cancelLabel}>
+      <ModalFooter
+        onCancel={hideCancel ? undefined : onClose}
+        cancelLabel={cancelLabel}
+      >
         {secondaryLabel != null && onSecondary != null ? (
           <Button
             variant={secondaryVariant}

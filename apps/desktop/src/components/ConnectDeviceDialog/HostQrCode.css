@@ -1,0 +1,120 @@
+/* The pairing QR code: Settings › Devices › Connect a device. */
+.host-qr {
+  display: block;
+  align-self: center;
+  /* The code and its quiet zone take 15rem; the card adds to that. */
+  width: min(calc(15rem * var(--host-qr-scale, 1)), 100%);
+  height: auto;
+  aspect-ratio: 1;
+  /*
+   * Scanners need dark modules on a light ground, so the code's colours stay
+   * dark-on-white in every theme. `libs/appearance` derives them from the
+   * accent, a softer, warmer lift on a light theme included.
+   */
+  --host-qr-rim: transparent;
+}
+
+/* On a light dialog a faint rim keeps the card's edge. */
+:root[data-appearance="light"] .host-qr {
+  --host-qr-rim: rgb(0 0 0 / 10%);
+}
+
+.host-qr__card {
+  fill: var(--color-qr-card);
+  stroke: var(--host-qr-rim);
+  stroke-width: 0.12;
+}
+
+/* Lit from above: a little lighter at the top, a little shaded at the bottom. */
+.host-qr__card-top {
+  stop-color: var(--color-qr-card-top);
+}
+
+.host-qr__card-bottom {
+  stop-color: var(--color-qr-card-bottom);
+}
+
+/* The card's side, darker than its face, with the drop shadow under it. */
+.host-qr__edge {
+  fill: var(--color-qr-edge);
+}
+
+.host-qr__lift {
+  flood-color: var(--color-qr-lift);
+}
+
+.host-qr__ink-from {
+  stop-color: var(--color-qr-module);
+}
+
+.host-qr__ink-to {
+  stop-color: var(--color-qr-module-end);
+}
+
+.host-qr__eye {
+  fill: var(--color-qr-module);
+  stroke: var(--color-qr-module);
+}
+
+.host-qr__eye rect:last-child {
+  stroke: none;
+}
+
+/*
+ * The brandmark makes one turn as the code draws in: it winds up before the
+ * dots start, whips round as they spread and settles, without overshooting,
+ * as the last ones land. It dips a little in
+ * size on the way round. Rotation and size are separate properties so each
+ * eases over the whole turn. The duration and centre are set inline.
+ */
+.host-qr__logo {
+  /* The brand's own colours on a light ground, whatever the theme. */
+  --brandmark-ink: #202c0c;
+  --brandmark-leaf: #608123;
+  transform-box: view-box;
+  animation-name: host-qr-turn, host-qr-dip;
+  animation-duration: 1510ms;
+  animation-timing-function: cubic-bezier(0.6, 0, 0.1, 1), ease-in-out;
+  animation-fill-mode: both;
+}
+
+@keyframes host-qr-turn {
+  from {
+    rotate: -360deg;
+  }
+}
+
+@keyframes host-qr-dip {
+  50% {
+    scale: 0.86;
+  }
+}
+
+/* The spiral reveal: each dot grows in, in order out from the brandmark. */
+/*
+ * A band of modules fades in as one: opacity only, the cheapest to animate.
+ * The corners' eyes fade in the same way when the spiral reaches them.
+ */
+.host-qr__band,
+.host-qr__eye {
+  animation: host-qr-band 360ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+@keyframes host-qr-band {
+  from {
+    opacity: 0;
+  }
+}
+
+/* Waiting for its code, the brandmark rests: it turns when the code comes. */
+.host-qr--waiting .host-qr__logo {
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .host-qr__band,
+  .host-qr__eye,
+  .host-qr__logo {
+    animation: none;
+  }
+}

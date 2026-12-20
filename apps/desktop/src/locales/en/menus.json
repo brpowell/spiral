@@ -15,6 +15,7 @@
     "newPlaylist": "New Playlist…",
     "refreshLibraryMetadata": "Refresh Library Metadata",
     "fetchMissingLyrics": "Fetch Missing Lyrics",
+    "connectDevice": "Connect a Device…",
     "exit": "Exit"
   },
   "edit": {

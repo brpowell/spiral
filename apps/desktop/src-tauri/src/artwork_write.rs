@@ -369,8 +369,17 @@ pub fn set_artist_portrait(
                 ))
             };
             let hash = keep_at(conn, library_root, path, &dest, &bytes)?;
-            remove_files_with_prefix(conn, library_root, &dir, "", &dest)?;
             artwork_registry::set_artist_art(conn, artist_key, ArtworkKind::Portrait, Some(&hash))?;
+            // The folder's other files go, except one another artist still
+            // shows (the unknown artist's v10 art sat in `Unknown Artist`).
+            let keep_rel = to_library_relative(library_root, &dest);
+            for file in files_in(conn, library_root, &dir)? {
+                if Some(&file.rel_path) != keep_rel.as_ref()
+                    && !artwork_registry::linked_by_other_artist(conn, &file.hash, artist_key)?
+                {
+                    artwork_registry::remove_file(conn, library_root, &file)?;
+                }
+            }
             Some(dest)
         }
     };
@@ -421,6 +430,102 @@ pub fn set_playlist_cover(
     }
     artwork_registry::prune(conn, library_root)?;
     Ok(())
+}
+
+/// Largest edge accepted for a rendered design cover.
+pub const MAX_DESIGN_COVER_EDGE: u32 = 2048;
+/// Largest rendered design cover accepted, in bytes.
+pub const MAX_DESIGN_COVER_BYTES: usize = 4 * 1024 * 1024;
+
+/// Check a rendered design cover: a square JPEG no larger than
+/// [`MAX_DESIGN_COVER_EDGE`], with its size read from the header before the
+/// whole image is decoded.
+fn check_design_cover(jpeg: &[u8]) -> Result<(), String> {
+    if jpeg.len() > MAX_DESIGN_COVER_BYTES {
+        return Err(format!(
+            "design cover is {} bytes, over the {MAX_DESIGN_COVER_BYTES} byte limit",
+            jpeg.len()
+        ));
+    }
+    if !jpeg.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return Err("design cover is not a JPEG".into());
+    }
+    let reader =
+        image::ImageReader::with_format(std::io::Cursor::new(jpeg), image::ImageFormat::Jpeg);
+    let (w, h) = reader
+        .into_dimensions()
+        .map_err(|e| format!("design cover is not a readable JPEG: {e}"))?;
+    if w != h || w == 0 {
+        return Err(format!("design cover must be square, got {w}x{h}"));
+    }
+    if w > MAX_DESIGN_COVER_EDGE {
+        return Err(format!(
+            "design cover is {w}x{h}, over the {MAX_DESIGN_COVER_EDGE} px limit"
+        ));
+    }
+    image::load_from_memory_with_format(jpeg, image::ImageFormat::Jpeg)
+        .map_err(|e| format!("design cover is not a readable JPEG: {e}"))?;
+    Ok(())
+}
+
+/// Save a design playlist's rendered cover, kept like a custom cover as
+/// `Artwork/playlists/<id>-<title>.jpg`. Replaces the playlist's previous
+/// cover files; its previous image goes unless another playlist links it.
+pub fn set_playlist_design_cover(
+    conn: &Connection,
+    library_root: &Path,
+    playlist_id: &PlaylistId,
+    title: &str,
+    jpeg: &[u8],
+) -> Result<(), String> {
+    check_design_cover(jpeg)?;
+    let hash = sha256_hex(jpeg);
+    let dest = playlist_design_cover_path(library_root, playlist_id, title);
+    let kept = to_library_relative(library_root, &dest)
+        .map(|rel| artwork_registry::file_at(conn, &rel))
+        .transpose()?
+        .flatten()
+        .is_some_and(|f| f.hash == hash && f.is_intact(library_root));
+    if !kept {
+        artwork_registry::store(conn, library_root, &dest, jpeg)?;
+    }
+    let previous = artwork_registry::playlist_art(conn, playlist_id, ArtworkKind::Cover)?;
+    let dir = dest.parent().map(Path::to_path_buf).unwrap_or_default();
+    remove_files_with_prefix(conn, library_root, &dir, &format!("{playlist_id}-"), &dest)?;
+    artwork_registry::set_playlist_art(conn, playlist_id, ArtworkKind::Cover, Some(&hash))?;
+    if let Some(previous) = previous.filter(|p| *p != hash) {
+        artwork_registry::prune_image(conn, library_root, &previous)?;
+    }
+    Ok(())
+}
+
+fn playlist_design_cover_path(
+    library_root: &Path,
+    playlist_id: &PlaylistId,
+    title: &str,
+) -> PathBuf {
+    let stem = playlist_artwork_path_stem(library_root, playlist_id, title);
+    PathBuf::from(format!("{}.jpg", stem.to_string_lossy()))
+}
+
+/// Whether a design playlist's cover image is saved: linked, and its file
+/// (named for `title`) intact. Anything else (no link, a damaged, missing or
+/// misnamed file) is rendered again.
+pub fn design_cover_is_current(
+    conn: &Connection,
+    library_root: &Path,
+    playlist_id: &PlaylistId,
+    title: &str,
+) -> Result<bool, String> {
+    let Some(hash) = artwork_registry::playlist_art(conn, playlist_id, ArtworkKind::Cover)? else {
+        return Ok(false);
+    };
+    let path = playlist_design_cover_path(library_root, playlist_id, title);
+    Ok(to_library_relative(library_root, &path)
+        .map(|rel| artwork_registry::file_at(conn, &rel))
+        .transpose()?
+        .flatten()
+        .is_some_and(|f| f.hash == hash && f.is_intact(library_root)))
 }
 
 /// The file to show for a playlist's custom cover, if it has an intact one.
@@ -621,6 +726,72 @@ mod tests {
         assert_eq!(lib.rev(), 2);
         assert!(lib.rel_files().is_empty());
         assert!(!Path::new(&picked).exists());
+    }
+
+    #[test]
+    fn the_unknown_artist_and_an_artist_named_unknown_artist_keep_their_own_portraits() {
+        use spiral_grouping::UNKNOWN;
+        let lib = Library::new("unknown-portraits");
+        let portrait = |key: &str| {
+            let hash = artwork_registry::artist_art(&lib.conn, key, ArtworkKind::Portrait)
+                .unwrap()
+                .unwrap();
+            artist_portrait_path(&lib.conn, lib.root(), key, &hash)
+                .unwrap()
+                .unwrap()
+        };
+
+        // v10 kept the unknown artist's portrait in `Unknown Artist`, and v11
+        // moved its link to the UNKNOWN key.
+        let legacy_bytes = png_bytes(2, 2);
+        let legacy =
+            write_artist_portrait(lib.root(), "Unknown Artist", &legacy_bytes, "png").unwrap();
+        let legacy_hash =
+            artwork_registry::register(&lib.conn, lib.root(), Path::new(&legacy), &legacy_bytes)
+                .unwrap();
+        artwork_registry::set_artist_art(
+            &lib.conn,
+            UNKNOWN,
+            ArtworkKind::Portrait,
+            Some(&legacy_hash),
+        )
+        .unwrap();
+
+        // An artist really tagged "Unknown Artist" gets a portrait in that
+        // folder; the unknown artist's still shows.
+        let named =
+            write_artist_portrait(lib.root(), "Unknown Artist", &png_bytes(3, 3), "jpg").unwrap();
+        set_artist_portrait(
+            &lib.conn,
+            lib.root(),
+            "Unknown Artist",
+            Some(Path::new(&named)),
+        )
+        .unwrap();
+        assert_eq!(portrait("Unknown Artist"), Path::new(&named));
+        assert_eq!(portrait(UNKNOWN), Path::new(&legacy));
+        assert!(Path::new(&legacy).exists());
+
+        // A new portrait for the unknown artist goes to its own folder, and
+        // the v10 copy, now unused, goes.
+        let picked = write_artist_portrait(lib.root(), UNKNOWN, &png_bytes(4, 4), "png").unwrap();
+        set_artist_portrait(&lib.conn, lib.root(), UNKNOWN, Some(Path::new(&picked))).unwrap();
+        assert_eq!(
+            lib.rel_files(),
+            vec![
+                "Artwork/artists/Unknown Artist/portrait.jpg",
+                "Artwork/artists/~Unknown Artist/portrait.png",
+            ]
+        );
+        assert_eq!(portrait("Unknown Artist"), Path::new(&named));
+
+        // Removing one leaves the other.
+        set_artist_portrait(&lib.conn, lib.root(), "Unknown Artist", None).unwrap();
+        assert_eq!(
+            lib.rel_files(),
+            vec!["Artwork/artists/~Unknown Artist/portrait.png"]
+        );
+        assert_eq!(portrait(UNKNOWN), Path::new(&picked));
     }
 
     #[test]

@@ -1,6 +1,9 @@
 import type { Playlist, PlaylistId, PlaylistImageMode } from "@/types/playlist";
 import type { Track } from "@/types/track";
-import { albumKey } from "@/lib/albums/albums";
+import {
+  albumKeyForTrack,
+  type LibraryGroups,
+} from "@/lib/grouping/libraryGroups";
 import { resolveIconId } from "@/lib/iconLibrary";
 import { defaultPlaylistDesignCover } from "./playlistCoverPresets";
 
@@ -18,12 +21,17 @@ export function playlistArtCacheKey(
  * (playlist order), up to `limit`. Same-album tracks share one tile even when
  * their cached `artPath` values differ.
  */
-export function uniqueAlbumArtPaths(tracks: Track[], limit = 4): string[] {
+export function uniqueAlbumArtPaths(
+  tracks: Track[],
+  groups: LibraryGroups,
+  limit = 4,
+): string[] {
   const seen = new Set<string>();
   const paths: string[] = [];
   for (const track of tracks) {
     if (!track.artPath) continue;
-    const key = albumKey(track);
+    // A track the grouping lacks counts as its own album.
+    const key = albumKeyForTrack(groups, track.id) ?? `track:${track.id}`;
     if (seen.has(key)) continue;
     seen.add(key);
     paths.push(track.artPath);

@@ -6,9 +6,11 @@ import {
   type CSSProperties,
   type ReactNode,
 } from "react";
+import { useTranslation } from "react-i18next";
 import { DEFAULT_ARTIST_JOIN_DELIMITER } from "@/lib/artists/artistNames";
 import { formatTrackLyricsColumnLabel } from "@/lib/lyrics/lyrics";
 import { formatDateAdded, formatTime } from "@/lib/format/format";
+import { formatStorageSize } from "@/lib/format/formatBytes";
 import {
   formatBitrate,
   formatCodec,
@@ -32,7 +34,9 @@ import { useSourcesStore } from "@/store/useSourcesStore";
 import { Checkbox } from "@/components/common/Checkbox/Checkbox";
 import {
   IconCheck,
+  IconClock,
   IconDisconnected,
+  IconDownload,
   IconGrip,
   IconMissingFile,
 } from "@/components/icons";
@@ -43,9 +47,14 @@ import { TrackRating } from "@/components/TrackRating/TrackRating";
 import { TrackRowMenu } from "@/components/TrackRowMenu/TrackRowMenu";
 import { CdTrackRowMenu } from "@/components/cd/CdTrackRowMenu/CdTrackRowMenu";
 import { TrackPopularityCell } from "./TrackPopularityCell";
-import type { TrackListColumnDef, TrackListColumnId } from "./types";
+import type {
+  TrackListColumnDef,
+  TrackListColumnId,
+  TrackTransferState,
+} from "./types";
 import type { Track, TrackId, TrackListId } from "@/types/track";
 import type { CanonicalRating } from "@/lib/tracks/trackRating";
+import type { TrackGroupKeys } from "@/lib/grouping/libraryGroups";
 import type {
   CellControlColumn,
   CellControlLocation,
@@ -98,6 +107,8 @@ function cellValue(track: Track, columnId: TrackListColumnId): ReactNode {
       return formatBitrate(track.bitrate) ?? "—";
     case "lyrics":
       return formatTrackLyricsColumnLabel(track.lyricsFormat);
+    case "size":
+      return track.fileSize != null ? formatStorageSize(track.fileSize) : "—";
     default:
       return "—";
   }
@@ -109,6 +120,24 @@ function TrackSourceCell({ sourceId }: { sourceId: number | undefined }) {
     sourceId == null ? undefined : s.sourcesById.get(sourceId),
   );
   return <>{source ? sourceDisplayName(source) : "—"}</>;
+}
+
+/** Says a track waits to be sent to a device, or is being sent now. */
+function TransferIndicator({ state }: { state: TrackTransferState }) {
+  const { t } = useTranslation("library");
+  const label =
+    state === "downloading"
+      ? t("library:device.downloads.trackDownloading")
+      : t("library:device.downloads.trackWaiting");
+  const Icon = state === "downloading" ? IconDownload : IconClock;
+  return (
+    <span className="track-list__transfer-host" title={label}>
+      <Icon
+        className={`track-list__transfer track-list__transfer--${state}`}
+        aria-label={label}
+      />
+    </span>
+  );
 }
 
 interface TrackListCellLinkProps {
@@ -219,6 +248,9 @@ export interface TrackListRowProps {
   onOpenAlbum: (track: Track) => void;
   onRatingChange?: (trackId: TrackId, rating: CanonicalRating) => void;
   linkableArtistKeys: ReadonlySet<string>;
+  /** Grouping keys by track id (from Rust). */
+  groupKeys: ReadonlyMap<TrackListId, TrackGroupKeys>;
+  /** Defaults to: the track has an album tag. */
   canNavigateAlbum?: (track: Track) => boolean;
   readOnly?: boolean;
   cdDriveId?: string;
@@ -226,6 +258,7 @@ export interface TrackListRowProps {
   cdImportingTrackIds?: ReadonlySet<TrackListId>;
   cdImportingActiveTrackId?: TrackListId | null;
   cdImportCompletedTrackIds?: ReadonlySet<TrackListId>;
+  transferState?: TrackTransferState;
   virtualStyle?: CSSProperties;
   tabIndex: number;
   rowRef: (element: HTMLDivElement | null) => void;
@@ -262,13 +295,15 @@ function TrackListRowComponent({
   onOpenAlbum,
   onRatingChange,
   linkableArtistKeys,
-  canNavigateAlbum = hasNavigableAlbum,
+  groupKeys,
+  canNavigateAlbum,
   readOnly = false,
   cdDriveId,
   cdTracks,
   cdImportingTrackIds,
   cdImportingActiveTrackId = null,
   cdImportCompletedTrackIds,
+  transferState,
   virtualStyle,
   tabIndex,
   rowRef,
@@ -329,6 +364,7 @@ function TrackListRowComponent({
         isNowPlaying && "track-list__row--playing",
         (isImporting || isCdImporting) && "track-list__row--importing",
         isMissingFile && "track-list__row--missing",
+        transferState && "track-list__row--transfer",
         checkMode && "track-list__row--check-mode",
       ]
         .filter(Boolean)
@@ -433,6 +469,8 @@ function TrackListRowComponent({
                       />
                     )}
                   </span>
+                ) : transferState ? (
+                  <TransferIndicator state={transferState} />
                 ) : (
                   indexDisplay(track, displayIndex, indexColumn)
                 )}
@@ -458,14 +496,19 @@ function TrackListRowComponent({
           col.align === "center" && "track-list__cell--center",
           col.align === "right" && "track-list__cell--right",
           col.id === "duration" && "track-list__cell--duration",
-          (col.id === "sampleRate" || col.id === "bitrate") &&
+          (col.id === "sampleRate" ||
+            col.id === "bitrate" ||
+            col.id === "size") &&
             "track-list__cell--duration",
         ]
           .filter(Boolean)
           .join(" ");
 
         if (col.id === "artist") {
-          const links = artistLinksForTrack(track, linkableArtistKeys);
+          const links = artistLinksForTrack(
+            groupKeys.get(track.id),
+            linkableArtistKeys,
+          );
           return (
             <span key={col.id} className={cellClassName}>
               <TrackListArtistCell links={links} onOpenArtist={onOpenArtist} />
@@ -473,7 +516,12 @@ function TrackListRowComponent({
           );
         }
 
-        if (col.id === "album" && canNavigateAlbum(track)) {
+        if (
+          col.id === "album" &&
+          (canNavigateAlbum
+            ? canNavigateAlbum(track)
+            : hasNavigableAlbum(groupKeys.get(track.id)))
+        ) {
           const label = track.album ?? "—";
           return (
             <span key={col.id} className={cellClassName}>
@@ -609,6 +657,7 @@ function rowPropsEqual(
     prev.onOpenAlbum === next.onOpenAlbum &&
     prev.onRatingChange === next.onRatingChange &&
     prev.linkableArtistKeys === next.linkableArtistKeys &&
+    prev.groupKeys === next.groupKeys &&
     prev.canNavigateAlbum === next.canNavigateAlbum &&
     prev.readOnly === next.readOnly &&
     prev.cdDriveId === next.cdDriveId &&
@@ -616,6 +665,7 @@ function rowPropsEqual(
     prev.cdImportingTrackIds === next.cdImportingTrackIds &&
     prev.cdImportingActiveTrackId === next.cdImportingActiveTrackId &&
     prev.cdImportCompletedTrackIds === next.cdImportCompletedTrackIds &&
+    prev.transferState === next.transferState &&
     virtualStyleEqual(prev.virtualStyle, next.virtualStyle) &&
     prev.tabIndex === next.tabIndex &&
     prev.onRowFocus === next.onRowFocus &&

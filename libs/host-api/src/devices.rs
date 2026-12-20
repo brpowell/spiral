@@ -4,8 +4,15 @@
 //! identity and never in the Spiral folder. For each device it stores an id,
 //! the name it paired with, the SHA-256 of its token, when it paired and
 //! was last seen, and the install id the device sent, if any. A device that
-//! pairs again with the same install id replaces its old pairing. The token itself is handed to the device once, when it
-//! pairs, and never stored: a copy of the file can't be used to sign in.
+//! pairs again with the same install id replaces its old pairing, keeping
+//! its id and its offline downloads. The token itself is handed to the
+//! device once, when it pairs, and never stored: a copy of the file can't be
+//! used to sign in.
+//!
+//! For offline downloads it also keeps each device's
+//! [`DownloadPlan`](spiral_sync::DownloadPlan) and the
+//! [`HeldSet`](spiral_sync::HeldSet) it last reported (see
+//! [`DeviceStore::download_plan`]).
 //!
 //! [`DeviceAuth`] checks bearer tokens against the store. It looks hashes up
 //! in an index the store keeps in memory, in step with every write, so a
@@ -21,11 +28,13 @@ use crate::presence::DevicePresence;
 use crate::private_files::{
     check_folder, create_private_dir, create_private_file, open_private_file, FileError,
 };
+use crate::sync_progress::SyncProgress;
+use crate::transfers::Transfers;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use ring::rand::{SecureRandom, SystemRandom};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
-use spiral_sync::DeviceInstallId;
+use spiral_sync::{Capabilities, CustomizationStatus, DeviceInstallId, DeviceShape};
 use std::collections::HashMap;
 use std::fmt;
 use std::fs::{File, TryLockError};
@@ -39,10 +48,23 @@ use tokio::sync::watch;
 pub const DEVICES_FILE: &str = "devices.db";
 
 /// The schema version this build writes, in `PRAGMA user_version`.
-const SCHEMA_VERSION: i64 = 1;
+///
+/// Versions 1 to 5 were only ever written by unreleased builds, so there is
+/// no upgrade from them: [`DeviceStore::open`] refuses them
+/// ([`DeviceStoreError::PreReleaseSchema`]).
+const SCHEMA_VERSION: i64 = 6;
 
-/// `install_id` is the id a device sends when it pairs, so it can pair
-/// again in place.
+/// The whole schema, as [`SCHEMA_VERSION`] has it.
+///
+/// In `devices`, `install_id` is the id a device sends when it pairs, so it
+/// can pair again in place.
+///
+/// The rest is offline downloads, keyed by device id. A device's rows go
+/// with it on a revoke, and stay when it pairs again (it keeps its id).
+///
+/// `download_plans` holds a plan's switch and clear times, `plan_tracks` its
+/// per-track overrides, and `held_tracks` the held set the device last
+/// reported. A device without a `download_plans` row has the default plan.
 const SCHEMA: &str = "
 CREATE TABLE devices (
     id TEXT PRIMARY KEY NOT NULL,
@@ -50,15 +72,47 @@ CREATE TABLE devices (
     token_sha256 BLOB NOT NULL UNIQUE CHECK (length(token_sha256) = 32),
     created_at_ms INTEGER NOT NULL,
     last_seen_at_ms INTEGER,
-    install_id TEXT
+    install_id TEXT,
+    last_synced_at_ms INTEGER,
+    last_synced_rev INTEGER,
+    supports_downloads INTEGER NOT NULL DEFAULT 0,
+    free_bytes INTEGER,
+    total_bytes INTEGER,
+    shape TEXT,
+    capabilities TEXT,
+    customization_status TEXT
 );
 CREATE UNIQUE INDEX devices_install_id ON devices (install_id)
     WHERE install_id IS NOT NULL;
+CREATE TABLE download_plans (
+    device_id TEXT PRIMARY KEY NOT NULL,
+    auto INTEGER NOT NULL,
+    auto_at_ms INTEGER NOT NULL,
+    pins_cleared_at_ms INTEGER NOT NULL,
+    exclusions_cleared_at_ms INTEGER NOT NULL
+);
+CREATE TABLE plan_tracks (
+    device_id TEXT NOT NULL,
+    track_id TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('pinned', 'excluded')),
+    at_ms INTEGER NOT NULL,
+    PRIMARY KEY (device_id, track_id)
+) WITHOUT ROWID;
+CREATE TABLE held_tracks (
+    device_id TEXT NOT NULL,
+    track_id TEXT NOT NULL,
+    audio_version TEXT NOT NULL,
+    PRIMARY KEY (device_id, track_id)
+) WITHOUT ROWID;
 ";
 
 /// How stale a device's stored last-seen time may get. Requests within
 /// this of the last write don't write again.
 const LAST_SEEN_EVERY: Duration = Duration::from_secs(60);
+
+/// How stale a device's stored last-synced time may get while its rev stays
+/// the same. A new rev is stored at once.
+const LAST_SYNCED_EVERY: Duration = Duration::from_secs(60);
 
 /// A paired device as the host lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,6 +127,27 @@ pub struct PairedDevice {
     /// a minute. Starts at the pairing time. `None` only for a device
     /// paired by an older build that never connected after.
     pub last_seen_at_ms: Option<i64>,
+    /// When it last said it holds the library up to
+    /// [`last_synced_rev`](Self::last_synced_rev), in Unix milliseconds, to
+    /// within a minute. `None` until it syncs after pairing (see
+    /// [`DeviceStore::synced`]).
+    pub last_synced_at_ms: Option<i64>,
+    /// The rev it holds the library up to, as of
+    /// [`last_synced_at_ms`](Self::last_synced_at_ms).
+    pub last_synced_rev: Option<u64>,
+    /// Its last hello said it can store tracks for offline playback. False
+    /// until it says so, and again after it pairs again.
+    pub supports_downloads: bool,
+    /// Free space for downloads its last hello reported, in bytes.
+    pub free_bytes: Option<u64>,
+    /// The size of its storage its last hello reported, in bytes.
+    pub total_bytes: Option<u64>,
+    /// What its last hello said it looks like.
+    pub shape: Option<DeviceShape>,
+    /// The customization kinds and fonts its last hello said it renders.
+    pub capabilities: Option<Capabilities>,
+    /// How showing its customization last went, as it reported.
+    pub customization_status: Option<CustomizationStatus>,
 }
 
 /// A device just added, with its token. The token exists only here: hand it
@@ -104,6 +179,9 @@ pub enum DeviceStoreError {
     Insecure { path: PathBuf, reason: String },
     /// The database was written by a newer build.
     NewerSchema { path: PathBuf, version: i64 },
+    /// The database was written by an unreleased build, before the schema was
+    /// settled. Nothing was changed; deleting the file and pairing again fixes it.
+    PreReleaseSchema { path: PathBuf, version: i64 },
     /// SQLite failed.
     Database(rusqlite::Error),
     /// The system has no randomness to make a token with.
@@ -124,6 +202,12 @@ impl fmt::Display for DeviceStoreError {
             DeviceStoreError::NewerSchema { path, version } => write!(
                 f,
                 "{} was written by a newer version of Spiral (schema {version})",
+                path.display()
+            ),
+            DeviceStoreError::PreReleaseSchema { path, version } => write!(
+                f,
+                "{} was written by a pre-release build of Spiral (schema {version}); \
+                 delete it and pair your devices again",
                 path.display()
             ),
             DeviceStoreError::Database(e) => write!(f, "paired devices database: {e}"),
@@ -213,6 +297,17 @@ pub struct DeviceStore {
     /// The devices connected now. Touched under the `index` lock, as a
     /// revoke drops devices from it, so a revoked device never comes back.
     presence: DevicePresence,
+    sync_progress: SyncProgress,
+    transfers: Transfers,
+    /// Device id to the last-synced time and rev last written, for devices
+    /// that synced since the store opened.
+    synced: Mutex<HashMap<String, (i64, u64)>>,
+    /// Bumped after every change to a download plan or held set (see
+    /// [`subscribe_downloads`](Self::subscribe_downloads)).
+    pub(crate) download_changes: watch::Sender<u64>,
+    /// How many times the host has edited each device's download plan since
+    /// the store opened, for its live channel to tell it.
+    pub(crate) plan_edits: watch::Sender<HashMap<String, u64>>,
     /// The exclusive lock on [`lock_path`], held while the store is open.
     /// Last, so the database closes before the lock is let go.
     _lock: File,
@@ -283,6 +378,11 @@ impl DeviceStore {
             random: SystemRandom::new(),
             changes: watch::Sender::new(0),
             presence: DevicePresence::default(),
+            sync_progress: SyncProgress::default(),
+            transfers: Transfers::default(),
+            synced: Mutex::new(HashMap::new()),
+            download_changes: watch::Sender::new(0),
+            plan_edits: watch::Sender::new(HashMap::new()),
             _lock: lock,
         })
     }
@@ -342,12 +442,26 @@ impl DeviceStore {
             name: spiral_sync::unique_device_name(name, &taken),
             created_at_ms,
             last_seen_at_ms: Some(created_at_ms),
+            last_synced_at_ms: None,
+            last_synced_rev: None,
+            supports_downloads: false,
+            free_bytes: None,
+            total_bytes: None,
+            shape: None,
+            capabilities: None,
+            customization_status: None,
         };
         let install_id = install_id.map(DeviceInstallId::as_str);
         if replacing.is_some() {
+            // Same id, so its download plan and held set carry over: the
+            // device may still hold files, and an empty plan would delete
+            // them. Its next hello says what it supports now.
             conn.execute(
                 "UPDATE devices SET name = ?2, token_sha256 = ?3, created_at_ms = ?4, \
-                 last_seen_at_ms = ?4 WHERE id = ?1",
+                 last_seen_at_ms = ?4, last_synced_at_ms = NULL, last_synced_rev = NULL, \
+                 supports_downloads = 0, free_bytes = NULL, total_bytes = NULL, \
+                 shape = NULL, capabilities = NULL, customization_status = NULL \
+                 WHERE id = ?1",
                 params![device.id, device.name, &hash[..], device.created_at_ms],
             )?;
         } else {
@@ -373,6 +487,8 @@ impl DeviceStore {
                 // The CHECK constraint rules this out; drop by id regardless.
                 Err(_) => index.retain(|_, entry| entry.device_id != device.id),
             }
+            // Whatever the old token opened, such as a live channel, ends.
+            self.presence.gone(&device.id);
         }
         index.insert(
             hash,
@@ -382,6 +498,8 @@ impl DeviceStore {
             },
         );
         drop(index);
+        // A new pairing hasn't synced yet.
+        self.synced_times().remove(&device.id);
         drop(conn);
         self.changed();
         Ok(IssuedDevice {
@@ -457,13 +575,14 @@ impl DeviceStore {
         Ok(Some(Renamed::Changed(next)))
     }
 
-    /// Every paired device, oldest first. Last-seen times can lag by up
-    /// to a minute.
+    /// Every paired device, oldest first. Last-seen and last-synced times
+    /// can lag by up to a minute.
     pub fn list(&self) -> Result<Vec<PairedDevice>, DeviceStoreError> {
         let conn = self.conn();
         let mut statement = conn.prepare(
-            "SELECT id, name, created_at_ms, last_seen_at_ms FROM devices \
-             ORDER BY created_at_ms, id",
+            "SELECT id, name, created_at_ms, last_seen_at_ms, last_synced_at_ms, \
+             last_synced_rev, supports_downloads, free_bytes, total_bytes, shape, \
+             capabilities, customization_status FROM devices ORDER BY created_at_ms, id",
         )?;
         let devices = statement
             .query_map([], |row| {
@@ -472,17 +591,27 @@ impl DeviceStore {
                     name: row.get(1)?,
                     created_at_ms: row.get(2)?,
                     last_seen_at_ms: row.get(3)?,
+                    last_synced_at_ms: row.get(4)?,
+                    last_synced_rev: row.get(5)?,
+                    supports_downloads: row.get(6)?,
+                    free_bytes: row.get(7)?,
+                    total_bytes: row.get(8)?,
+                    shape: json_column(row, 9)?,
+                    capabilities: json_column(row, 10)?,
+                    customization_status: json_column(row, 11)?,
                 })
             })?
             .collect::<Result<_, _>>()?;
         Ok(devices)
     }
 
-    /// Removes a device, so its token stops working from the next request.
-    /// `false` if there was no such device.
+    /// Removes a device, with its download plan and held set, so its token
+    /// stops working from the next request. `false` if there was no such
+    /// device.
     pub fn revoke(&self, device_id: &str) -> Result<bool, DeviceStoreError> {
         let conn = self.conn();
-        let hash: Option<Vec<u8>> = conn
+        let tx = conn.unchecked_transaction()?;
+        let hash: Option<Vec<u8>> = tx
             .query_row(
                 "DELETE FROM devices WHERE id = ?1 RETURNING token_sha256",
                 [device_id],
@@ -492,6 +621,13 @@ impl DeviceStore {
         let Some(hash) = hash else {
             return Ok(false);
         };
+        for table in ["download_plans", "plan_tracks", "held_tracks"] {
+            tx.execute(
+                &format!("DELETE FROM {table} WHERE device_id = ?1"),
+                [device_id],
+            )?;
+        }
+        tx.commit()?;
         let mut index = self.index();
         match <[u8; 32]>::try_from(hash.as_slice()) {
             Ok(hash) => {
@@ -502,6 +638,7 @@ impl DeviceStore {
         }
         self.presence.gone(device_id);
         drop(index);
+        self.synced_times().remove(device_id);
         drop(conn);
         self.changed();
         Ok(true)
@@ -510,7 +647,8 @@ impl DeviceStore {
     /// A count bumped after every device added or removed, whoever did it:
     /// pairing, the host's UI, or a device unpairing itself
     /// (`DELETE /v1/devices/self`). A UI that lists devices reloads the
-    /// list when it changes. Last-seen times don't count as changes.
+    /// list when it changes. Last-seen times don't count as changes;
+    /// stored syncs do (see [`synced`](Self::synced)).
     pub fn subscribe(&self) -> watch::Receiver<u64> {
         self.changes.subscribe()
     }
@@ -522,7 +660,136 @@ impl DeviceStore {
         &self.presence
     }
 
-    fn changed(&self) {
+    /// How far along the devices syncing right now are, as they say on
+    /// their live channels.
+    pub fn sync_progress(&self) -> &SyncProgress {
+        &self.sync_progress
+    }
+
+    /// The tracks each device is downloading right now.
+    pub fn transfers(&self) -> &Transfers {
+        &self.transfers
+    }
+
+    /// Stores what a device's hello ([`DeviceHello`](spiral_sync::DeviceHello))
+    /// says about downloads and storage. `None` if there is no such device; otherwise
+    /// whether anything changed, which counts as a change for
+    /// [`subscribe`](Self::subscribe).
+    pub fn store_hello(
+        &self,
+        device_id: &str,
+        supports_downloads: bool,
+        free_bytes: Option<u64>,
+        total_bytes: Option<u64>,
+    ) -> Result<Option<bool>, DeviceStoreError> {
+        let conn = self.conn();
+        let stored = |b: u64| i64::try_from(b).unwrap_or(i64::MAX);
+        let hello = (
+            supports_downloads,
+            free_bytes.map(stored),
+            total_bytes.map(stored),
+        );
+        let current: Option<(bool, Option<i64>, Option<i64>)> = conn
+            .query_row(
+                "SELECT supports_downloads, free_bytes, total_bytes FROM devices WHERE id = ?1",
+                [device_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        let Some(current) = current else {
+            return Ok(None);
+        };
+        if current == hello {
+            return Ok(Some(false));
+        }
+        conn.execute(
+            "UPDATE devices SET supports_downloads = ?2, free_bytes = ?3, total_bytes = ?4 \
+             WHERE id = ?1",
+            params![device_id, hello.0, hello.1, hello.2],
+        )?;
+        drop(conn);
+        self.changed();
+        Ok(Some(true))
+    }
+
+    /// Stores what a device's hello says it looks like. `false` if that is
+    /// what was stored, or there is no such device; a change counts for
+    /// [`subscribe`](Self::subscribe).
+    pub fn store_shape(
+        &self,
+        device_id: &str,
+        shape: Option<&DeviceShape>,
+    ) -> Result<bool, DeviceStoreError> {
+        let shape =
+            shape.map(|shape| serde_json::to_string(shape).expect("a shape is always valid JSON"));
+        let stored = self.conn().execute(
+            "UPDATE devices SET shape = ?2 WHERE id = ?1 AND shape IS NOT ?2",
+            params![device_id, shape],
+        )? > 0;
+        if stored {
+            self.changed();
+        }
+        Ok(stored)
+    }
+
+    /// Stores what a device's hello says it can render. `false` if that is
+    /// what was stored, or there is no such device; a change counts for
+    /// [`subscribe`](Self::subscribe).
+    pub fn store_capabilities(
+        &self,
+        device_id: &str,
+        capabilities: Option<&Capabilities>,
+    ) -> Result<bool, DeviceStoreError> {
+        self.store_json(device_id, "capabilities", capabilities)
+    }
+
+    /// What a device's last hello said it can render. `None` when there is
+    /// no such device or it never said; such a device renders nothing.
+    pub fn capabilities(&self, device_id: &str) -> Result<Option<Capabilities>, DeviceStoreError> {
+        let json: Option<Option<String>> = self
+            .conn()
+            .query_row(
+                "SELECT capabilities FROM devices WHERE id = ?1",
+                [device_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(json
+            .flatten()
+            .and_then(|json| serde_json::from_str(&json).ok()))
+    }
+
+    /// Stores how showing its customization went, as a device reports it.
+    /// `false` if that is what was stored, or there is no such device; a
+    /// change counts for [`subscribe`](Self::subscribe).
+    pub fn store_customization_status(
+        &self,
+        device_id: &str,
+        status: &CustomizationStatus,
+    ) -> Result<bool, DeviceStoreError> {
+        self.store_json(device_id, "customization_status", Some(status))
+    }
+
+    /// Stores `value` as JSON in `column` of a device's row. `column` is
+    /// one of ours, never input.
+    fn store_json<T: serde::Serialize>(
+        &self,
+        device_id: &str,
+        column: &'static str,
+        value: Option<&T>,
+    ) -> Result<bool, DeviceStoreError> {
+        let json = value.map(|value| serde_json::to_string(value).expect("serializes to JSON"));
+        let stored = self.conn().execute(
+            &format!("UPDATE devices SET {column} = ?2 WHERE id = ?1 AND {column} IS NOT ?2"),
+            params![device_id, json],
+        )? > 0;
+        if stored {
+            self.changed();
+        }
+        Ok(stored)
+    }
+
+    pub(crate) fn changed(&self) {
         self.changes
             .send_modify(|count| *count = count.wrapping_add(1));
     }
@@ -560,13 +827,87 @@ impl DeviceStore {
         Ok(())
     }
 
-    fn conn(&self) -> MutexGuard<'_, Connection> {
+    /// Notes that `device_id` holds the library up to `rev` as of `now_ms`:
+    /// it stored the changes it fetched, or found nothing new
+    /// (`PUT /v1/devices/self/sync`). Stores it, counting it as a change
+    /// (see [`subscribe`](Self::subscribe)), when the rev is new or the
+    /// stored time is over [`LAST_SYNCED_EVERY`] old. Returns whether it
+    /// stored it. Blocks on SQLite: call it on a blocking thread.
+    pub fn synced(&self, device_id: &str, rev: u64, now_ms: i64) -> Result<bool, DeviceStoreError> {
+        let conn = self.conn();
+        let mut synced = self.synced_times();
+        let due = synced.get(device_id).is_none_or(|&(last_ms, last_rev)| {
+            last_rev != rev || last_synced_is_stale(last_ms, now_ms)
+        });
+        if !due {
+            return Ok(false);
+        }
+        // A device revoked meanwhile matches no row. An older ack landing
+        // late doesn't move the time back.
+        let stored = conn.execute(
+            "UPDATE devices SET last_synced_at_ms = ?2, last_synced_rev = ?3 \
+             WHERE id = ?1 AND coalesce(last_synced_at_ms, 0) <= ?2",
+            params![device_id, now_ms, rev],
+        )? > 0;
+        if stored {
+            synced.insert(device_id.to_owned(), (now_ms, rev));
+        }
+        drop(synced);
+        drop(conn);
+        if stored {
+            self.changed();
+        }
+        Ok(stored)
+    }
+
+    /// Notes that `device_id` caught up with its downloads as of `now_ms`
+    /// (`PUT /v1/devices/self/downloads`): a sync too, at the rev it last
+    /// said it holds. Stored as [`synced`](Self::synced) does while the rev
+    /// stays the same, and not at all before the device's first sync.
+    pub fn synced_downloads(&self, device_id: &str, now_ms: i64) -> Result<bool, DeviceStoreError> {
+        let conn = self.conn();
+        let mut synced = self.synced_times();
+        if let Some(&(last_ms, _)) = synced.get(device_id) {
+            if !last_synced_is_stale(last_ms, now_ms) {
+                return Ok(false);
+            }
+        }
+        let rev: Option<u64> = conn
+            .query_row(
+                "UPDATE devices SET last_synced_at_ms = ?2 \
+                 WHERE id = ?1 AND last_synced_at_ms <= ?2 AND last_synced_rev IS NOT NULL \
+                 RETURNING last_synced_rev",
+                params![device_id, now_ms],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(rev) = rev {
+            synced.insert(device_id.to_owned(), (now_ms, rev));
+        }
+        drop(synced);
+        drop(conn);
+        if rev.is_some() {
+            self.changed();
+        }
+        Ok(rev.is_some())
+    }
+
+    fn synced_times(&self) -> MutexGuard<'_, HashMap<String, (i64, u64)>> {
+        self.synced.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn conn(&self) -> MutexGuard<'_, Connection> {
         self.conn.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn index(&self) -> MutexGuard<'_, HashMap<[u8; 32], Indexed>> {
         self.index.lock().unwrap_or_else(|e| e.into_inner())
     }
+}
+
+/// Whether a last-synced time stored at `last_ms` is old enough to refresh.
+fn last_synced_is_stale(last_ms: i64, now_ms: i64) -> bool {
+    now_ms.saturating_sub(last_ms) >= LAST_SYNCED_EVERY.as_millis() as i64
 }
 
 /// The lock file next to a store's database: `devices.db.lock`.
@@ -625,6 +966,10 @@ fn migrate(conn: &Connection, path: &Path) -> Result<(), DeviceStoreError> {
             Ok(())
         }
         SCHEMA_VERSION => Ok(()),
+        version if version < SCHEMA_VERSION => Err(DeviceStoreError::PreReleaseSchema {
+            path: path.to_path_buf(),
+            version,
+        }),
         version => Err(DeviceStoreError::NewerSchema {
             path: path.to_path_buf(),
             version,
@@ -658,7 +1003,17 @@ fn load_index(conn: &Connection) -> Result<HashMap<[u8; 32], Indexed>, DeviceSto
     Ok(index)
 }
 
-fn now_ms() -> i64 {
+/// A JSON column read back, or `None` when it is empty or no longer reads.
+fn json_column<T: serde::de::DeserializeOwned>(
+    row: &rusqlite::Row<'_>,
+    index: usize,
+) -> rusqlite::Result<Option<T>> {
+    Ok(row
+        .get::<_, Option<String>>(index)?
+        .and_then(|json| serde_json::from_str(&json).ok()))
+}
+
+pub(crate) fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
@@ -811,6 +1166,220 @@ mod tests {
         drop(store);
         let store = DeviceStore::open(dir.path()).unwrap();
         assert_eq!(store.seen(&hash, later + 10_000), Some((id, None)));
+    }
+
+    fn last_synced(store: &DeviceStore) -> (Option<i64>, Option<u64>) {
+        let device = &store.list().unwrap()[0];
+        (device.last_synced_at_ms, device.last_synced_rev)
+    }
+
+    #[test]
+    fn a_sync_is_stored_when_its_rev_is_new_or_a_minute_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = DeviceStore::open(dir.path()).unwrap();
+        let issued = store.issue("Phone", None).unwrap();
+        let id = issued.device.id.clone();
+        let t = issued.device.created_at_ms;
+        // Pairing isn't a sync.
+        assert_eq!(issued.device.last_synced_at_ms, None);
+        assert_eq!(last_synced(&store), (None, None));
+
+        let mut changes = store.subscribe();
+        changes.borrow_and_update();
+        assert!(store.synced(&id, 5, t + 1_000).unwrap());
+        assert!(changes.has_changed().unwrap(), "the app reloads the list");
+        changes.borrow_and_update();
+        // The same rev again within the minute: nothing to store.
+        assert!(!store.synced(&id, 5, t + 60_999).unwrap());
+        assert!(!changes.has_changed().unwrap());
+        assert_eq!(last_synced(&store), (Some(t + 1_000), Some(5)));
+        // A new rev is stored at once.
+        assert!(store.synced(&id, 7, t + 2_000).unwrap());
+        assert_eq!(last_synced(&store), (Some(t + 2_000), Some(7)));
+        // The same rev a minute on refreshes the time.
+        assert!(store.synced(&id, 7, t + 62_000).unwrap());
+        assert_eq!(last_synced(&store), (Some(t + 62_000), Some(7)));
+        assert!(!store.synced("not-a-device", 1, t).unwrap());
+
+        // Reopened, it keeps both; an older ack landing late changes nothing.
+        drop(store);
+        let store = DeviceStore::open(dir.path()).unwrap();
+        assert!(!store.synced(&id, 6, t + 3_000).unwrap());
+        assert_eq!(last_synced(&store), (Some(t + 62_000), Some(7)));
+    }
+
+    #[test]
+    fn catching_up_with_downloads_refreshes_the_last_sync() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = DeviceStore::open(dir.path()).unwrap();
+        let issued = store.issue("Phone", None).unwrap();
+        let (id, t) = (issued.device.id, issued.device.created_at_ms);
+
+        // Not before it has the library.
+        assert!(!store.synced_downloads(&id, t).unwrap());
+        assert_eq!(last_synced(&store), (None, None));
+
+        assert!(store.synced(&id, 5, t).unwrap());
+        assert!(!store.synced_downloads(&id, t + 59_999).unwrap());
+        assert!(store.synced_downloads(&id, t + 60_000).unwrap());
+        assert_eq!(last_synced(&store), (Some(t + 60_000), Some(5)));
+        // The time never goes back.
+        drop(store);
+        let store = DeviceStore::open(dir.path()).unwrap();
+        assert!(!store.synced_downloads(&id, t + 1_000).unwrap());
+        assert!(store.synced_downloads(&id, t + 60_001).unwrap());
+        assert_eq!(last_synced(&store), (Some(t + 60_001), Some(5)));
+        assert!(!store.synced_downloads("not-a-device", t).unwrap());
+    }
+
+    #[test]
+    fn a_device_pairing_again_has_not_synced_yet() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = DeviceStore::open(dir.path()).unwrap();
+        let first = store.issue("Phone", Some(&install_id("phone"))).unwrap();
+        let id = first.device.id.clone();
+        assert!(store.synced(&id, 3, first.device.created_at_ms).unwrap());
+
+        let again = store.issue("Phone", Some(&install_id("phone"))).unwrap();
+        assert!(again.replaced);
+        assert_eq!(last_synced(&store), (None, None));
+        // Its first sync after pairing again is stored at once, same rev or not.
+        assert!(store.synced(&id, 3, again.device.created_at_ms).unwrap());
+    }
+
+    #[test]
+    fn a_pre_release_schema_is_refused_and_kept() {
+        for old in 1..SCHEMA_VERSION {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(DEVICES_FILE);
+            {
+                let conn = Connection::open(&path).unwrap();
+                conn.execute_batch(&format!(
+                    "CREATE TABLE devices (id TEXT PRIMARY KEY NOT NULL); \
+                     PRAGMA user_version = {old};"
+                ))
+                .unwrap();
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+            }
+
+            let err = DeviceStore::open(dir.path()).err().unwrap();
+            assert!(
+                matches!(err, DeviceStoreError::PreReleaseSchema { version, .. } if version == old),
+                "{old}: {err}"
+            );
+            let conn = Connection::open(&path).unwrap();
+            let version: i64 = conn
+                .query_row("PRAGMA user_version", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(version, old);
+        }
+    }
+
+    fn capabilities() -> Capabilities {
+        Capabilities {
+            kinds: [("theme".into(), [1].into())].into(),
+            fonts: ["inter".into()].into(),
+        }
+    }
+
+    #[test]
+    fn capabilities_and_status_are_stored_until_paired_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = DeviceStore::open(dir.path()).unwrap();
+        let install = DeviceInstallId::new("install-1").unwrap();
+        let id = store.issue("Phone", Some(&install)).unwrap().device.id;
+        let mut changes = store.subscribe();
+        changes.mark_unchanged();
+        assert_eq!(store.capabilities(&id).unwrap(), None);
+        assert_eq!(store.capabilities("nobody").unwrap(), None);
+        assert!(!store.store_capabilities(&id, None).unwrap());
+        assert!(!changes.has_changed().unwrap());
+        assert!(store
+            .store_capabilities(&id, Some(&capabilities()))
+            .unwrap());
+        assert!(changes.has_changed().unwrap());
+        assert!(!store
+            .store_capabilities(&id, Some(&capabilities()))
+            .unwrap());
+        assert!(!store
+            .store_capabilities("nobody", Some(&capabilities()))
+            .unwrap());
+
+        let status = CustomizationStatus {
+            revision: spiral_sync::CustomizationRevision(3),
+            slots: vec![spiral_sync::SlotStatus {
+                slot: "visualizer".into(),
+                item: None,
+                state: spiral_sync::SlotState::Failed,
+                detail: Some("stopped".into()),
+            }],
+        };
+        assert!(store.store_customization_status(&id, &status).unwrap());
+        assert!(!store.store_customization_status(&id, &status).unwrap());
+        let device = &store.list().unwrap()[0];
+        assert_eq!(device.capabilities, Some(capabilities()));
+        assert_eq!(device.customization_status, Some(status));
+
+        // Paired again, it may be another device: its next hello says.
+        store.issue("Phone", Some(&install)).unwrap();
+        let device = &store.list().unwrap()[0];
+        assert_eq!(device.capabilities, None);
+        assert_eq!(device.customization_status, None);
+    }
+
+    fn shape() -> DeviceShape {
+        DeviceShape {
+            kind: spiral_sync::DeviceKind::Phone,
+            screen: [1206, 2622],
+            front: spiral_sync::DeviceFront::Pill,
+        }
+    }
+
+    #[test]
+    fn a_shape_is_stored_until_the_device_says_otherwise() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = DeviceStore::open(dir.path()).unwrap();
+        let install = DeviceInstallId::new("install-1").unwrap();
+        let id = store.issue("Phone", Some(&install)).unwrap().device.id;
+        let mut changes = store.subscribe();
+        changes.mark_unchanged();
+        assert!(!store.store_shape(&id, None).unwrap());
+        assert!(!changes.has_changed().unwrap());
+        assert!(store.store_shape(&id, Some(&shape())).unwrap());
+        assert!(changes.has_changed().unwrap());
+        assert!(!store.store_shape(&id, Some(&shape())).unwrap());
+        assert!(!store.store_shape("nobody", Some(&shape())).unwrap());
+        // Paired again, it may be another device: its next hello says.
+        store.issue("Phone", Some(&install)).unwrap();
+        assert_eq!(store.list().unwrap()[0].shape, None);
+    }
+
+    #[test]
+    fn a_hello_is_stored_and_a_change_is_a_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = DeviceStore::open(dir.path()).unwrap();
+        let id = store.issue("Phone", None).unwrap().device.id;
+        let mut changes = store.subscribe();
+        changes.mark_unchanged();
+        assert_eq!(
+            store.store_hello(&id, false, None, None).unwrap(),
+            Some(false)
+        );
+        assert!(!changes.has_changed().unwrap());
+        assert_eq!(
+            store
+                .store_hello(&id, true, Some(u64::MAX), Some(1))
+                .unwrap(),
+            Some(true)
+        );
+        assert!(changes.has_changed().unwrap());
+        // Past what SQLite holds, it is stored as the most it can.
+        assert_eq!(store.list().unwrap()[0].free_bytes, Some(i64::MAX as u64));
+        assert_eq!(store.store_hello("nobody", true, None, None).unwrap(), None);
     }
 
     #[tokio::test]

@@ -1,58 +1,36 @@
-import { useCallback, useEffect, useId, useRef, useState } from "react";
-import { Trans, useTranslation } from "react-i18next";
+import { useEffect, useId, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { listen } from "@tauri-apps/api/event";
-import {
-  describeDevicesCommandError,
-  formatDeviceTime,
-  sortDevices,
-} from "@/lib/devices/libraryHost";
+import { describeDevicesCommandError } from "@/lib/devices/libraryHost";
 import { showDeviceHostFailedToast } from "@/lib/devices/deviceToasts";
 import {
   getLibraryHostStatus,
-  LIBRARY_HOST_DEVICES_EVENT,
   LIBRARY_HOST_STATUS_EVENT,
-  listPairedDevices,
-  revokePairedDevice,
   setLibraryHostEnabled,
 } from "@/lib/tauri";
-import type { LibraryHostStatus, PairedDevice } from "@/types/libraryHost";
-import { AlertConfirmation } from "@/components/common/AlertConfirmation/AlertConfirmation";
+import type { LibraryHostStatus } from "@/types/libraryHost";
 import { Button } from "@/components/common/Button/Button";
 import {
   Field,
   FieldContent,
   FieldDescription,
   FieldLabel,
-  FormField,
 } from "@/components/common/Field/Field";
 import { Switch } from "@/components/common/Switch/Switch";
-import { IconSmartphone } from "@/components/icons";
-import { ConnectDeviceDialog } from "./ConnectDeviceDialog";
-import { DeviceName } from "./DeviceName";
-import {
-  startConnectedDevices,
-  useConnectedDevicesStore,
-  useIsDeviceConnected,
-} from "@/store/useConnectedDevicesStore";
+import { openConnectDevice } from "@/store/useConnectDeviceStore";
 import "./DevicesSection.css";
 
 /**
  * Preferences → Devices: whether devices on this network may connect to
- * the library, and the paired devices. A host that can't start says why in
- * an error toast.
- *
- * Device names come from the devices; they are only ever rendered as text.
+ * the library, and a way to connect one. Paired devices are managed from
+ * their own pages. A host that can't start says why in an error toast.
  */
 export function DevicesSection() {
   const { t } = useTranslation(["preferences", "common"]);
   const switchId = useId();
-  const listHeadingId = useId();
   const [status, setStatus] = useState<LibraryHostStatus | null>(null);
-  const [devices, setDevices] = useState<PairedDevice[] | null>(null);
   const [toggling, setToggling] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [revoking, setRevoking] = useState<PairedDevice | null>(null);
-  const [connecting, setConnecting] = useState(false);
   const running = status?.running ?? false;
   const starting =
     status != null && status.enabled && !status.running && !status.error;
@@ -68,26 +46,6 @@ export function DevicesSection() {
     toastedHostError.current = key;
   }, [status]);
 
-  const loadDevices = useCallback(async () => {
-    try {
-      setDevices(sortDevices(await listPairedDevices()));
-    } catch (err) {
-      setError(describeDevicesCommandError(err));
-    }
-  }, []);
-
-  // A device that leaves has a newer last-seen time: reload the list.
-  const connected = useConnectedDevicesStore((state) => state.connected);
-  useEffect(() => {
-    void startConnectedDevices();
-  }, []);
-  const wasConnected = useRef(connected);
-  useEffect(() => {
-    const left = [...wasConnected.current].some((id) => !connected.has(id));
-    wasConnected.current = connected;
-    if (left) void loadDevices();
-  }, [connected, loadDevices]);
-
   useEffect(() => {
     let active = true;
     void getLibraryHostStatus()
@@ -97,24 +55,17 @@ export function DevicesSection() {
       .catch((err: unknown) => {
         if (active) setError(describeDevicesCommandError(err));
       });
-    void loadDevices();
     const unlisten = listen<LibraryHostStatus>(
       LIBRARY_HOST_STATUS_EVENT,
       (event) => {
-        if (!active) return;
-        setStatus(event.payload);
-        void loadDevices();
+        if (active) setStatus(event.payload);
       },
     );
-    const unlistenDevices = listen(LIBRARY_HOST_DEVICES_EVENT, () => {
-      if (active) void loadDevices();
-    });
     return () => {
       active = false;
       void unlisten.then((stop) => stop());
-      void unlistenDevices.then((stop) => stop());
     };
-  }, [loadDevices]);
+  }, []);
 
   const toggle = async (enabled: boolean) => {
     setToggling(true);
@@ -127,18 +78,6 @@ export function DevicesSection() {
       setStatus(await getLibraryHostStatus().catch(() => null));
     } finally {
       setToggling(false);
-    }
-  };
-
-  const confirmRevoke = async () => {
-    if (!revoking) return;
-    setError(null);
-    try {
-      await revokePairedDevice(revoking.id);
-      await loadDevices();
-    } catch (err) {
-      setError(describeDevicesCommandError(err));
-      throw err;
     }
   };
 
@@ -170,112 +109,18 @@ export function DevicesSection() {
           disabled={!running}
           onClick={() => {
             setError(null);
-            setConnecting(true);
+            openConnectDevice();
           }}
         >
           {t("preferences:devices.connectDevice")}
         </Button>
       </div>
 
-      {devices && devices.length > 0 ? (
-        <FormField
-          label={t("preferences:devices.paired")}
-          labelId={listHeadingId}
-        >
-          <ul className="devices-section__list" aria-labelledby={listHeadingId}>
-            {devices.map((device) => (
-              <DeviceRow
-                key={device.id}
-                device={device}
-                onRevoke={() => {
-                  setError(null);
-                  setRevoking(device);
-                }}
-              />
-            ))}
-          </ul>
-        </FormField>
-      ) : null}
-
       {error ? (
         <p className="preferences__error" role="alert">
           {error}
         </p>
       ) : null}
-
-      <ConnectDeviceDialog
-        open={connecting}
-        onClose={() => setConnecting(false)}
-        onDevicesChanged={() => void loadDevices()}
-      />
-
-      <AlertConfirmation
-        open={revoking != null}
-        onClose={() => setRevoking(null)}
-        title={t("preferences:devices.revokeTitle")}
-        confirmLabel={t("preferences:devices.revokeConfirm")}
-        onConfirm={confirmRevoke}
-      >
-        <p>
-          <Trans
-            t={t}
-            i18nKey="preferences:devices.revokeBody"
-            components={{
-              name: <DeviceName name={revoking?.name ?? ""} truncate />,
-            }}
-          />
-        </p>
-      </AlertConfirmation>
     </div>
-  );
-}
-
-/** One paired device: its name, whether it's connected or when last seen, and Revoke. */
-function DeviceRow({
-  device,
-  onRevoke,
-}: {
-  device: PairedDevice;
-  onRevoke: () => void;
-}) {
-  const { t } = useTranslation("preferences");
-  const connected = useIsDeviceConnected(device.id);
-  return (
-    <li
-      className={`devices-section__item${connected ? " devices-section__item--connected" : ""}`}
-    >
-      <span className="devices-section__icon" aria-hidden>
-        <IconSmartphone />
-        {connected ? (
-          <span
-            className="devices-section__light"
-            data-testid="device-connected-light"
-          />
-        ) : null}
-      </span>
-      <div className="devices-section__body">
-        <span className="devices-section__name" title={device.name}>
-          {device.name}
-        </span>
-        <span className="devices-section__meta">
-          {connected
-            ? t("preferences:devices.connectedNow")
-            : // Pairing is its first contact, so it counts as seen.
-              t("preferences:devices.lastSeen", {
-                date: formatDeviceTime(
-                  device.lastSeenAtMs ?? device.pairedAtMs,
-                ),
-              })}
-        </span>
-      </div>
-      <Button
-        size="sm"
-        variant="secondary"
-        aria-label={t("preferences:devices.revokeAria", { name: device.name })}
-        onClick={onRevoke}
-      >
-        {t("preferences:devices.revoke")}
-      </Button>
-    </li>
   );
 }

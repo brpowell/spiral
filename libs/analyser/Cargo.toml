@@ -1,0 +1,14 @@
+[package]
+name = "spiral-analyser"
+version = "0.1.0"
+edition = "2021"
+description = "Spiral's visualizer audio analysis: the bytes a Web Audio AnalyserNode would give"
+license = "FSL-1.1-Apache-2.0"
+repository = "https://github.com/brpowell/spiral"
+publish = false
+
+[dependencies]
+
+[lib]
+name = "spiral_analyser"
+path = "src/lib.rs"

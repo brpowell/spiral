@@ -32,12 +32,12 @@ import {
 } from "@/lib/files/convertTracks";
 import { isTrackMissingFile } from "@/lib/tracks/missingFileTrack";
 import { tracksForContextAction } from "@/lib/tracks/trackSelection";
-import { albumKey } from "@/lib/albums/albums";
 import {
   hasNavigableAlbum,
   hasNavigableArtist,
   navigationArtistKey,
 } from "@/lib/tracks/trackNavigation";
+import { useLibraryGroups } from "@/store/useLibraryGroupingStore";
 import { useNavigationStore } from "@/store/useNavigationStore";
 import { usePlayerStore } from "@/store/usePlayerStore";
 import { usePlaylistStore } from "@/store/usePlaylistStore";
@@ -68,6 +68,7 @@ export function useTrackMenu(
   const openAlbum = useNavigationStore((s) => s.openAlbum);
   const openArtist = useNavigationStore((s) => s.openArtist);
   const artistBrowseMode = useNavigationStore((s) => s.artistBrowseMode);
+  const keys = useLibraryGroups().trackKeys.get(track.id);
 
   const playlists = usePlaylistStore((s) => s.playlists);
   const removeTracksFromPlaylist = usePlaylistStore(
@@ -122,8 +123,8 @@ export function useTrackMenu(
         convertibleCount,
         playlistId,
         playlists.length,
-        hasNavigableArtist(track),
-        hasNavigableAlbum(track),
+        hasNavigableArtist(keys),
+        hasNavigableAlbum(keys),
         artistBrowseMode,
         track.rating,
       ],
@@ -168,23 +169,23 @@ export function useTrackMenu(
       />
 
       <ContextMenuSeparator />
-      {hasNavigableArtist(track) ? (
+      {keys && hasNavigableArtist(keys) ? (
         <ContextMenuItem
           icon={<IconArtists />}
           label={t("library:actions.goToArtist")}
           onClick={() => {
             closeMenu();
-            openArtist(navigationArtistKey(track, artistBrowseMode));
+            openArtist(navigationArtistKey(keys, artistBrowseMode));
           }}
         />
       ) : null}
-      {hasNavigableAlbum(track) ? (
+      {keys && hasNavigableAlbum(keys) ? (
         <ContextMenuItem
           icon={<IconAlbums />}
           label={t("library:actions.goToAlbum")}
           onClick={() => {
             closeMenu();
-            openAlbum(albumKey(track));
+            openAlbum(keys.albumKey);
           }}
         />
       ) : null}
