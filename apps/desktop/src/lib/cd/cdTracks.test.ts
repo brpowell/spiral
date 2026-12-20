@@ -24,6 +24,10 @@ describe("cdDiscTitle", () => {
     expect(cdDiscTitle(disc())).toBe("Unknown Disc");
   });
 
+  it("names a blank disc Blank CD", () => {
+    expect(cdDiscTitle(disc({ state: "blank", tracks: [] }))).toBe("Blank CD");
+  });
+
   it("prefers album title over artist", () => {
     expect(
       cdDiscTitle(

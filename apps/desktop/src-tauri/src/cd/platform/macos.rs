@@ -1,4 +1,5 @@
 use super::disc_recording;
+use super::disc_state::DiscContents;
 use super::session::{
     any_cached_disc_present, begin_phase, cached_has_audio_cd_for_drive, cached_volume_path,
     drive_had_successful_read, invalidate_all_presence_cache, invalidate_presence_cache,
@@ -328,7 +329,7 @@ pub fn probe_disc_presence_try(drive_id: &str) -> Option<Result<bool, String>> {
     Some(Ok(has_disc))
 }
 
-fn read_disc_tracks_user(drive_id: &str) -> Result<Vec<(u32, f64)>, String> {
+fn read_disc_contents_user(drive_id: &str) -> Result<DiscContents, String> {
     let attempts = if drive_had_successful_read(drive_id) {
         DISC_READ_ATTEMPTS_KNOWN
     } else {
@@ -336,17 +337,14 @@ fn read_disc_tracks_user(drive_id: &str) -> Result<Vec<(u32, f64)>, String> {
     };
     let mut last_error = "Disc present but track info not ready yet".to_string();
     for attempt in 0..attempts {
-        let tracks = with_drive_lock(|| disc_recording::read_tracks(drive_id))
+        let contents = with_drive_lock(|| disc_recording::read_contents(drive_id))
             .ok()
             .flatten();
-        match tracks {
-            Some(tracks) if !tracks.is_empty() => {
+        match contents {
+            Some(contents) => {
                 update_status_cache(drive_id, Some(true), None);
                 mark_drive_read_success(drive_id);
-                return Ok(tracks);
-            }
-            Some(_) => {
-                last_error = "Disc present but track info not ready yet".into();
+                return Ok(contents);
             }
             None => {
                 let present = with_drive_lock(|| disc_recording::probe_presence(drive_id))
@@ -406,19 +404,13 @@ pub fn get_disc_info(drive_id: &str) -> Result<Option<CdDisc>, String> {
 
     let _read_guard = begin_phase(drive_id, DriveSessionPhase::ReadingMetadata);
 
-    let toc_tracks = match read_disc_tracks_user(drive_id) {
-        Ok(tracks) => tracks,
+    let contents = match read_disc_contents_user(drive_id) {
+        Ok(contents) => contents,
         Err(err) if err == "No audio CD in drive" => return Ok(None),
         Err(err) => return Err(err),
     };
 
-    Ok(Some(super::disc::build_disc_from_tracks(
-        drive_id,
-        &toc_tracks,
-        None,
-        None,
-        &HashMap::new(),
-    )))
+    Ok(Some(super::disc::build_disc(drive_id, &contents)))
 }
 
 fn cdtext_tuple(

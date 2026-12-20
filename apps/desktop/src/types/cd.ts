@@ -15,8 +15,21 @@ export interface CdTrack {
   artistMbids?: string[];
 }
 
+/**
+ * What kind of disc is in the drive (mirrors Rust `CdDiscState`).
+ * - `written`: recordable but already holds content we can't burn to.
+ * - `notWritable`: closed and not erasable (pressed, or a finalized CD-R without audio).
+ */
+export type CdDiscState = "audio" | "blank" | "written" | "notWritable";
+
 export interface CdDisc {
   driveId: string;
+  /** Omitted on discs built in the frontend (e.g. from playback), which are always audio. */
+  state?: CdDiscState;
+  /** Writable sectors (75 per second of audio). Only known for blank discs. */
+  freeSectors?: number | null;
+  /** CD-RW or other erasable media. */
+  rewritable?: boolean;
   discId?: string | null;
   album?: string | null;
   artist?: string | null;

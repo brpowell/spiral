@@ -17,6 +17,7 @@ import {
   mergeCdTextIntoDisc,
 } from "@/lib/cd/cdTracks";
 import { discFromActivePlayback } from "@/lib/cd/cdActivePlaybackDisc";
+import { isAudioDisc } from "@/lib/cd/cdDiscState";
 import { isCdImportBlockingPlayback } from "@/lib/cd/cdImportGuard";
 import {
   discMetadataOverrideHasEdits,
@@ -591,7 +592,8 @@ async function maybeLoadDiscMetadata(
   get: () => CdState,
 ): Promise<void> {
   const disc = get().discsByDriveId[driveId];
-  if (disc == null) return;
+  // Blank and data discs have nothing to match to a release.
+  if (disc == null || !isAudioDisc(disc)) return;
 
   const discId = disc.discId ?? undefined;
   if (get().metadataByDriveId[driveId] != null) {
@@ -783,11 +785,14 @@ export const useCdStore = create<CdState>((set, get) => ({
       try {
         const previous = get().discsByDriveId[driveId];
         const disc = await getDiscInfo(driveId);
-        if (
-          previous?.discId &&
-          disc?.discId &&
-          previous.discId !== disc.discId
-        ) {
+        const discChanged =
+          (previous?.discId &&
+            disc?.discId &&
+            previous.discId !== disc.discId) ||
+          (previous != null &&
+            disc != null &&
+            isAudioDisc(previous) !== isAudioDisc(disc));
+        if (discChanged) {
           usePlayerStore.getState().stopCdPlaybackForDrive(driveId);
           set((state) => clearDriveDiscDerivedState(driveId, state));
         }
@@ -880,7 +885,7 @@ export const useCdStore = create<CdState>((set, get) => ({
   loadDiscMetadata: async (driveId, options) => {
     const force = options?.force ?? false;
     const disc = get().discsByDriveId[driveId];
-    if (disc == null) return;
+    if (disc == null || !isAudioDisc(disc)) return;
 
     const discId = disc.discId ?? undefined;
     if (!force && get().metadataByDriveId[driveId] != null) return;

@@ -46,6 +46,7 @@ import type {
 } from "@/types/library";
 import type {
   CdDisc,
+  CdDiscState,
   CdDiscCdText,
   CdDrive,
   DiscMetadata,
@@ -2048,11 +2049,25 @@ function normalizeCdDisc(raw: Record<string, unknown>): CdDisc {
   const tracksRaw = (raw.tracks as Record<string, unknown>[] | undefined) ?? [];
   return {
     driveId: (raw.driveId ?? raw.drive_id) as string,
+    state: normalizeCdDiscState(raw.state),
+    freeSectors: (raw.freeSectors ?? raw.free_sectors ?? null) as number | null,
+    rewritable: raw.rewritable === true,
     discId: (raw.discId ?? raw.disc_id ?? null) as string | null,
     album: (raw.album as string | null | undefined) ?? null,
     artist: (raw.artist as string | null | undefined) ?? null,
     tracks: tracksRaw.map(normalizeCdTrack),
   };
+}
+
+const CD_DISC_STATES: readonly CdDiscState[] = [
+  "audio",
+  "blank",
+  "written",
+  "notWritable",
+];
+
+function normalizeCdDiscState(raw: unknown): CdDiscState {
+  return CD_DISC_STATES.find((state) => state === raw) ?? "audio";
 }
 
 export async function listCdDrives(): Promise<CdDrive[]> {

@@ -5,6 +5,9 @@ pub(crate) mod session;
 
 mod disc;
 
+/// Audio / blank / written classification shared by every platform.
+pub(crate) mod disc_state;
+
 /// MMC CD-Text pack parser (Windows IOCTL + Linux SG_IO).
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 mod cd_text_packs;

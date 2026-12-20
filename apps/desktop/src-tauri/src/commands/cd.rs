@@ -2,7 +2,7 @@ use crate::activity_log::{self, ActivityLogContext};
 use crate::cd::platform;
 use crate::cd::playback;
 use crate::cd::playback::{CdPlaybackPosition, CdPlaybackStarted};
-use crate::cd::types::{CdDisc, CdDiscCdText, CdDrive};
+use crate::cd::types::{CdDisc, CdDiscCdText, CdDiscState, CdDrive};
 use crate::cd::{cleanup_rip_temp, rip_cd_track as rip_cd_track_impl};
 use crate::disc_metadata_cache::{self, DiscMetadataCachePeek, DiscMetadataOverride};
 use crate::models::TrackMetadataUpdate;
@@ -46,8 +46,9 @@ fn resolve_toc_tracks(
         }
     }
 
-    let disc =
-        platform::get_disc_info(drive_id)?.ok_or_else(|| "No audio CD in drive".to_string())?;
+    let disc = platform::get_disc_info(drive_id)?
+        .filter(|disc| disc.state == CdDiscState::Audio)
+        .ok_or_else(|| "No audio CD in drive".to_string())?;
     Ok(toc_tracks_from_disc(&disc))
 }
 

@@ -1,7 +1,6 @@
 //! Linux CD-ROM platform: drive enum, TOC, presence, eject via `linux/cdrom.h` ioctls.
 #![cfg(target_os = "linux")]
 
-use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::fd::{AsRawFd, RawFd};
@@ -12,6 +11,7 @@ use std::thread;
 use std::time::Duration;
 
 use super::cd_text_packs::parse_cd_text_response;
+use super::disc_state::{blank_disc, mmc, BlankDisc, DiscContents};
 use super::session::{
     begin_phase, cached_has_audio_cd_for_drive, drive_had_successful_read,
     invalidate_all_presence_cache, invalidate_presence_cache, is_any_drive_busy,
@@ -331,12 +331,42 @@ fn probe_presence_unlocked(drive_id: &str) -> Result<bool, String> {
         return Ok(false);
     }
     match toc_audio_tracks(handle.as_raw()) {
-        Ok(tracks) => Ok(!tracks.is_empty()),
-        Err(_) => Ok(false),
+        Ok(tracks) if !tracks.is_empty() => Ok(true),
+        // A blank disc has no TOC; ask the drive whether it is blank.
+        _ => Ok(read_blank_disc(handle.as_raw()).is_some()),
     }
 }
 
-fn read_disc_tracks_user(drive_id: &str) -> Result<Vec<(u32, f64)>, String> {
+/// Blank recordable CD in the drive, via READ DISC INFORMATION. `None` for anything else.
+fn read_blank_disc(fd: RawFd) -> Option<BlankDisc> {
+    let profile = sg_read(fd, &mmc::get_configuration_cdb(), mmc::CONFIGURATION_ALLOC)
+        .ok()
+        .and_then(|buf| mmc::parse_current_profile(&buf));
+    let info = sg_read(
+        fd,
+        &mmc::read_disc_information_cdb(),
+        mmc::DISC_INFORMATION_ALLOC,
+    )
+    .ok()?;
+    blank_disc(&mmc::parse_disc_information(&info, profile)?)
+}
+
+/// Audio tracks from the TOC, else a blank disc. `Ok(None)`: TOC read but no audio.
+fn read_disc_contents(drive_id: &str) -> Result<Option<DiscContents>, String> {
+    let handle = DriveHandle::open(drive_id)?;
+    let toc = toc_audio_tracks(handle.as_raw());
+    if let Ok(tracks) = &toc {
+        if !tracks.is_empty() {
+            return Ok(Some(DiscContents::Audio(tracks.clone())));
+        }
+    }
+    if let Some(blank) = read_blank_disc(handle.as_raw()) {
+        return Ok(Some(DiscContents::Blank(blank)));
+    }
+    toc.map(|_| None)
+}
+
+fn read_disc_contents_user(drive_id: &str) -> Result<DiscContents, String> {
     let attempts = if drive_had_successful_read(drive_id) {
         DISC_READ_ATTEMPTS_KNOWN
     } else {
@@ -344,17 +374,14 @@ fn read_disc_tracks_user(drive_id: &str) -> Result<Vec<(u32, f64)>, String> {
     };
     let mut last_error = "Disc present but track info not ready yet".to_string();
     for attempt in 0..attempts {
-        let result = with_drive_lock(|| {
-            let handle = DriveHandle::open(drive_id)?;
-            toc_audio_tracks(handle.as_raw())
-        });
+        let result = with_drive_lock(|| read_disc_contents(drive_id));
         match result {
-            Ok(Ok(tracks)) if !tracks.is_empty() => {
+            Ok(Ok(Some(contents))) => {
                 update_status_cache(drive_id, Some(true), None);
                 mark_drive_read_success(drive_id);
-                return Ok(tracks);
+                return Ok(contents);
             }
-            Ok(Ok(_)) => {
+            Ok(Ok(None)) => {
                 last_error = "Disc present but track info not ready yet".into();
             }
             Ok(Err(err)) | Err(err) => {
@@ -518,19 +545,13 @@ pub fn get_disc_info(drive_id: &str) -> Result<Option<CdDisc>, String> {
 
     let _read_guard = begin_phase(&drive_id, DriveSessionPhase::ReadingMetadata);
 
-    let toc_tracks = match read_disc_tracks_user(&drive_id) {
-        Ok(tracks) => tracks,
+    let contents = match read_disc_contents_user(&drive_id) {
+        Ok(contents) => contents,
         Err(err) if err == "No audio CD in drive" => return Ok(None),
         Err(err) => return Err(err),
     };
 
-    Ok(Some(super::disc::build_disc_from_tracks(
-        &drive_id,
-        &toc_tracks,
-        None,
-        None,
-        &HashMap::new(),
-    )))
+    Ok(Some(super::disc::build_disc(&drive_id, &contents)))
 }
 
 fn read_cd_text_raw(fd: RawFd) -> Result<Vec<u8>, String> {
@@ -542,7 +563,21 @@ fn read_cd_text_raw(fd: RawFd) -> Result<Vec<u8>, String> {
     cdb[7] = (alloc >> 8) as u8;
     cdb[8] = (alloc & 0xff) as u8;
 
-    let mut buffer = vec![0u8; CDTEXT_READ_BUFFER_SIZE];
+    sg_read(fd, &cdb, alloc).map_err(|err| match err {
+        SgError::Ioctl(err) => format!("SG_IO CD-Text failed: {err}"),
+        SgError::Status => "CD-Text not available".into(),
+    })
+}
+
+enum SgError {
+    Ioctl(String),
+    Status,
+}
+
+/// Send a data-in MMC command through SG_IO and return the bytes the drive transferred.
+fn sg_read(fd: RawFd, cdb: &[u8], alloc: u16) -> Result<Vec<u8>, SgError> {
+    let mut cdb = cdb.to_vec();
+    let mut buffer = vec![0u8; usize::from(alloc)];
     let mut sense = [0u8; 32];
     let mut hdr = SgIoHdr {
         interface_id: i32::from(b'S'),
@@ -569,9 +604,9 @@ fn read_cd_text_raw(fd: RawFd) -> Result<Vec<u8>, String> {
         info: 0,
     };
 
-    ioctl_ptr(fd, SG_IO, &mut hdr).map_err(|err| format!("SG_IO CD-Text failed: {err}"))?;
+    ioctl_ptr(fd, SG_IO, &mut hdr).map_err(SgError::Ioctl)?;
     if (hdr.info & SG_INFO_OK_MASK) != SG_INFO_OK || hdr.status != 0 {
-        return Err("CD-Text not available".into());
+        return Err(SgError::Status);
     }
     let transferred = buffer.len().saturating_sub(hdr.resid.max(0) as usize);
     buffer.truncate(transferred);
