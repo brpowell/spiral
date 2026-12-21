@@ -145,8 +145,8 @@ export function CdBurnTrackList({
   // The burn knows what really went on the disc.
   const shownChanges = burn?.textChanges ?? textChanges;
   const titleNotes = useMemo(
-    () => burnTitleNotes(shownChanges, rowIds),
-    [shownChanges, rowIds],
+    () => burnTitleNotes(shownChanges, rows),
+    [shownChanges, rows],
   );
   const progress = useMemo(
     () => (burn ? burnRowProgress(burn, rowIds) : null),

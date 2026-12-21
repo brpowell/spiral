@@ -70,10 +70,46 @@ describe("changed CD-Text", () => {
     { track: 1, field: "isrc", kind: "droppedInvalid" },
   ] as const;
 
+  const rows = [
+    { id: "a", title: "One", artist: "Band" },
+    { id: "b", title: "Longer", artist: "Band" },
+  ];
+
   it("marks the tracks it is about", () => {
-    const notes = burnTitleNotes([...changes], ["a", "b"]);
+    const notes = burnTitleNotes([...changes], rows);
     expect([...notes.keys()]).toEqual(["b"]);
     expect(notes.get("b")).toContain("“Long”. The artist");
+  });
+
+  it("says nothing when only quotes, dashes and the like turn plain", () => {
+    const notes = burnTitleNotes(
+      [
+        {
+          track: 1,
+          field: "title",
+          kind: "transliterated",
+          written: "Adam's Song",
+        },
+        {
+          track: 1,
+          field: "performer",
+          kind: "transliterated",
+          written: "blink-182",
+        },
+        {
+          track: 2,
+          field: "title",
+          kind: "transliterated",
+          written: "Uber...",
+        },
+      ],
+      [
+        { id: "a", title: "Adam\u2019s Song", artist: "blink\u2010182" },
+        { id: "b", title: "\u00dcber\u2026", artist: "Band" },
+      ],
+    );
+    expect([...notes.keys()]).toEqual(["b"]);
+    expect(notes.get("b")).toContain("“Uber...”");
   });
 });
 

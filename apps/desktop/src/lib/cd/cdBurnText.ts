@@ -10,6 +10,7 @@ import type {
   CdBurnTextChange,
   CdBurnVerification,
 } from "@/types/cdBurn";
+import type { Track } from "@/types/track";
 
 /** The 1x speed of an audio CD, in units of 1000 bytes/s. */
 const SINGLE_SPEED = 176.4;
@@ -164,16 +165,48 @@ function burnTextChangeNote(change: CdBurnTextChange): string | null {
     : t(note.dropped);
 }
 
-/** The remark for each burn list entry whose text changes on the disc. */
+/** Characters a CD can't hold, and the plain ones that look the same. */
+const LOOKALIKES: [RegExp, string][] = [
+  [/[\u2018\u2019\u201A\u201B\u2032\u02BC]/g, "'"],
+  [/[\u201C\u201D\u201E\u201F\u2033]/g, '"'],
+  [/[\u2010-\u2015\u2212]/g, "-"],
+  [/\u2026/g, "..."],
+  [/[\u2022\u2027]/g, "\u00B7"],
+];
+
+/** As the CD-Text encoder makes it, for the characters that look alike. */
+function plainLooking(text: string): string {
+  const plain = LOOKALIKES.reduce(
+    (out, [from, to]) => out.replace(from, to),
+    text,
+  );
+  return plain.replace(/\s+/g, " ").trim();
+}
+
+/**
+ * The remark for each burn list row whose text changes on the disc. A text
+ * that only trades curly quotes, dashes and the like for plain ones isn't
+ * worth one: it reads the same.
+ */
 export function burnTitleNotes(
   changes: CdBurnTextChange[],
-  entryIds: readonly string[],
+  rows: readonly Pick<Track, "id" | "title" | "artist">[],
 ): Map<string, string> {
   const notes = new Map<string, string>();
   for (const change of changes) {
-    const entryId = change.track > 0 ? entryIds[change.track - 1] : undefined;
+    const row = change.track > 0 ? rows[change.track - 1] : undefined;
+    if (row == null) continue;
+    const original = change.field === "title" ? row.title : row.artist;
+    if (
+      change.kind === "transliterated" &&
+      change.written != null &&
+      plainLooking(original ?? "") === change.written
+    ) {
+      continue;
+    }
+    const entryId = row.id;
     const note = burnTextChangeNote(change);
-    if (entryId == null || note == null) continue;
+    if (note == null) continue;
     const before = notes.get(entryId);
     notes.set(entryId, before == null ? note : `${before}. ${note}`);
   }
