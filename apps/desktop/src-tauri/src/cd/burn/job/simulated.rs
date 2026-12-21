@@ -44,6 +44,10 @@ pub struct World {
     pub returns_as: Option<String>,
     /// The user cancels as soon as this phase begins.
     pub cancel_at: Option<BurnPhase>,
+    /// What else happens when this phase begins.
+    pub on_phase: Option<(BurnPhase, Box<dyn FnOnce() + Send>)>,
+    /// What happens while the names are read back, which then fails.
+    pub on_read_text: Option<Box<dyn FnOnce() + Send>>,
     /// Reading back gives one wrong sample.
     pub damages_audio: bool,
     pub damages_titles: bool,
@@ -64,6 +68,8 @@ impl World {
             ruined: false,
             returns_as: None,
             cancel_at: None,
+            on_phase: None,
+            on_read_text: None,
             damages_audio: false,
             damages_titles: false,
             unreadable: false,
@@ -124,6 +130,7 @@ impl Burner for SimulatedBurner {
         let mut world = lock(&self.world);
         world.burns.push(!options.test_burn);
         let cancel_at = world.cancel_at;
+        let mut on_phase = world.on_phase.take();
         let mut drive = world.drive();
         drop(world);
 
@@ -133,7 +140,12 @@ impl Burner for SimulatedBurner {
             if cancelled {
                 cancel.store(true, Ordering::Relaxed);
             }
+            let begins = |at: &mut (BurnPhase, _)| matches!(event, BurnEvent::Phase { phase } if phase == at.0);
+            let action = on_phase.take_if(begins);
             events(event);
+            if let Some((_, act)) = action {
+                act();
+            }
         };
         let result = burn_with_clock(&mut drive, plan, options, cancel, &mut watched, &clock);
 
@@ -168,6 +180,11 @@ impl Burner for SimulatedBurner {
     }
 
     fn read_text(&mut self, _drive_id: &str) -> Result<Option<CdDiscCdText>, String> {
+        let action = lock(&self.world).on_read_text.take();
+        if let Some(act) = action {
+            act();
+            return Err("Not ready yet".to_string());
+        }
         Ok(text_in(&lock(&self.world)))
     }
 

@@ -348,6 +348,67 @@ fn a_cancel_that_came_too_late_doesnt_skip_the_checks() {
     assert_eq!(setup.run().verification(), ALL_PASSED);
 }
 
+/// Runs a burn that is to be checked in full, `prepare` arranging when the user quits.
+fn quit_during(prepare: impl FnOnce(&mut World, Arc<Handle>)) -> Outcome {
+    let setup = Setup::new();
+    let reports = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&reports);
+    let report = move |state: &BurnState| lock(&seen).push(state.clone());
+    let handle = Arc::new(Handle::new(first_state(&setup.request), Box::new(report)));
+    setup.change(|world| prepare(world, Arc::clone(&handle)));
+    let mut burner = SimulatedBurner {
+        world: Arc::clone(&setup.world),
+    };
+    run(&handle, &mut burner, &setup.request);
+    let (state, reports) = (handle.snapshot(), lock(&reports).clone());
+    Outcome { state, reports }
+}
+
+#[test]
+fn quitting_while_the_disc_is_closed_skips_the_checks() {
+    for phase in [BurnPhase::LeadOut, BurnPhase::Finishing] {
+        let done = quit_during(|world, job| {
+            world.on_phase = Some((phase, Box::new(move || job.quit())));
+        });
+        let skipped = Verification {
+            track_list: Check::Skipped,
+            cd_text: Check::Skipped,
+            audio: Check::Skipped,
+        };
+        assert_eq!(done.verification(), skipped, "quit in {phase:?}");
+    }
+}
+
+#[test]
+fn quitting_during_the_checks_skips_the_rest() {
+    let done = quit_during(|world, job| {
+        world.on_read_text = Some(Box::new(move || job.quit()));
+    });
+    let verification = done.verification();
+    assert_eq!(verification.track_list, Check::Passed);
+    // Not unreadable: it would have been tried again.
+    assert_eq!(verification.cd_text, Check::Skipped);
+    assert_eq!(verification.audio, Check::Skipped);
+}
+
+#[test]
+fn quitting_just_as_the_checks_begin_is_never_lost() {
+    let setup = Setup::new();
+    for _ in 0..5_000 {
+        let handle = Handle::new(first_state(&setup.request), Box::new(|_| {}));
+        let together = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                together.wait();
+                handle.quit();
+            });
+            together.wait();
+            handle.forget_late_cancel();
+        });
+        assert!(handle.is_cancelled());
+    }
+}
+
 #[test]
 fn cancelling_the_preparation_never_reaches_the_drive() {
     let setup = Setup::new();

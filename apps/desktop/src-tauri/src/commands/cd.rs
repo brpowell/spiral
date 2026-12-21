@@ -56,6 +56,12 @@ pub fn cancel_cd_burn() {
     job::cancel();
 }
 
+/// Ends the burn as soon as it can, checks included, because Spiral is about to quit.
+#[tauri::command]
+pub fn quit_cd_burn() {
+    job::quit();
+}
+
 /// The user has put back the disc that the drive pushed out after a test burn.
 #[tauri::command]
 pub fn continue_cd_burn() {

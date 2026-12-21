@@ -8,6 +8,7 @@ import {
   continueCdBurn,
   dismissCdBurn,
   getCdBurnState,
+  quitCdBurn,
   startCdBurn,
 } from "@/lib/tauri";
 import { useBackgroundTasksStore } from "@/store/useBackgroundTasksStore";
@@ -170,7 +171,7 @@ export const useCdBurnStore = create<CdBurnStoreState>((set, get) => ({
       return;
     }
     set({ quitting: true, cancelPromptOpen: false });
-    // Ignored if it's too late to stop; quitting then waits for the disc.
-    await cancelCdBurn();
+    // If it's too late to stop, the disc is finished but not checked.
+    await quitCdBurn();
   },
 }));

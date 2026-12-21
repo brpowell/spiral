@@ -11,6 +11,7 @@ import { CdBurnView } from "./CdBurnView";
 
 const tauri = vi.hoisted(() => ({
   cancelCdBurn: vi.fn(async () => {}),
+  quitCdBurn: vi.fn(async () => {}),
   continueCdBurn: vi.fn(async () => {}),
   dismissCdBurn: vi.fn(async () => {}),
 }));

@@ -5,6 +5,7 @@ import type { Track } from "@/types/track";
 const tauri = vi.hoisted(() => ({
   startCdBurn: vi.fn(),
   cancelCdBurn: vi.fn(async () => {}),
+  quitCdBurn: vi.fn(async () => {}),
   dismissCdBurn: vi.fn(async () => {}),
   getCdBurnState: vi.fn(),
   continueCdBurn: vi.fn(async () => {}),
@@ -258,9 +259,24 @@ describe("quitting", () => {
     store().openQuitPrompt();
     expect(store().quitPromptOpen).toBe(true);
     await store().resolveQuitPrompt(true);
-    expect(tauri.cancelCdBurn).toHaveBeenCalledOnce();
+    expect(tauri.quitCdBurn).toHaveBeenCalledOnce();
     expect(quitApplication).not.toHaveBeenCalled();
     store().receive(burnState({ status: "cancelled" }));
+    expect(quitApplication).toHaveBeenCalledOnce();
+  });
+
+  it("skips the checks when the disc is already being closed", async () => {
+    store().receive(
+      burnState({ canCancel: false, phase: { name: "finishing" } }),
+    );
+    store().openQuitPrompt();
+    const quit = store().resolveQuitPrompt(true);
+    // The checks begin just as the user confirms.
+    store().receive(burnState({ phase: { name: "verifying" } }));
+    await quit;
+    expect(tauri.quitCdBurn).toHaveBeenCalledOnce();
+    expect(tauri.cancelCdBurn).not.toHaveBeenCalled();
+    store().receive(burnState({ status: "finished" }));
     expect(quitApplication).toHaveBeenCalledOnce();
   });
 
@@ -269,7 +285,7 @@ describe("quitting", () => {
     store().openQuitPrompt();
     await store().resolveQuitPrompt(false);
     store().receive(burnState({ status: "finished" }));
-    expect(tauri.cancelCdBurn).not.toHaveBeenCalled();
+    expect(tauri.quitCdBurn).not.toHaveBeenCalled();
     expect(quitApplication).not.toHaveBeenCalled();
   });
 });

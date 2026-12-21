@@ -180,6 +180,8 @@ fn prepare_failure(error: PrepareError) -> BurnError {
 struct Handle {
     state: Mutex<Reported>,
     cancel: AtomicBool,
+    /// The user wants out of Spiral, so nothing that can be left out should be waited for.
+    quitting: AtomicBool,
     /// Set when the user says the disc is back.
     disc_returned: Mutex<bool>,
     changed: Condvar,
@@ -199,6 +201,7 @@ impl Handle {
                 last_report: None,
             }),
             cancel: AtomicBool::new(false),
+            quitting: AtomicBool::new(false),
             disc_returned: Mutex::new(false),
             changed: Condvar::new(),
             report,
@@ -224,7 +227,7 @@ impl Handle {
     }
 
     fn cancel(&self) {
-        self.cancel.store(true, Ordering::Relaxed);
+        self.cancel.store(true, Ordering::SeqCst);
         self.update(|state| {
             state.cancelling = state.is_active();
             true
@@ -234,7 +237,27 @@ impl Handle {
     }
 
     fn is_cancelled(&self) -> bool {
-        self.cancel.load(Ordering::Relaxed)
+        self.cancel.load(Ordering::SeqCst)
+    }
+
+    /// Like [`cancel`](Self::cancel), but one that comes too late for the burn skips the checks.
+    fn quit(&self) {
+        // First, so that `forget_late_cancel` sees it if it drops the cancel below.
+        self.quitting.store(true, Ordering::SeqCst);
+        self.cancel();
+    }
+
+    /// The disc is burned: a request to stop that came too late for that isn't about the checks,
+    /// unless the user is quitting.
+    fn forget_late_cancel(&self) {
+        self.cancel.store(false, Ordering::SeqCst);
+        if self.quitting.load(Ordering::SeqCst) {
+            self.cancel.store(true, Ordering::SeqCst);
+        }
+        self.update(|state| {
+            state.cancelling = self.is_cancelled();
+            true
+        });
     }
 
     fn disc_returned(&self) {
@@ -335,6 +358,13 @@ pub fn current() -> Option<BurnState> {
 pub fn cancel() {
     if let Some(job) = lock(&CURRENT).as_ref() {
         job.cancel();
+    }
+}
+
+/// Asks the burn to end as soon as it can because Spiral is about to quit.
+pub fn quit() {
+    if let Some(job) = lock(&CURRENT).as_ref() {
+        job.quit();
     }
 }
 
@@ -632,12 +662,7 @@ impl Job<'_> {
         text: &EncodedCdText,
         mode: BurnMode,
     ) -> Verification {
-        // A request to stop that came too late for the burn isn't about this.
-        self.handle.cancel.store(false, Ordering::Relaxed);
-        self.handle.update(|state| {
-            state.cancelling = false;
-            true
-        });
+        self.handle.forget_late_cancel();
         self.enter(BurnPhase::Verifying);
         let mut verification = Verification {
             track_list: Check::Unreadable,
@@ -693,8 +718,11 @@ impl Job<'_> {
                 None
             });
             check = check_cd_text(read.as_ref(), album, changes);
-            if matches!(check, Check::Passed | Check::Skipped) || self.handle.is_cancelled() {
+            if matches!(check, Check::Passed | Check::Skipped) {
                 break;
+            }
+            if self.handle.is_cancelled() {
+                return Check::Skipped;
             }
         }
         check

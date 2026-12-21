@@ -1810,6 +1810,11 @@ export async function cancelCdBurn(): Promise<void> {
   await invoke("cancel_cd_burn");
 }
 
+/** Ends the burn as soon as possible, checks included, so Spiral can quit. */
+export async function quitCdBurn(): Promise<void> {
+  await invoke("quit_cd_burn");
+}
+
 /** The disc is back in the drive after the test burn. */
 export async function continueCdBurn(): Promise<void> {
   await invoke("continue_cd_burn");
