@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CdBurnList } from "@/components/cd/CdBurnList/CdBurnList";
+import { CdBurnStatus } from "@/components/cd/CdBurnStatus/CdBurnStatus";
+import { CdBurnTextDialog } from "@/components/cd/CdBurnTextDialog/CdBurnTextDialog";
+import { CdBurnTrackList } from "@/components/cd/CdBurnTrackList/CdBurnTrackList";
 import { DetailArtistLink } from "@/components/DetailArtistLink/DetailArtistLink";
 import { EntityArt } from "@/components/EntityArt/EntityArt";
 import { Button } from "@/components/common/Button/Button";
@@ -24,7 +26,12 @@ import {
   mergeDiscDisplayLayers,
 } from "@/lib/cd/cdMetadata";
 import { ensureCdHeroArtValid } from "@/lib/cd/cdArt";
-import { burnTrackCount } from "@/lib/cd/burnList";
+import {
+  burnLayout,
+  burnListFits,
+  burnTrackCount,
+  CD_SECTORS_PER_SECOND,
+} from "@/lib/cd/burnList";
 import {
   discFreeSeconds,
   isAudioDisc,
@@ -43,7 +50,7 @@ import {
 } from "@/lib/cd/cdTracks";
 import { t } from "@/lib/i18n/i18n";
 import { startCdImport } from "@/lib/cd/cdImport";
-import { formatTime } from "@/lib/format/format";
+import { formatDurationNatural, formatTime } from "@/lib/format/format";
 import { setCdDetailDrive } from "@/lib/tauri";
 import {
   isAlbumInLibrary,
@@ -143,9 +150,13 @@ export function CdDetailView({ driveId, albums, artists }: CdDetailViewProps) {
   );
 
   const cdBurningAvailable = useCdBurningAvailable();
-  const burnListTrackCount = useCdBurnListStore((s) =>
-    burnTrackCount(s.groups),
+  const burnGroups = useCdBurnListStore((s) => s.groups);
+  const burnListTrackCount = burnTrackCount(burnGroups);
+  const burnTotalSeconds = useMemo(
+    () => burnLayout(burnGroups).totalSeconds,
+    [burnGroups],
   );
+  const [burnTextOpen, setBurnTextOpen] = useState(false);
   // An audio disc shows its tracks; the burn list is a toggle away.
   const [showBurnListOverAudio, setShowBurnListOverAudio] = useState(false);
 
@@ -325,10 +336,21 @@ export function CdDetailView({ driveId, albums, artists }: CdDetailViewProps) {
     ? [
         disc?.rewritable ? t("library:cd.blank.rewritable") : null,
         freeSeconds != null
-          ? t("library:cd.blank.freeTime", { time: formatTime(freeSeconds) })
+          ? t("library:cd.blank.freeTime", {
+              time: formatDurationNatural(freeSeconds),
+            })
           : null,
       ].filter(Boolean)
     : [];
+  const burnFits = burnListFits(burnTotalSeconds, disc?.freeSectors);
+  const burnFreeSeconds =
+    isBlank && disc?.freeSectors != null && disc.freeSectors > 0
+      ? disc.freeSectors / CD_SECTORS_PER_SECOND
+      : null;
+  // The writer lands in a later change; until then Burn stays disabled.
+  const writerAvailable = false;
+  const canBurn =
+    writerAvailable && isBlank && burnFits && burnListTrackCount > 0;
   const totalDuration = disc ? albumTotalDurationSecondsFromCd(disc.tracks) : 0;
   const hasTracks = disc != null && disc.tracks.length > 0;
   const checkedCount = checkedTrackIds.length;
@@ -385,8 +407,34 @@ export function CdDetailView({ driveId, albums, artists }: CdDetailViewProps) {
               {blankStats.length > 0 ? (
                 <p className="cd-detail__stats">{blankStats.join(" · ")}</p>
               ) : null}
+              {showBurnList && isBlank ? (
+                <CdBurnStatus
+                  usedSeconds={burnTotalSeconds}
+                  freeSeconds={burnFreeSeconds}
+                  writeCapabilities={disc?.writeCapabilities}
+                />
+              ) : null}
               <div className="detail-view__actions">
-                {hasTracks ? (
+                {showBurnList ? (
+                  <>
+                    {isBlank ? (
+                      <Button variant="primary" size="sm" disabled={!canBurn}>
+                        <IconDisc2 />
+                        {t("library:cd.burn.burn")}
+                      </Button>
+                    ) : null}
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={burnListTrackCount === 0}
+                      onClick={() => setBurnTextOpen(true)}
+                    >
+                      <IconPencil />
+                      {t("library:cd.burn.editCd")}
+                    </Button>
+                  </>
+                ) : null}
+                {hasTracks && !showBurnList ? (
                   <>
                     <Button
                       variant="secondary"
@@ -426,38 +474,43 @@ export function CdDetailView({ driveId, albums, artists }: CdDetailViewProps) {
                 >
                   {(close) => (
                     <>
-                      <ContextMenuItem
-                        icon={<IconPencil />}
-                        label={t("library:cd.editor.editAlbum")}
-                        disabled={
-                          disc == null || isBlank || isLoading || isEjecting
-                        }
-                        onClick={() => {
-                          close();
-                          openCdAlbumEditor(driveId);
-                        }}
-                      />
-                      <ContextMenuItem
-                        icon={<IconRefresh />}
-                        label={
-                          isFetchingMetadata
-                            ? t("library:cd.actions.fetchingMetadata")
-                            : remoteMetadata != null
-                              ? t("library:cd.actions.refetchMetadata")
-                              : t("library:cd.actions.fetchMetadata")
-                        }
-                        disabled={
-                          disc == null ||
-                          isBlank ||
-                          isLoading ||
-                          isEjecting ||
-                          isFetchingMetadata
-                        }
-                        onClick={() => {
-                          close();
-                          handleRefetchMetadata();
-                        }}
-                      />
+                      {/* A blank disc has no album to edit or look up. */}
+                      {isBlank && showBurnList ? null : (
+                        <>
+                          <ContextMenuItem
+                            icon={<IconPencil />}
+                            label={t("library:cd.editor.editAlbum")}
+                            disabled={
+                              disc == null || isBlank || isLoading || isEjecting
+                            }
+                            onClick={() => {
+                              close();
+                              openCdAlbumEditor(driveId);
+                            }}
+                          />
+                          <ContextMenuItem
+                            icon={<IconRefresh />}
+                            label={
+                              isFetchingMetadata
+                                ? t("library:cd.actions.fetchingMetadata")
+                                : remoteMetadata != null
+                                  ? t("library:cd.actions.refetchMetadata")
+                                  : t("library:cd.actions.fetchMetadata")
+                            }
+                            disabled={
+                              disc == null ||
+                              isBlank ||
+                              isLoading ||
+                              isEjecting ||
+                              isFetchingMetadata
+                            }
+                            onClick={() => {
+                              close();
+                              handleRefetchMetadata();
+                            }}
+                          />
+                        </>
+                      )}
                       {cdBurningAvailable && hasTracks ? (
                         <ContextMenuItem
                           icon={<IconDisc2 />}
@@ -488,7 +541,9 @@ export function CdDetailView({ driveId, albums, artists }: CdDetailViewProps) {
                           />
                         </>
                       ) : null}
-                      <ContextMenuSeparator />
+                      {isBlank && showBurnList ? null : (
+                        <ContextMenuSeparator />
+                      )}
                       <ContextMenuItem
                         icon={<IconEject />}
                         label={
@@ -520,16 +575,16 @@ export function CdDetailView({ driveId, albums, artists }: CdDetailViewProps) {
               {t("library:cd.status.noAudioCd")}
             </p>
           ) : showBurnList ? (
-            <CdBurnList
-              disc={disc}
-              notice={
-                isBlank
-                  ? undefined
-                  : isUnwritable
+            <>
+              {isBlank ? null : (
+                <p className="detail-view__status cd-detail__burn-notice">
+                  {isUnwritable
                     ? t("library:cd.burn.notWritable")
-                    : t("library:cd.burn.needsBlankDisc")
-              }
-            />
+                    : t("library:cd.burn.needsBlankDisc")}
+                </p>
+              )}
+              <CdBurnTrackList pageScrollRef={scrollRef} />
+            </>
           ) : isBlank ? (
             <p className="detail-view__status">
               {t("library:cd.blank.message")}
@@ -572,6 +627,13 @@ export function CdDetailView({ driveId, albums, artists }: CdDetailViewProps) {
           )}
         </div>
       </div>
+
+      {cdBurningAvailable ? (
+        <CdBurnTextDialog
+          open={burnTextOpen}
+          onClose={() => setBurnTextOpen(false)}
+        />
+      ) : null}
 
       <AlertConfirmation
         open={refetchOverrideConfirmOpen}

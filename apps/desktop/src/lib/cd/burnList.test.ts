@@ -4,14 +4,16 @@ import type { Playlist } from "@/types/playlist";
 import type { Track } from "@/types/track";
 import {
   albumBurnSource,
-  burnDropTargetFromRows,
+  burnDowngrade,
+  burnDropTargetFromOrder,
   burnGroupFromSource,
   burnGroupsFromTracks,
   burnLayout,
   burnListFits,
-  burnRowIds,
+  burnListRows,
   defaultBurnDiscText,
   moveBurnTrack,
+  movedBurnEntryId,
   playlistBurnSource,
   removeBurnTrack,
   updateBurnTrack,
@@ -183,47 +185,85 @@ describe("moving", () => {
   });
 });
 
-describe("drop targets from the dragged row order", () => {
-  it("lands after the row above", () => {
-    const groups = [album("1", "2"), album("3", "4")];
-    const rows = burnRowIds(groups);
-    expect(rows).toEqual([
-      `group:${groups[0].id}`,
-      `track:${entry(groups, "1")}`,
-      `track:${entry(groups, "2")}`,
-      `group:${groups[1].id}`,
-      `track:${entry(groups, "3")}`,
-      `track:${entry(groups, "4")}`,
-    ]);
+describe("drops from the track list's new order", () => {
+  /** The flat order after moving `trackId` to `to`. */
+  function reordered(groups: BurnGroup[], trackId: string, to: number) {
+    const order = groups.flatMap((g) => g.tracks.map((t) => t.entryId));
+    const moving = entry(groups, trackId);
+    const next = order.filter((id) => id !== moving);
+    next.splice(to, 0, moving);
+    return { order, next, moving };
+  }
 
-    // Track 1 dragged below the second group's header.
-    const moved = [rows[0], rows[2], rows[3], rows[1], rows[4], rows[5]];
-    expect(burnDropTargetFromRows(groups, moved, entry(groups, "1"))).toEqual({
+  it("finds the one entry a drag moved, either way", () => {
+    expect(movedBurnEntryId(["a", "b", "c", "d"], ["b", "c", "a", "d"])).toBe(
+      "a",
+    );
+    expect(movedBurnEntryId(["a", "b", "c", "d"], ["a", "d", "b", "c"])).toBe(
+      "d",
+    );
+    expect(movedBurnEntryId(["a", "b"], ["a", "b"])).toBeNull();
+  });
+
+  it("keeps a track in its group while it stays next to one of its own", () => {
+    const groups = [album("0"), album("1", "2", "3")];
+    // Track 3 to the top of its group: the track above is another group's.
+    const { next, moving } = reordered(groups, "3", 1);
+    expect(burnDropTargetFromOrder(groups, next, moving)).toEqual({
       groupId: groups[1].id,
       index: 0,
     });
-
-    // Track 4 dragged after track 1.
-    const after = [rows[0], rows[1], rows[5], rows[2], rows[3], rows[4]];
-    expect(burnDropTargetFromRows(groups, after, entry(groups, "4"))).toEqual({
-      groupId: groups[0].id,
-      index: 1,
-    });
   });
 
-  it("puts a track dragged to the very top before the first group", () => {
-    const groups = [album("1", "2")];
-    const rows = burnRowIds(groups);
-    const top = [rows[2], rows[0], rows[1]];
-    expect(burnDropTargetFromRows(groups, top, entry(groups, "2"))).toEqual({
+  it("lands after the track above when it leaves its group", () => {
+    const groups = [album("1", "2"), album("3", "4")];
+    // Track 1 between 3 and 4: splits the second group around it.
+    const { next, moving } = reordered(groups, "1", 2);
+    const target = burnDropTargetFromOrder(groups, next, moving)!;
+    expect(target).toEqual({ groupId: groups[1].id, index: 1 });
+    expect(shape(moveBurnTrack(groups, moving, target, ids()))).toEqual([
+      ["2"],
+      ["3"],
+      ["1"],
+      ["4"],
+    ]);
+  });
+
+  it("goes before everything at the very top", () => {
+    const groups = [album("1", "2"), album("3")];
+    const { next, moving } = reordered(groups, "3", 0);
+    expect(burnDropTargetFromOrder(groups, next, moving)).toEqual({
       groupId: groups[0].id,
       index: 0,
     });
   });
+});
 
-  it("gives a lone track no header row", () => {
-    const groups = [album("1")];
-    expect(burnRowIds(groups)).toEqual([`track:${entry(groups, "1")}`]);
+describe("track list rows", () => {
+  it("numbers entries as on the disc and shows their CD-Text", () => {
+    const groups = [album("1", "2"), album("3")];
+    const edited = updateBurnTrack(groups, entry(groups, "3"), {
+      cdTextTitle: "Renamed",
+    });
+    const rows = burnListRows(edited);
+    expect(rows.map((row) => [row.id, row.trackNumber, row.title])).toEqual([
+      [entry(groups, "1"), 1, "Song 1"],
+      [entry(groups, "2"), 2, "Song 2"],
+      [entry(groups, "3"), 3, "Renamed"],
+    ]);
+  });
+});
+
+describe("drive downgrades", () => {
+  it("drops only what the drive can't do", () => {
+    expect(burnDowngrade(undefined)).toBe("none");
+    expect(burnDowngrade({ sessionAtOnce: true, cdText: true })).toBe("none");
+    expect(burnDowngrade({ sessionAtOnce: true, cdText: false })).toBe(
+      "noCdText",
+    );
+    expect(burnDowngrade({ sessionAtOnce: false, cdText: true })).toBe(
+      "trackAtOnce",
+    );
   });
 });
 

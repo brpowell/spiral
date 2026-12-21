@@ -26,7 +26,7 @@ interface CdBurnListState {
   addGroup: (source: BurnGroupSource) => void;
   /** Add tracks one group each. */
   addTracks: (tracks: Track[]) => void;
-  removeTrack: (entryId: string) => void;
+  removeTracks: (entryIds: readonly string[]) => void;
   moveTrack: (entryId: string, target: BurnDropTarget) => void;
   setTrackCdText: (
     entryId: string,
@@ -59,8 +59,10 @@ export const useCdBurnListStore = create<CdBurnListState>()(
         }));
       },
 
-      removeTrack: (entryId) =>
-        set((state) => ({ groups: removeBurnTrack(state.groups, entryId) })),
+      removeTracks: (entryIds) =>
+        set((state) => ({
+          groups: entryIds.reduce(removeBurnTrack, state.groups),
+        })),
 
       moveTrack: (entryId, target) =>
         set((state) => ({

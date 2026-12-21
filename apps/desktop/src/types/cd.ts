@@ -22,6 +22,13 @@ export interface CdTrack {
  */
 export type CdDiscState = "audio" | "blank" | "written" | "notWritable";
 
+/** The write modes a drive offers for the inserted blank disc. */
+export interface CdWriteCapabilities {
+  /** Session-at-once: needed for gapless groups. */
+  sessionAtOnce: boolean;
+  cdText: boolean;
+}
+
 export interface CdDisc {
   driveId: string;
   /** Omitted on discs built in the frontend (e.g. from playback), which are always audio. */
@@ -30,6 +37,8 @@ export interface CdDisc {
   freeSectors?: number | null;
   /** CD-RW or other erasable media. */
   rewritable?: boolean;
+  /** What the drive can write to this disc; absent until the writer asks it. */
+  writeCapabilities?: CdWriteCapabilities | null;
   discId?: string | null;
   album?: string | null;
   artist?: string | null;

@@ -71,12 +71,12 @@ describe("useCdBurnListStore", () => {
     expect(shape()).toEqual([["2"], ["1"], ["4"], ["3"]]);
   });
 
-  it("removes a track", () => {
+  it("removes tracks", () => {
     const store = useCdBurnListStore.getState();
     store.addTracks([track("1"), track("2")]);
-    store.removeTrack(
+    store.removeTracks([
       useCdBurnListStore.getState().groups[0].tracks[0].entryId,
-    );
+    ]);
     expect(shape()).toEqual([["2"]]);
   });
 

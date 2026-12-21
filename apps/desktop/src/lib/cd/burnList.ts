@@ -1,4 +1,5 @@
 import type { Album } from "@/types/album";
+import type { CdWriteCapabilities } from "@/types/cd";
 import type { Playlist } from "@/types/playlist";
 import type { Track } from "@/types/track";
 
@@ -224,53 +225,86 @@ export function moveBurnTrack(
   });
 }
 
-/** One row in the flat list the burn view sorts: a group header or a track. */
-export type BurnRowId = `group:${string}` | `track:${string}`;
-
-export function burnGroupRowId(groupId: string): BurnRowId {
-  return `group:${groupId}`;
-}
-
-export function burnTrackRowId(entryId: string): BurnRowId {
-  return `track:${entryId}`;
-}
-
-/** Groups of two or more tracks get a header row; a lone track doesn't. */
-export function burnGroupHasHeader(group: BurnGroup): boolean {
-  return group.tracks.length > 1;
-}
-
-/** The rows the burn view shows, in order. */
-export function burnRowIds(groups: BurnGroup[]): BurnRowId[] {
-  return groups.flatMap((group) => [
-    ...(burnGroupHasHeader(group) ? [burnGroupRowId(group.id)] : []),
-    ...group.tracks.map((track) => burnTrackRowId(track.entryId)),
-  ]);
+/** Which entry a single drag moved, from the order before and after it. */
+export function movedBurnEntryId(
+  before: readonly string[],
+  after: readonly string[],
+): string | null {
+  if (before.length !== after.length) return null;
+  let first = 0;
+  while (first < before.length && before[first] === after[first]) first++;
+  if (first === before.length) return null;
+  let last = before.length - 1;
+  while (last > first && before[last] === after[last]) last--;
+  // Moved down: the first changed slot's old entry now sits at the end.
+  if (after[last] === before[first]) return before[first];
+  // Moved up: the last changed slot's old entry now sits at the start.
+  if (after[first] === before[last]) return before[last];
+  return null;
 }
 
 /**
- * Where a track lands after a drag, from the row order the drag left: right
- * after the row above it. At the very top it goes before the first group.
+ * Where a track lands after a drag, from the flat order the drag left.
+ * Next to a neighbour from its own group it stays in the group, only moved.
+ * Anywhere else it lands right after the track above it (splitting that
+ * track's group if it's mid-group), or before everything at the very top.
  */
-export function burnDropTargetFromRows(
+export function burnDropTargetFromOrder(
   groups: BurnGroup[],
-  rows: BurnRowId[],
+  order: readonly string[],
   entryId: string,
 ): BurnDropTarget | null {
-  const at = rows.indexOf(burnTrackRowId(entryId));
-  if (at < 0 || groups.length === 0) return null;
-  const above = at > 0 ? rows[at - 1] : null;
-  if (above == null) return { groupId: groups[0].id, index: 0 };
-  if (above.startsWith("group:")) {
-    return { groupId: above.slice("group:".length), index: 0 };
+  const at = order.indexOf(entryId);
+  const source = findTrack(groups, entryId);
+  if (at < 0 || !source || groups.length === 0) return null;
+  const sourceGroup = groups[source.groupIndex];
+  const above = at > 0 ? findTrack(groups, order[at - 1]) : null;
+  const below = at < order.length - 1 ? findTrack(groups, order[at + 1]) : null;
+
+  if (above?.groupIndex === source.groupIndex) {
+    return { groupId: sourceGroup.id, index: above.trackIndex + 1 };
   }
-  const aboveEntryId = above.slice("track:".length);
-  const found = findTrack(groups, aboveEntryId);
-  if (!found) return null;
+  if (below?.groupIndex === source.groupIndex) {
+    return { groupId: sourceGroup.id, index: below.trackIndex };
+  }
+  if (!above) return { groupId: groups[0].id, index: 0 };
   return {
-    groupId: groups[found.groupIndex].id,
-    index: found.trackIndex + 1,
+    groupId: groups[above.groupIndex].id,
+    index: above.trackIndex + 1,
   };
+}
+
+/** The burn list as track-list rows: one per entry, numbered as on the disc. */
+export function burnListRows(groups: BurnGroup[]): Track[] {
+  let number = 0;
+  return groups.flatMap((group) =>
+    group.tracks.map((track) => {
+      number++;
+      return {
+        id: track.entryId,
+        title: burnTrackTitle(track),
+        artist: burnTrackPerformer(track),
+        album: track.album,
+        albumArtist: track.albumArtist,
+        trackNumber: number,
+        totalTracks: null,
+        discNumber: null,
+        totalDiscs: null,
+        year: null,
+        genre: null,
+        durationSeconds: track.durationSeconds,
+        sampleRate: null,
+        bitrate: null,
+        codec: null,
+        filePath: track.filePath,
+        artPath: null,
+        dateAdded: "",
+        playCount: 0,
+        lastPlayedAt: null,
+        rating: 0,
+      } satisfies Track;
+    }),
+  );
 }
 
 export function updateBurnTrack(
@@ -379,4 +413,17 @@ export function playlistBurnSource(
   tracks: Track[],
 ): BurnGroupSource {
   return { kind: "playlist", title: playlist.title, performer: null, tracks };
+}
+
+/** What a burn has to give up on this drive, from what the drive reports. */
+export type BurnDowngrade = "none" | "noCdText" | "trackAtOnce";
+
+/** Nothing until the drive has been asked; the writer fills this in. */
+export function burnDowngrade(
+  capabilities: CdWriteCapabilities | null | undefined,
+): BurnDowngrade {
+  if (!capabilities) return "none";
+  if (!capabilities.sessionAtOnce) return "trackAtOnce";
+  if (!capabilities.cdText) return "noCdText";
+  return "none";
 }
