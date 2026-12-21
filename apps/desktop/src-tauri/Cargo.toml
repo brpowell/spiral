@@ -105,6 +105,8 @@ tokio = { version = "1", features = ["macros", "net", "rt", "rt-multi-thread", "
 # The host's listeners: an IPv4 and an IPv6 socket, served as one.
 socket2 = "0.6"
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+# Resamples non-44.1 kHz sources when preparing audio for a CD burn.
+rubato = "5"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"

@@ -5,7 +5,7 @@ each distinct license text once, with the packages that use it and their
 copyright notices. The same information is shown in the app under
 About Spiral -> Licenses.
 
-Generated: 2026-12-20T22:58:44.143Z
+Generated: 2026-12-21T00:06:29.368Z
 
 Source code
 -----------
@@ -164,7 +164,7 @@ vfile-message@4.0.3 — MIT
 zustand@5.0.13 — MIT
 zwitch@2.0.4 — MIT
 
-=== Cargo (669) ===
+=== Cargo (683) ===
 
 adler2@2.0.1 — 0BSD OR MIT OR Apache-2.0
 ahash@0.8.12 — MIT OR Apache-2.0
@@ -194,6 +194,10 @@ async-trait@0.1.92 — MIT OR Apache-2.0
 atk@0.18.2 — MIT
 atk-sys@0.18.2 — MIT
 atomic-waker@1.1.2 — Apache-2.0 OR MIT
+audio-codec-algorithms@0.8.1 — 0BSD OR Apache-2.0
+audioadapter@5.0.0 — MIT OR Apache-2.0
+audioadapter-buffers@5.2.0 — MIT OR Apache-2.0
+audioadapter-sample@5.2.0 — MIT OR Apache-2.0
 autocfg@1.5.1 — Apache-2.0 OR MIT
 autotools@0.2.7 — MIT
 axum@0.8.9 — MIT
@@ -456,8 +460,10 @@ nix@0.31.3 — MIT
 notify@6.1.1 — CC0-1.0
 num_enum@0.7.6 — BSD-3-Clause OR MIT OR Apache-2.0
 num_enum_derive@0.7.6 — BSD-3-Clause OR MIT OR Apache-2.0
+num-complex@0.4.6 — MIT OR Apache-2.0
 num-conv@0.2.2 — MIT OR Apache-2.0
 num-derive@0.4.2 — MIT OR Apache-2.0
+num-integer@0.1.47 — MIT OR Apache-2.0
 num-traits@0.2.19 — MIT OR Apache-2.0
 objc@0.2.7 — MIT
 objc2@0.6.4 — MIT
@@ -518,6 +524,7 @@ potential_utf@0.1.6 — Unicode-3.0
 powerfmt@0.2.0 — MIT OR Apache-2.0
 ppv-lite86@0.2.21 — MIT OR Apache-2.0
 precomputed-hash@0.1.1 — MIT
+primal-check@0.3.4 — MIT OR Apache-2.0
 proc-macro-crate@1.3.1 — MIT OR Apache-2.0
 proc-macro-crate@2.0.2 — MIT OR Apache-2.0
 proc-macro-crate@3.5.0 — MIT OR Apache-2.0
@@ -536,6 +543,7 @@ rand_chacha@0.9.0 — MIT OR Apache-2.0
 rand_core@0.9.5 — MIT OR Apache-2.0
 raw-window-handle@0.6.2 — MIT OR Apache-2.0 OR Zlib
 rcgen@0.14.10 — MIT OR Apache-2.0
+realfft@3.5.1 — MIT
 redox_syscall@0.5.18 — MIT
 redox_users@0.5.2 — MIT
 regex@1.13.1 — MIT OR Apache-2.0
@@ -547,10 +555,12 @@ rfd@0.15.4 — MIT
 rfd@0.16.0 — MIT
 ring@0.17.14 — Apache-2.0 AND ISC
 rtrb@0.3.5 — MIT OR Apache-2.0
+rubato@5.1.1 — MIT OR Apache-2.0
 rusqlite@0.32.1 — MIT
 rust-ini@0.21.3 — MIT
 rustc_version@0.4.1 — MIT OR Apache-2.0
 rustc-hash@2.1.3 — Apache-2.0 OR MIT
+rustfft@6.4.1 — MIT OR Apache-2.0
 rustix@1.1.6 — Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT
 rustls@0.23.46 — Apache-2.0 OR ISC OR MIT
 rustls-native-certs@0.8.4 — Apache-2.0 OR ISC OR MIT
@@ -604,6 +614,7 @@ soup3-sys@0.5.0 — MIT
 souvlaki@0.8.3 — MIT
 stable_deref_trait@1.2.1 — MIT OR Apache-2.0
 static_vcruntime@3.0.0 — MIT OR Apache-2.0 OR Zlib
+strength_reduce@0.2.4 — MIT OR Apache-2.0
 string_cache@0.9.0 — MIT OR Apache-2.0
 string_cache_codegen@0.6.1 — MIT OR Apache-2.0
 strsim@0.11.1 — MIT
@@ -686,6 +697,7 @@ tower-service@0.3.3 — MIT
 tracing@0.1.44 — MIT
 tracing-attributes@0.1.31 — MIT
 tracing-core@0.1.36 — MIT
+transpose@0.2.3 — MIT OR Apache-2.0
 trash@5.2.9 — MIT
 try-lock@0.2.5 — MIT
 tungstenite@0.29.0 — MIT OR Apache-2.0
@@ -707,6 +719,7 @@ uuid@1.26.0 — Apache-2.0 OR MIT
 vcpkg@0.2.15 — MIT/Apache-2.0
 version_check@0.9.5 — MIT/Apache-2.0
 version-compare@0.2.1 — MIT
+visibility@0.1.1 — Zlib OR MIT OR Apache-2.0
 vswhom@0.1.0 — MIT
 vswhom-sys@0.1.3 — MIT
 walkdir@2.5.0 — Unlicense/MIT
@@ -739,6 +752,7 @@ winapi-i686-pc-windows-gnu@0.4.0 — MIT/Apache-2.0
 winapi-util@0.1.11 — Unlicense OR MIT
 winapi-x86_64-pc-windows-gnu@0.4.0 — MIT/Apache-2.0
 window-vibrancy@0.8.1 — Apache-2.0 OR MIT
+windowfunctions@0.1.1 — MIT
 windows@0.44.0 — MIT OR Apache-2.0
 windows@0.61.3 — MIT OR Apache-2.0
 windows@0.62.2 — MIT OR Apache-2.0
@@ -840,7 +854,7 @@ License texts
 -------------
 
 ==============================================================================
-MIT License — used by 729 packages
+MIT License — used by 742 packages
 ==============================================================================
 
 adler2@2.0.1 (cargo)
@@ -896,6 +910,12 @@ atk-sys@0.18.2 (cargo)
     Authors (from package metadata): The gtk-rs Project Developers
 atomic-waker@1.1.2 (cargo)
     Authors (from package metadata): Stjepan Glavina, Contributors to futures-rs
+audioadapter@5.0.0 (cargo)
+    Copyright (c) 2026 Henrik Enquist
+audioadapter-buffers@5.2.0 (cargo)
+    Copyright (c) 2026 Henrik Enquist
+audioadapter-sample@5.2.0 (cargo)
+    Copyright (c) 2026 Henrik Enquist
 autocfg@1.5.1 (cargo)
     Copyright (c) 2018 Josh Stone
 autotools@0.2.7 (cargo)
@@ -1377,9 +1397,13 @@ num_enum@0.7.6 (cargo)
     Authors (from package metadata): Daniel Wagner-Hall, Daniel Henry-Mantilla, Vincent Esche
 num_enum_derive@0.7.6 (cargo)
     Authors (from package metadata): Daniel Wagner-Hall, Daniel Henry-Mantilla, Vincent Esche
+num-complex@0.4.6 (cargo)
+    Copyright (c) 2014 The Rust Project Developers
 num-conv@0.2.2 (cargo)
     Copyright (c) Jacob Pratt
 num-derive@0.4.2 (cargo)
+    Copyright (c) 2014 The Rust Project Developers
+num-integer@0.1.47 (cargo)
     Copyright (c) 2014 The Rust Project Developers
 num-traits@0.2.19 (cargo)
     Copyright (c) 2014 The Rust Project Developers
@@ -1494,6 +1518,8 @@ ppv-lite86@0.2.21 (cargo)
     Copyright (c) 2019 The CryptoCorrosion Contributors
 precomputed-hash@0.1.1 (cargo)
     Copyright (c) 2017 Emilio Cobos Álvarez
+primal-check@0.3.4 (cargo)
+    Copyright (c) 2014 Huon Wilson
 proc-macro-crate@1.3.1 (cargo)
     Authors (from package metadata): Bastian Köcher
 proc-macro-crate@2.0.2 (cargo)
@@ -1529,6 +1555,8 @@ rand_core@0.9.5 (cargo)
     Copyright (c) 2014 The Rust Project Developers
 raw-window-handle@0.6.2 (cargo)
     Copyright (c) 2019 Osspial
+realfft@3.5.1 (cargo)
+    Copyright (c) 2020 Henrik Enquist and RealFFT contributors
 redox_syscall@0.5.18 (cargo)
     Copyright (c) 2017 Redox OS Developers
 redox_users@0.5.2 (cargo)
@@ -1549,6 +1577,8 @@ rfd@0.16.0 (cargo)
     Copyright (c) 2022 Bartłomiej Maryńczak
 rtrb@0.3.5 (cargo)
     Authors (from package metadata): Stjepan Glavina, Matthias Geier
+rubato@5.1.1 (cargo)
+    Copyright (c) 2020 Henrik Enquist
 rusqlite@0.32.1 (cargo)
     Copyright (c) 2014-2021 The rusqlite developers
 rust-ini@0.21.3 (cargo)
@@ -1557,6 +1587,8 @@ rustc_version@0.4.1 (cargo)
     Copyright (c) 2016 The Rust Project Developers
 rustc-hash@2.1.3 (cargo)
     Authors (from package metadata): The Rust Project Developers
+rustfft@6.4.1 (cargo)
+    Copyright (c) 2015 The RustFFT Developers
 rustix@1.1.6 (cargo)
     Authors (from package metadata): Dan Gohman, Jakub Konka
 rustls@0.23.46 (cargo)
@@ -1658,6 +1690,8 @@ souvlaki@0.8.3 (cargo)
     Copyright (c) 2021 Aldo Acevedo
 stable_deref_trait@1.2.1 (cargo)
     Copyright (c) 2017 Robert Grosse
+strength_reduce@0.2.4 (cargo)
+    Copyright (c) 2015 The RustFFT Developers
 string_cache@0.9.0 (cargo)
     Copyright (c) 2012-2013 Mozilla Foundation
 string_cache_codegen@0.6.1 (cargo)
@@ -1791,6 +1825,8 @@ tracing-attributes@0.1.31 (cargo)
     Copyright (c) 2019 Tokio Contributors
 tracing-core@0.1.36 (cargo)
     Copyright (c) 2019 Tokio Contributors
+transpose@0.2.3 (cargo)
+    Copyright (c) 2022 The transpose Developers
 trash@5.2.9 (cargo)
     Copyright 2019 Artúr Barnabás Kovács
 try-lock@0.2.5 (cargo)
@@ -1833,6 +1869,8 @@ version_check@0.9.5 (cargo)
     Copyright (c) 2017-2018 Sergio Benitez
 version-compare@0.2.1 (cargo)
     Copyright (c) 2017 Tim Visée
+visibility@0.1.1 (cargo)
+    Copyright (c) 2024 Daniel Henry-Mantilla
 vswhom@0.1.0 (cargo)
     Copyright (c) 2019 nabijaczleweli
 vswhom-sys@0.1.3 (cargo)
@@ -1896,6 +1934,8 @@ winapi-x86_64-pc-windows-gnu@0.4.0 (cargo)
     Authors (from package metadata): Peter Atashian
 window-vibrancy@0.8.1 (cargo)
     Copyright (c) 2020-2022 Tauri Programme within The Commons Conservancy
+windowfunctions@0.1.1 (cargo)
+    Copyright (c) 2025 Henrik Enquist
 windows@0.44.0 (cargo)
     Copyright (c) Microsoft Corporation.
 windows@0.61.3 (cargo)
@@ -2367,7 +2407,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-Apache License 2.0 — used by 397 packages
+Apache License 2.0 — used by 409 packages
 ==============================================================================
 
 adler2@2.0.1 (cargo)
@@ -2411,6 +2451,14 @@ async-task@4.7.1 (cargo)
 async-trait@0.1.92 (cargo)
     (c) You must retain, in the Source form of any Derivative Works
 atomic-waker@1.1.2 (cargo)
+    (c) You must retain, in the Source form of any Derivative Works
+audio-codec-algorithms@0.8.1 (cargo)
+    (c) You must retain, in the Source form of any Derivative Works
+audioadapter@5.0.0 (cargo)
+    (c) You must retain, in the Source form of any Derivative Works
+audioadapter-buffers@5.2.0 (cargo)
+    (c) You must retain, in the Source form of any Derivative Works
+audioadapter-sample@5.2.0 (cargo)
     (c) You must retain, in the Source form of any Derivative Works
 autocfg@1.5.1 (cargo)
     (c) You must retain, in the Source form of any Derivative Works
@@ -2723,9 +2771,13 @@ num_enum@0.7.6 (cargo)
     (c) You must retain, in the Source form of any Derivative Works
 num_enum_derive@0.7.6 (cargo)
     (c) You must retain, in the Source form of any Derivative Works
+num-complex@0.4.6 (cargo)
+    (c) You must retain, in the Source form of any Derivative Works
 num-conv@0.2.2 (cargo)
     (c) You must retain, in the Source form of any Derivative Works
 num-derive@0.4.2 (cargo)
+    (c) You must retain, in the Source form of any Derivative Works
+num-integer@0.1.47 (cargo)
     (c) You must retain, in the Source form of any Derivative Works
 num-traits@0.2.19 (cargo)
     (c) You must retain, in the Source form of any Derivative Works
@@ -2769,6 +2821,8 @@ powerfmt@0.2.0 (cargo)
 ppv-lite86@0.2.21 (cargo)
     (c) You must retain, in the Source form of any Derivative Works
     Copyright 2019 The CryptoCorrosion Contributors
+primal-check@0.3.4 (cargo)
+    (c) You must retain, in the Source form of any Derivative Works
 proc-macro-crate@1.3.1 (cargo)
     (c) You must retain, in the Source form of any Derivative Works
 proc-macro-crate@2.0.2 (cargo)
@@ -2818,9 +2872,13 @@ ring@0.17.14 (cargo)
     Copyright 2015 The Chromium Authors. All rights reserved.
 rtrb@0.3.5 (cargo)
     (c) You must retain, in the Source form of any Derivative Works
+rubato@5.1.1 (cargo)
+    (c) You must retain, in the Source form of any Derivative Works
 rustc_version@0.4.1 (cargo)
     (c) You must retain, in the Source form of any Derivative Works
 rustc-hash@2.1.3 (cargo)
+    (c) You must retain, in the Source form of any Derivative Works
+rustfft@6.4.1 (cargo)
     (c) You must retain, in the Source form of any Derivative Works
 rustix@1.1.6 (cargo)
     (c) You must retain, in the Source form of any Derivative Works
@@ -2899,6 +2957,8 @@ softbuffer@0.4.8 (cargo)
     (c) You must retain, in the Source form of any Derivative Works
     Copyright 2022 Kirill Chibisov
 stable_deref_trait@1.2.1 (cargo)
+    (c) You must retain, in the Source form of any Derivative Works
+strength_reduce@0.2.4 (cargo)
     (c) You must retain, in the Source form of any Derivative Works
 string_cache@0.9.0 (cargo)
     (c) You must retain, in the Source form of any Derivative Works
@@ -3005,6 +3065,9 @@ toml_parser@1.1.3+spec-1.1.0 (cargo)
     (c) You must retain, in the Source form of any Derivative Works
 toml_writer@1.1.2+spec-1.1.0 (cargo)
     (c) You must retain, in the Source form of any Derivative Works
+transpose@0.2.3 (cargo)
+    (c) You must retain, in the Source form of any Derivative Works
+    Copyright 2022 The transpose developers
 tungstenite@0.29.0 (cargo)
     (c) You must retain, in the Source form of any Derivative Works
 typed-path@0.12.4 (cargo)
@@ -3034,6 +3097,9 @@ vcpkg@0.2.15 (cargo)
     (c) You must retain, in the Source form of any Derivative Works
 version_check@0.9.5 (cargo)
     (c) You must retain, in the Source form of any Derivative Works
+visibility@0.1.1 (cargo)
+    (c) You must retain, in the Source form of any Derivative Works
+    Copyright 2024 Daniel Henry-Mantilla
 wasi@0.11.1+wasi-snapshot-preview1 (cargo)
     (c) You must retain, in the Source form of any Derivative Works
 wasip2@1.0.4+wasi-0.2.12 (cargo)
@@ -3985,7 +4051,7 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
   defined by the Mozilla Public License, v. 2.0.
 
 ==============================================================================
-zlib License — used by 11 packages
+zlib License — used by 12 packages
 ==============================================================================
 
 bytemuck@1.25.2 (cargo)
@@ -4010,6 +4076,8 @@ tinyvec@1.12.0 (cargo)
     Copyright (c) 2019 Daniel "Lokathor" Gee.
 tinyvec_macros@0.1.1 (cargo)
     (C) 2020 Tomasz "Soveu" Marx
+visibility@0.1.1 (cargo)
+    (C) 2024 Daniel Henry-Mantilla
 zlib-rs@0.6.7 (cargo)
     (C) 2024 Trifecta Tech Foundation
 zune-core@0.5.3 (cargo)
@@ -4152,6 +4220,30 @@ ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 OTHER DEALINGS IN THE SOFTWARE.
 
 For more information, please refer to <http://unlicense.org/>
+
+==============================================================================
+BSD Zero Clause License — used by 3 packages
+==============================================================================
+
+adler2@2.0.1 (cargo)
+    Copyright (C) Jonas Schievink <jonasschievink@gmail.com>
+audio-codec-algorithms@0.8.1 (cargo)
+    Copyright (c) 2024-2025 The Contributors of Audio Codec Algorithms
+tslib@2.8.1 (npm)
+    Copyright (c) Microsoft Corporation.
+
+------------------------------------------------------------------------------
+
+Permission to use, copy, modify, and/or distribute this software for
+any purpose with or without fee is hereby granted.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN
+AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT
+OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 ==============================================================================
 Creative Commons CC0 1.0 — used by 3 packages
@@ -4508,28 +4600,6 @@ SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
 CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-
-==============================================================================
-BSD Zero Clause License — used by 2 packages
-==============================================================================
-
-adler2@2.0.1 (cargo)
-    Copyright (C) Jonas Schievink <jonasschievink@gmail.com>
-tslib@2.8.1 (npm)
-    Copyright (c) Microsoft Corporation.
-
-------------------------------------------------------------------------------
-
-Permission to use, copy, modify, and/or distribute this software for
-any purpose with or without fee is hereby granted.
-
-THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
-WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
-MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
-ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
-WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN
-AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT
-OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 ==============================================================================
 GNU Lesser General Public License — used by 2 packages

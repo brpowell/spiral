@@ -80,6 +80,9 @@ pub struct StreamingDecoder {
     /// Why the stream ended early: reading the file failed (see
     /// [`StreamingDecoder::take_read_error`]), as opposed to reaching its end.
     read_error: Option<String>,
+    /// Bit depth of the source's integer PCM, or `None` for lossy codecs, whose decoded
+    /// samples have no fixed depth. See [`StreamingDecoder::source_bits_per_sample`].
+    source_bits_per_sample: Option<u32>,
 }
 
 impl StreamingDecoder {
@@ -128,6 +131,7 @@ impl StreamingDecoder {
             samples_emitted: 0,
             aac_trim: None,
             read_error: None,
+            source_bits_per_sample: Some(16),
         })
     }
 
@@ -191,6 +195,11 @@ impl StreamingDecoder {
             None
         };
 
+        let source_bits_per_sample = if is_lossy_codec(codec) {
+            None
+        } else {
+            track.codec_params.bits_per_sample
+        };
         let codec_params = track.codec_params.clone();
         let channel_layout = track.codec_params.channels;
 
@@ -270,6 +279,7 @@ impl StreamingDecoder {
             samples_emitted: 0,
             aac_trim,
             read_error: None,
+            source_bits_per_sample,
         })
     }
 
@@ -291,6 +301,13 @@ impl StreamingDecoder {
             | Backend::Opus { channels, .. }
             | Backend::PcmBuffer { channels, .. } => *channels as u16,
         }
+    }
+
+    /// Bit depth of the source's integer PCM (FLAC, ALAC, WAV and other PCM), or `None`
+    /// for lossy codecs. A 16-bit (or shallower) source at 44.1 kHz converts to CD audio
+    /// bit for bit; anything else needs requantizing.
+    pub fn source_bits_per_sample(&self) -> Option<u32> {
+        self.source_bits_per_sample
     }
 
     pub fn position_seconds(&self) -> f64 {
@@ -613,6 +630,21 @@ fn pop_pending(backend: &mut Backend) -> Option<f32> {
         Backend::Symphonia { pending, .. } | Backend::Opus { pending, .. } => pending.pop_front(),
         Backend::PcmBuffer { .. } => None,
     }
+}
+
+fn is_lossy_codec(codec: symphonia::core::codecs::CodecType) -> bool {
+    use symphonia::core::codecs::{
+        CODEC_TYPE_MP1, CODEC_TYPE_MP2, CODEC_TYPE_MP3, CODEC_TYPE_VORBIS,
+    };
+    [
+        CODEC_TYPE_AAC,
+        CODEC_TYPE_MP1,
+        CODEC_TYPE_MP2,
+        CODEC_TYPE_MP3,
+        CODEC_TYPE_OPUS,
+        CODEC_TYPE_VORBIS,
+    ]
+    .contains(&codec)
 }
 
 fn output_channels_for_track(
