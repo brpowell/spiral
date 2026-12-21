@@ -102,6 +102,10 @@ mod viz_worker_csp;
 mod vorbis_container;
 mod wikimedia_http;
 pub mod wms_import;
+
+/// Behind the `cd_burn` developer tool.
+#[cfg(all(feature = "dev-bins", target_os = "macos"))]
+pub use cd::burn::dev_tool as cd_burn_tool;
 mod zip_import;
 
 /// Outbound HTTP User-Agent. Version tracks Cargo.toml; contact is the product site.

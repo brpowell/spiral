@@ -42,6 +42,11 @@ name = "skin_convert_compare"
 path = "src/dev-bin/skin_convert_compare.rs"
 required-features = ["dev-bins"]
 
+[[bin]]
+name = "cd_burn"
+path = "src/dev-bin/cd_burn.rs"
+required-features = ["dev-bins"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
@@ -112,7 +117,7 @@ rubato = "5"
 block2 = "0.6"
 objc2 = { version = "0.6", features = ["exception"] }
 objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSOpenPanel", "NSWorkspace", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSWindow", "NSResponder"] }
-objc2-foundation = { version = "0.3", features = ["NSArray", "block2", "NSData", "NSDictionary", "NSNotification", "NSOperation", "NSString", "NSURL"] }
+objc2-foundation = { version = "0.3", features = ["NSArray", "block2", "NSData", "NSDictionary", "NSNotification", "NSOperation", "NSProcessInfo", "NSString", "NSURL"] }
 objc2-web-kit = { version = "0.3", default-features = false, features = ["WKWebViewConfiguration", "WKWebView", "WKContentWorld", "WKFrameInfo", "WKSnapshotConfiguration", "block2", "objc2-app-kit"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]

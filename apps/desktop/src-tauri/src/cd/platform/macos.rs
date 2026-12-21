@@ -1,14 +1,18 @@
 use super::disc_recording;
 use super::disc_state::DiscContents;
 use super::session::{
-    any_cached_disc_present, begin_phase, cached_has_audio_cd_for_drive, cached_volume_path,
-    drive_had_successful_read, invalidate_all_presence_cache, invalidate_presence_cache,
-    is_any_drive_busy, is_read_in_progress, mark_drive_read_success, prune_missing_drives,
-    remove_drive, should_defer_user_disc_read, update_status_cache, DriveSessionPhase,
-    PRESENCE_CACHE_TTL,
+    any_cached_disc_present, begin_phase, burning_drives, cached_has_audio_cd_for_drive,
+    cached_volume_path, drive_had_successful_read, invalidate_all_presence_cache,
+    invalidate_presence_cache, is_any_drive_busy, is_burning, is_read_in_progress,
+    mark_drive_read_success, prune_missing_drives, remove_drive, should_defer_user_disc_read,
+    update_status_cache, DriveSessionPhase, PRESENCE_CACHE_TTL,
 };
 
-use crate::cd::types::{CdDisc, CdDiscCdText, CdDrive, CdTrackTitle};
+use crate::cd::burn::drive::query_drive;
+use crate::cd::gate::cd_burning_available;
+use crate::cd::types::{
+    CdDisc, CdDiscCdText, CdDiscState, CdDrive, CdTrackTitle, CdWriteCapabilities,
+};
 use std::collections::HashMap;
 use std::process::Command;
 use std::sync::Mutex;
@@ -243,27 +247,34 @@ fn parse_cdtext(cdtext: &str) -> (Option<String>, Option<String>, HashMap<u32, S
     (album, artist, track_titles)
 }
 
-fn drives_from_list(devices: &[(String, String)]) -> Vec<CdDrive> {
-    devices
+/// The drives DiscRecording lists, plus those it can't see because we are burning with them.
+fn drives_from_list(devices: &[(String, String)], burning: Vec<CdDrive>) -> Vec<CdDrive> {
+    let mut drives: Vec<CdDrive> = devices
         .iter()
         .map(|(id, name)| CdDrive {
             id: id.clone(),
             name: name.clone(),
             has_disc: false,
         })
-        .collect()
+        .collect();
+    for drive in burning {
+        if !drives.iter().any(|listed| listed.id == drive.id) {
+            drives.push(drive);
+        }
+    }
+    drives
 }
 
 /// Enumerate optical drives without touching the disc (fast — no drive spin-up).
 pub fn list_drives() -> Result<Vec<CdDrive>, String> {
     let devices = with_drive_lock(|| disc_recording::list_devices())?;
-    Ok(drives_from_list(&devices))
+    Ok(drives_from_list(&devices, burning_drives()))
 }
 
 /// Fast drive list for the background monitor — yields if the drive lock is busy.
 pub fn list_drives_try() -> Option<Result<Vec<CdDrive>, String>> {
     let devices = try_with_drive_lock(|| disc_recording::list_devices())?;
-    Some(Ok(drives_from_list(&devices)))
+    Some(Ok(drives_from_list(&devices, burning_drives())))
 }
 
 fn cached_probe_presence(drive_id: &str) -> Option<bool> {
@@ -275,6 +286,10 @@ fn cached_probe_presence(drive_id: &str) -> Option<bool> {
 
 /// Resolve a cached presence value, clearing stale positives when the device is gone.
 fn resolve_cached_presence(drive_id: &str) -> Option<bool> {
+    // The writer owns the drive, and the system doesn't list it meanwhile.
+    if is_burning(drive_id) {
+        return Some(true);
+    }
     let cached = cached_probe_presence(drive_id)?;
     if !cached {
         return Some(false);
@@ -366,6 +381,10 @@ fn read_disc_contents_user(drive_id: &str) -> Result<DiscContents, String> {
 }
 
 pub fn eject_disc(drive_id: &str) -> Result<(), String> {
+    // Not listed while burning, so the check below would give the wrong reason.
+    if is_burning(drive_id) {
+        return Err("The drive is busy burning a disc".into());
+    }
     // Only drives DiscRecording lists are optical; anything else (a USB disk's BSD name)
     // would otherwise reach `diskutil eject` below.
     let drive_id = super::resolve_ejectable_drive(
@@ -378,7 +397,7 @@ pub fn eject_disc(drive_id: &str) -> Result<(), String> {
     // Playback holds the cddafs volume open — release it before unmounting.
     crate::cd::playback::stop_for_drive(drive_id);
 
-    let _eject_guard = begin_phase(drive_id, DriveSessionPhase::Ejecting);
+    let _eject_guard = begin_phase(drive_id, DriveSessionPhase::Ejecting)?;
     remove_drive(drive_id);
 
     // Prefer diskutil on the mounted volume (Finder / Music path), then DRDevice.ejectMedia.
@@ -402,7 +421,7 @@ pub fn get_disc_info(drive_id: &str) -> Result<Option<CdDisc>, String> {
         return Err("Disc read deferred while drive is busy".into());
     }
 
-    let _read_guard = begin_phase(drive_id, DriveSessionPhase::ReadingMetadata);
+    let _read_guard = begin_phase(drive_id, DriveSessionPhase::ReadingMetadata)?;
 
     let contents = match read_disc_contents_user(drive_id) {
         Ok(contents) => contents,
@@ -410,7 +429,23 @@ pub fn get_disc_info(drive_id: &str) -> Result<Option<CdDisc>, String> {
         Err(err) => return Err(err),
     };
 
-    Ok(Some(super::disc::build_disc(drive_id, &contents)))
+    let mut disc = super::disc::build_disc(drive_id, &contents);
+    if disc.state == CdDiscState::Blank && cd_burning_available() {
+        disc.write_capabilities = read_write_capabilities(drive_id);
+    }
+    Ok(Some(disc))
+}
+
+/// What a burn on this blank disc could include. Without an answer the UI promises nothing.
+fn read_write_capabilities(drive_id: &str) -> Option<CdWriteCapabilities> {
+    let report = with_drive_lock(|| query_drive(drive_id))
+        .ok()?
+        .map_err(|err| eprintln!("cd: can't tell what {drive_id} can write: {err}"))
+        .ok()?;
+    Some(CdWriteCapabilities {
+        session_at_once: report.session_at_once.is_some(),
+        cd_text: report.cd_text && report.disc.lead_in_start.is_some(),
+    })
 }
 
 fn cdtext_tuple(
@@ -458,7 +493,7 @@ pub fn get_disc_cdtext(drive_id: &str) -> Result<Option<CdDiscCdText>, String> {
         return Err("CD-Text read deferred while drive is busy".into());
     }
 
-    let _read_guard = begin_phase(drive_id, DriveSessionPhase::ReadingMetadata);
+    let _read_guard = begin_phase(drive_id, DriveSessionPhase::ReadingMetadata)?;
 
     let Some((album, artist, track_titles_map)) = read_cdtext(drive_id) else {
         return Ok(None);
@@ -543,6 +578,21 @@ mod tests {
             bsd_name_from_device_identifier("disk12s2").as_deref(),
             Some("disk12")
         );
+    }
+
+    #[test]
+    fn a_burning_drive_stays_in_the_list() {
+        let listed = |id: &str| (id.to_string(), format!("Drive {id}"));
+        let burning = CdDrive {
+            id: "disk6".to_string(),
+            name: "Burner".to_string(),
+            has_disc: true,
+        };
+        let ids = |drives: Vec<CdDrive>| drives.into_iter().map(|d| d.id).collect::<Vec<_>>();
+        let hidden = drives_from_list(&[listed("disk4")], vec![burning.clone()]);
+        assert_eq!(ids(hidden), ["disk4", "disk6"]);
+        let visible = drives_from_list(&[listed("disk6")], vec![burning]);
+        assert_eq!(ids(visible), ["disk6"]);
     }
 
     #[test]

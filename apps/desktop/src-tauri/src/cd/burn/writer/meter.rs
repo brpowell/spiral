@@ -28,6 +28,9 @@ pub(super) struct Meter {
     /// Bytes still in the drive's buffer at the last poll, if it reports that.
     buffered: Option<u32>,
     drive_percent: Option<u8>,
+    /// Bytes a sector takes up in the drive's buffer, as far as we know. Many drives give every
+    /// sector a slot of the same size, however little data it brings.
+    slot: u32,
     /// The buffer has been filled since the start or the last pause, so empty means trouble.
     armed: bool,
     /// The buffer is being emptied on purpose.
@@ -54,6 +57,7 @@ impl Meter {
             reads_buffer: true,
             buffered: None,
             drive_percent: None,
+            slot: LEAD_IN_SECTOR_BYTES as u32,
             armed: false,
             flushing: false,
             pauses: 0,
@@ -152,6 +156,7 @@ impl Meter {
         let used = size - free;
         self.buffered = Some(used);
         self.drive_percent = Some((u64::from(used) * 100 / u64::from(size)) as u8);
+        self.learn_slot(used);
         if self.flushing {
             return Ok(());
         }
@@ -165,16 +170,27 @@ impl Meter {
         Ok(())
     }
 
+    /// The drive can't hold more sectors than it was sent, so its readings show how big a slot is
+    /// at least. The first ones, before the laser takes anything out, show it exactly.
+    fn learn_slot(&mut self, used: u32) {
+        const MAX_SLOT: u32 = 4096;
+        // Larger audio sectors after small lead-in ones would make the average meaningless.
+        let one_size = self.lead_in == 0 || self.sent <= self.lead_in;
+        if self.sent > 0 && one_size {
+            self.slot = self.slot.max(used / self.sent).min(MAX_SLOT);
+        }
+    }
+
     /// Sectors in the drive's buffer. Its tail is audio, what is before that is lead-in.
     fn sectors_buffered(&self) -> u32 {
         let bytes = self.buffered.unwrap_or(0);
-        let audio = AUDIO_SECTOR_BYTES as u32;
+        let audio = self.slot.max(AUDIO_SECTOR_BYTES as u32);
         let audio_sent = self.sent.saturating_sub(self.lead_in);
         let whole = bytes.div_ceil(audio);
         if whole <= audio_sent {
             whole
         } else {
-            audio_sent + (bytes - audio_sent * audio).div_ceil(LEAD_IN_SECTOR_BYTES as u32)
+            audio_sent + (bytes - audio_sent * audio).div_ceil(self.slot)
         }
     }
 

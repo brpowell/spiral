@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { CdDisc } from "@/types/cd";
+import type { CdDisc, CdDiscChangedPayload } from "@/types/cd";
 
 const {
   mockGetDiscInfo,
@@ -9,7 +9,9 @@ const {
   mockLookupDiscMetadata,
   mockPeekDiscMetadataCache,
   mockStopCdPlaybackForDrive,
+  mockListen,
 } = vi.hoisted(() => ({
+  mockListen: vi.fn(async (..._args: unknown[]) => () => {}),
   mockGetDiscInfo: vi.fn(),
   mockGetDiscCdText: vi.fn(async () => null),
   mockGetDiscMetadataOverride: vi.fn(async () => null),
@@ -22,7 +24,7 @@ const {
 }));
 
 vi.mock("@tauri-apps/api/event", () => ({
-  listen: vi.fn(async () => () => {}),
+  listen: mockListen,
 }));
 
 vi.mock("@/lib/tauri", () => ({
@@ -173,5 +175,25 @@ describe("useCdStore with a blank disc", () => {
 
     expect(useCdStore.getState().metadataByDriveId[DRIVE_ID]).toBeUndefined();
     expect(mockStopCdPlaybackForDrive).toHaveBeenCalledWith(DRIVE_ID);
+  });
+
+  it("reads the disc again after Spiral burned it", async () => {
+    const drives = useCdStore.getState().drives;
+    useCdStore.setState({ discsByDriveId: { [DRIVE_ID]: blankDisc } });
+    mockGetDiscInfo.mockResolvedValue(audioDisc);
+    await useCdStore.getState().init();
+    const onDiscChanged = mockListen.mock.lastCall?.[1] as (event: {
+      payload: CdDiscChangedPayload;
+    }) => void;
+
+    // The drive had a disc all along, so this alone says nothing about it.
+    onDiscChanged({ payload: { drives, rewrittenDriveIds: [] } });
+    await flush();
+    expect(mockGetDiscInfo).not.toHaveBeenCalled();
+
+    onDiscChanged({ payload: { drives, rewrittenDriveIds: [DRIVE_ID] } });
+    await flush();
+    expect(mockGetDiscInfo).toHaveBeenCalledTimes(1);
+    expect(useCdStore.getState().discsByDriveId[DRIVE_ID]).toEqual(audioDisc);
   });
 });

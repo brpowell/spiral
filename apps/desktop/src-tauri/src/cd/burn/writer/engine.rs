@@ -102,12 +102,15 @@ pub(super) fn burn(
         abandon(session, err);
     }
     let _ = session.optional_command(&commands::prevent_removal(false), SETUP_TIMEOUT);
+    let reachable = result.as_ref().err().is_none_or(|err| !is_unreachable(err));
+    let ejected = options.test_burn && reachable && eject_if_misread(session);
 
     result.map(|underrun_pauses| BurnOutcome {
         mode: burn.mode,
         test_burn: options.test_burn,
         downgrades: burn.downgrades,
         underrun_pauses,
+        ejected,
     })
 }
 
@@ -137,14 +140,29 @@ fn open_plan(session: &Session<'_>, plan: &BurnPlan) -> Result<File, BurnError> 
     Ok(file)
 }
 
+fn is_unreachable(err: &BurnError) -> bool {
+    matches!(
+        err.code,
+        BurnErrorCode::DriveGone | BurnErrorCode::Timeout | BurnErrorCode::DriveReset
+    )
+}
+
+/// Some drives go on describing the disc as if a test burn had been real, until it is reloaded.
+/// The next burn would be refused, so push the disc out. Returns whether it is out.
+fn eject_if_misread(session: &mut Session<'_>) -> bool {
+    // No answer is no reason to eject.
+    let misread = recording_status(session)
+        .is_ok_and(|status| status.is_some_and(|status| status != RecordingStatus::Empty));
+    misread
+        && session
+            .command(&commands::eject(), DataPhase::None, SETUP_TIMEOUT)
+            .is_ok()
+}
+
 /// Let a drive that was already writing wind down, so it can be used again. The burn has failed
 /// by now, so nothing that happens here matters.
 fn abandon(session: &mut Session<'_>, err: &BurnError) {
-    let unreachable = matches!(
-        err.code,
-        BurnErrorCode::DriveGone | BurnErrorCode::Timeout | BurnErrorCode::DriveReset
-    );
-    if session.is_writing() && !unreachable {
+    if session.is_writing() && !is_unreachable(err) {
         let _ = session.optional_command(&commands::synchronize_cache(true), SETUP_TIMEOUT);
         let _ = session.wait_ready(Duration::from_secs(60), Cancel::Ignored, true, &mut |_| {
             Ok(())
@@ -682,12 +700,16 @@ fn next_writable(session: &mut Session<'_>) -> Result<i32, BurnError> {
 
 /// Whether the drive says the disc still needs closing. No answer counts as closed.
 fn disc_is_open(session: &mut Session<'_>) -> Result<bool, BurnError> {
+    Ok(recording_status(session)? == Some(RecordingStatus::Appendable))
+}
+
+/// What the drive says about the disc. `None` when it won't say.
+fn recording_status(session: &mut Session<'_>) -> Result<Option<RecordingStatus>, BurnError> {
     let mut buf = [0u8; mmc::DISC_INFORMATION_ALLOC as usize];
     let cdb = mmc::read_disc_information_cdb();
     match session.command(&cdb, DataPhase::In(&mut buf), SETUP_TIMEOUT) {
-        Ok(_) => Ok(mmc::parse_disc_information(&buf, None)
-            .is_some_and(|info| info.status == RecordingStatus::Appendable)),
-        Err(CommandError::Sense(_)) => Ok(false),
+        Ok(_) => Ok(mmc::parse_disc_information(&buf, None).map(|info| info.status)),
+        Err(CommandError::Sense(_)) => Ok(None),
         Err(err) => Err(session.fail(&err)),
     }
 }

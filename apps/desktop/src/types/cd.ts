@@ -66,6 +66,8 @@ export const CD_DISC_CHANGED_EVENT = "cd-disc-changed";
 
 export interface CdDiscChangedPayload {
   drives: CdDrive[];
+  /** Drives whose disc Spiral wrote to: the same disc, with new contents. */
+  rewrittenDriveIds?: string[];
 }
 
 export interface DiscTrackMetadata {

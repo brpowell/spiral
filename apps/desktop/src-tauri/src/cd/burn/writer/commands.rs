@@ -1,6 +1,7 @@
 //! MMC command builders and response parsers for writing. Byte layouts follow MMC-3 (T10/1363-D).
 
 pub const TEST_UNIT_READY: u8 = 0x00;
+pub const START_STOP_UNIT: u8 = 0x1B;
 pub const PREVENT_ALLOW_MEDIUM_REMOVAL: u8 = 0x1E;
 pub const WRITE_10: u8 = 0x2A;
 pub const SYNCHRONIZE_CACHE: u8 = 0x35;
@@ -21,6 +22,7 @@ pub const SET_CD_SPEED: u8 = 0xBB;
 pub fn command_name(opcode: u8) -> &'static str {
     match opcode {
         TEST_UNIT_READY => "TEST UNIT READY",
+        START_STOP_UNIT => "START STOP UNIT",
         PREVENT_ALLOW_MEDIUM_REMOVAL => "PREVENT ALLOW MEDIUM REMOVAL",
         WRITE_10 => "WRITE (10)",
         SYNCHRONIZE_CACHE => "SYNCHRONIZE CACHE",
@@ -55,6 +57,11 @@ pub fn test_unit_ready() -> [u8; 6] {
 /// Lock or unlock the tray.
 pub fn prevent_removal(prevent: bool) -> [u8; 6] {
     [PREVENT_ALLOW_MEDIUM_REMOVAL, 0, 0, 0, u8::from(prevent), 0]
+}
+
+/// START STOP UNIT with LoEj: open the tray, or push the disc out.
+pub fn eject() -> [u8; 6] {
+    [START_STOP_UNIT, 0, 0, 0, 0x02, 0]
 }
 
 /// All features, whether or not they are current.

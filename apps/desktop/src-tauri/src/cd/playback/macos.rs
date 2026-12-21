@@ -18,7 +18,7 @@ pub fn start(
 ) -> Result<CdPlaybackStarted, String> {
     // Hold Playing before path resolution so the brief gap between tracks does
     // not return Idle and let background disc reads block auto-advance.
-    let session_guard = begin_phase(drive_id, DriveSessionPhase::Playing);
+    let session_guard = begin_phase(drive_id, DriveSessionPhase::Playing)?;
 
     let track_path = find_track_aiff_path(drive_id, track_number)?;
     let source = AiffSource::open(&track_path)?;

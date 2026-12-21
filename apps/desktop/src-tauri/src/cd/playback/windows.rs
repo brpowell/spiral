@@ -18,7 +18,7 @@ pub fn start(
         normalize_drive_id(drive_id).ok_or_else(|| format!("Invalid drive id: {drive_id}"))?;
 
     // Hold Playing before sector setup so background TOC probes defer.
-    let session_guard = begin_phase(&drive_id, DriveSessionPhase::Playing);
+    let session_guard = begin_phase(&drive_id, DriveSessionPhase::Playing)?;
 
     let source = CddaTrackSource::open(&drive_id, track_number, false)?;
     engine::start(app, &drive_id, track_number, source, Some(session_guard))

@@ -16,6 +16,8 @@ pub enum BurnErrorCode {
     NotACd,
     DiscNotBlank,
     NoDisc,
+    /// Another app, or another part of Spiral, is using the drive.
+    DriveInUse,
     TooLong,
     TestBurnUnsupported,
     Cancelled,
