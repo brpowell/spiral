@@ -586,7 +586,7 @@ fn code_field(
 }
 
 /// UPC-A (12 digits) or EAN-13; spaces and hyphens are ignored.
-fn normalize_catalog_number(value: &str) -> Option<String> {
+pub(crate) fn normalize_catalog_number(value: &str) -> Option<String> {
     let digits: String = value.chars().filter(|c| !matches!(c, ' ' | '-')).collect();
     let valid = matches!(digits.len(), 12 | 13) && digits.bytes().all(|b| b.is_ascii_digit());
     valid.then_some(digits)
@@ -594,7 +594,7 @@ fn normalize_catalog_number(value: &str) -> Option<String> {
 
 /// ISRC: 5 letters or digits (country and registrant), then 7 digits (year and designation).
 /// Spaces and hyphens are ignored and letters are uppercased.
-fn normalize_isrc(value: &str) -> Option<String> {
+pub(crate) fn normalize_isrc(value: &str) -> Option<String> {
     let code: String = value
         .chars()
         .filter(|c| !matches!(c, ' ' | '-'))

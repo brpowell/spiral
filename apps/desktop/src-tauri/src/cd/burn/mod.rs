@@ -1,5 +1,7 @@
 //! Burning audio CDs.
 
-// Nothing calls this yet: PR 5's disc writer wires it up.
+// Nothing calls these yet: PR 6 connects the writer to a drive and PR 7 to the UI.
 #[allow(dead_code)]
 pub mod audio;
+#[allow(dead_code)]
+pub mod writer;

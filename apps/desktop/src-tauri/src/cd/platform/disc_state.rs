@@ -62,14 +62,14 @@ pub fn blank_disc(info: &RecordableInfo) -> Option<BlankDisc> {
     })
 }
 
-/// MMC command builders and response parsers (Windows SPTD, Linux SG_IO).
-#[cfg(any(target_os = "windows", target_os = "linux", test))]
+/// MMC command builders and response parsers (Windows SPTD, Linux SG_IO, the CD writer).
 pub mod mmc {
     use super::{RecordableInfo, RecordingStatus};
 
     /// Standard disc information block is 34 bytes; OPC tables may follow and are ignored.
     pub const DISC_INFORMATION_ALLOC: u16 = 34;
     /// Feature header (8 bytes) plus room for the profile list descriptor that follows.
+    #[cfg(any(target_os = "windows", target_os = "linux", test))]
     pub const CONFIGURATION_ALLOC: u16 = 32;
 
     /// MMC profiles for CD media (CD-ROM, CD-R, CD-RW).
@@ -84,6 +84,7 @@ pub mod mmc {
     }
 
     /// GET CONFIGURATION (0x46), RT = 10b from feature 0: header with the current profile.
+    #[cfg(any(target_os = "windows", target_os = "linux", test))]
     pub fn get_configuration_cdb() -> [u8; 10] {
         let mut cdb = [0u8; 10];
         cdb[0] = 0x46;
