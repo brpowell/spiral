@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AppMenuHandlers } from "@/lib/windows/appMenu";
+import { devCdBurner, useDevCdBurnerStore } from "@/lib/cd/devCdBurner";
 import { useOnboardingStore } from "@/store/useOnboardingStore";
 import { WindowTitleBar } from "./WindowTitleBar";
 
@@ -128,5 +129,43 @@ describe("WindowTitleBar", () => {
     for (const name of ["Icon Lab", "Sound Lab", "Toast Lab"]) {
       expect(screen.getByRole("menuitem", { name })).toBeInTheDocument();
     }
+  });
+
+  it("inserts a blank CD and toggles quirks from Developer → CD Burner", () => {
+    useDevCdBurnerStore.setState({ quirks: [], fast: false });
+    const burner = {
+      ...devCdBurner,
+      insertBlankCd: vi.fn(async () => {}),
+    };
+    render(
+      <WindowTitleBar
+        title="Spiral"
+        handlers={{ ...handlers, cdBurner: burner }}
+      />,
+    );
+    const open = (name: string) =>
+      fireEvent.keyDown(screen.getByRole("menuitem", { name }), {
+        key: "Enter",
+      });
+
+    fireEvent.click(screen.getByRole("button", { name: "Developer" }));
+    open("CD Burner");
+    fireEvent.click(
+      screen.getByRole("menuitemcheckbox", { name: "Fast Burns (10x)" }),
+    );
+    open("Quirks for the Next Disc");
+    const quirk = screen.getByRole("menuitemcheckbox", {
+      name: "Write Fails at 0:40",
+    });
+    fireEvent.click(quirk);
+    // Still open, and ticked.
+    expect(quirk).toHaveAttribute("aria-checked", "true");
+    expect(useDevCdBurnerStore.getState()).toEqual({
+      quirks: ["writeFails"],
+      fast: true,
+    });
+
+    fireEvent.click(screen.getByRole("menuitem", { name: "Insert Blank CD" }));
+    expect(burner.insertBlankCd).toHaveBeenCalledOnce();
   });
 });

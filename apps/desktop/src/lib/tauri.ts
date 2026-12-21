@@ -1810,6 +1810,16 @@ export async function cancelCdBurn(): Promise<void> {
   await invoke("cancel_cd_burn");
 }
 
+/** DEV-only: plugs in the simulated burner with a blank disc, or unplugs it (`null`). */
+export async function setFakeCdDrive(traits: string[] | null): Promise<void> {
+  await invoke("set_fake_cd_drive", { traits });
+}
+
+/** DEV-only: puts back the disc the simulated burner pushed out. */
+export async function insertFakeCd(): Promise<void> {
+  await invoke("insert_fake_cd");
+}
+
 /** Ends the burn as soon as possible, checks included, so Spiral can quit. */
 export async function quitCdBurn(): Promise<void> {
   await invoke("quit_cd_burn");

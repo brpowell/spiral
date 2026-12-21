@@ -74,13 +74,13 @@ pub fn dismiss_cd_burn() {
 }
 
 /// Plugs in a CD burner that isn't there, for trying out the app: see [`job::simulated`].
-#[cfg(all(debug_assertions, feature = "fake-cd-drive"))]
+#[cfg(all(debug_assertions, not(test)))]
 #[tauri::command]
 pub fn set_fake_cd_drive(traits: Option<Vec<String>>) -> Result<(), String> {
     job::simulated::plug_in(traits)
 }
 
-#[cfg(all(debug_assertions, feature = "fake-cd-drive"))]
+#[cfg(all(debug_assertions, not(test)))]
 #[tauri::command]
 pub fn insert_fake_cd() {
     job::simulated::insert_disc();

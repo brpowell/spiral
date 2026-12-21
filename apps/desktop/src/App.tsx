@@ -83,6 +83,7 @@ import { useItemUpdatesStore } from "./store/useItemUpdatesStore";
 import type { ItemUpdate } from "./types/itemRegistry";
 import { startLibraryGroupingSync } from "./lib/grouping/libraryGroupingSync";
 import { scheduleDesignCoverBackfill } from "./lib/playlists/designCoverBackfill";
+import { devCdBurner } from "./lib/cd/devCdBurner";
 import "./App.css";
 
 const showCustomWindowChrome = usesCustomWindowChrome();
@@ -189,6 +190,7 @@ function App() {
           toggleStubLocale: () => {
             toggleStubLocaleAndReload();
           },
+          cdBurner: devCdBurner,
         }
       : {}),
   };
@@ -339,6 +341,11 @@ function App() {
         void import("./lib/windows/iconLabWindow").then((mod) =>
           mod.toggleIconLabWindow(),
         );
+        return;
+      }
+      if (import.meta.env.DEV && key === "b" && e.altKey && !e.shiftKey) {
+        e.preventDefault();
+        void devCdBurner.insertBlankCd();
         return;
       }
       if (key === "r" && e.altKey && !e.shiftKey) {

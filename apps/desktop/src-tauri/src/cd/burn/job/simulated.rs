@@ -1,8 +1,7 @@
 //! A drive that isn't there, around the writer's [fake](crate::cd::burn::writer::fake).
 //!
-//! The job's tests burn on it, and so can a developer build made with the `fake-cd-drive` feature:
-//! `invoke("set_fake_cd_drive", { traits: [...] })` plugs it in, with whatever should go wrong.
-//! Release builds never contain it.
+//! The job's tests burn on it, and so does a debug build: Developer → CD Burner in the menu bar
+//! calls `set_fake_cd_drive` with whatever should go wrong. Release builds never contain it.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -55,7 +54,8 @@ pub struct World {
     pub unreadable: bool,
     /// Test and real burns the drive was asked for.
     pub burns: Vec<bool>,
-    real_time: bool,
+    /// How many times faster than the drive would be it goes. None: no waiting at all.
+    time_scale: Option<u32>,
     drive_id: String,
 }
 
@@ -74,7 +74,7 @@ impl World {
             damages_titles: false,
             unreadable: false,
             burns: Vec::new(),
-            real_time: false,
+            time_scale: None,
             drive_id: DRIVE_ID.to_string(),
         }
     }
@@ -90,8 +90,8 @@ impl World {
             config.disc_status = Some(0x0E);
         }
         let mut drive = FakeDrive::new(config);
-        if self.real_time {
-            drive.clock = FakeClock::real_time();
+        if let Some(scale) = self.time_scale {
+            drive.clock = FakeClock::scaled(scale);
         }
         drive
     }
@@ -204,10 +204,10 @@ impl Burner for SimulatedBurner {
             samples[middle] ^= 1;
         }
         let time = Duration::from_secs(samples.len() as u64 / 2 / 44_100) / 24;
-        let real_time = world.real_time;
+        let time_scale = world.time_scale;
         drop(world);
-        if real_time {
-            std::thread::sleep(time);
+        if let Some(scale) = time_scale {
+            std::thread::sleep(time / scale);
         }
         Ok(samples)
     }
@@ -372,11 +372,15 @@ impl SimulatedBurner {
 #[cfg_attr(test, allow(dead_code))]
 pub fn plug_in(traits: Option<Vec<String>>) -> Result<(), String> {
     use crate::cd::burn::writer::connection::SenseData;
+    // The burn would go on with the old drive, and the screens would show the new one.
+    if super::is_active() {
+        return Err("Wait for the burn to end first.".to_string());
+    }
     let world = match traits {
         None => None,
         Some(traits) => {
             let mut world = World::new(FakeConfig::default());
-            world.real_time = true;
+            world.time_scale = Some(1);
             let config = &mut world.config;
             for name in &traits {
                 match name.as_str() {
@@ -385,6 +389,7 @@ pub fn plug_in(traits: Option<Vec<String>>) -> Result<(), String> {
                     "cantBurn" => (config.track_at_once, config.session_at_once) = (false, false),
                     "noTestBurn" => config.test_burn = false,
                     "slow" => config.sectors_per_second = 600,
+                    "fast" => world.time_scale = Some(10),
                     "shortDisc" => config.capacity = 95_000,
                     "ejectsAfterTest" => config.faults.push(Fault::BelievesTestBurn),
                     "refusesCueSheet" => config.faults.push(Fault::RejectCueSheet(1)),

@@ -427,9 +427,9 @@ pub fn run() {
             commands::cd::quit_cd_burn,
             commands::cd::continue_cd_burn,
             commands::cd::dismiss_cd_burn,
-            #[cfg(all(debug_assertions, feature = "fake-cd-drive"))]
+            #[cfg(all(debug_assertions, not(test)))]
             commands::cd::set_fake_cd_drive,
-            #[cfg(all(debug_assertions, feature = "fake-cd-drive"))]
+            #[cfg(all(debug_assertions, not(test)))]
             commands::cd::insert_fake_cd,
             commands::cd::list_cd_drives,
             commands::cd::probe_cd_drive,

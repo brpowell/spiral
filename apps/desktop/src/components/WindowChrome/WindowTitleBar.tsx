@@ -9,6 +9,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   ContextMenu,
+  ContextMenuCheckboxItem,
   ContextMenuItem,
   ContextMenuSeparator,
   ContextMenuSubmenu,
@@ -28,6 +29,7 @@ import { LINKED_PACKS_CHANGED_EVENT } from "@/lib/windows/appearanceWindow";
 import { stubLocaleMenuLabel } from "@/lib/i18n/appLocale";
 import { t } from "@/lib/i18n/i18n";
 import { useContextMenu } from "@/hooks/useContextMenu";
+import { useDevCdBurnerStore } from "@/lib/cd/devCdBurner";
 import { useOnboardingStore } from "@/store/useOnboardingStore";
 import "./WindowTitleBar.css";
 
@@ -279,7 +281,8 @@ export function WindowTitleBar({
       handlers.toggleIconLab ||
       handlers.simulateMockUpdate ||
       handlers.resetOnboarding ||
-      handlers.toggleStubLocale)
+      handlers.toggleStubLocale ||
+      handlers.cdBurner)
   ) {
     menuContent = (
       <>
@@ -306,6 +309,9 @@ export function WindowTitleBar({
               />
             ) : null}
           </ContextMenuSubmenu>
+        ) : null}
+        {handlers.cdBurner ? (
+          <DevCdBurnerSubmenu burner={handlers.cdBurner} run={run} />
         ) : null}
         {handlers.simulateMockUpdate ? (
           <ContextMenuItem
@@ -419,5 +425,48 @@ export function WindowTitleBar({
         </ContextMenu>
       ) : null}
     </div>
+  );
+}
+
+/** DEV-only: Developer → CD Burner. The toggles keep the menu open. */
+function DevCdBurnerSubmenu({
+  burner,
+  run,
+}: {
+  burner: NonNullable<AppMenuHandlers["cdBurner"]>;
+  run: (action: () => void) => () => void;
+}) {
+  const { quirks, fast } = useDevCdBurnerStore();
+  return (
+    <ContextMenuSubmenu label="CD Burner">
+      <ContextMenuItem
+        label="Insert Blank CD"
+        onClick={run(() => void burner.insertBlankCd())}
+      />
+      <ContextMenuItem
+        label="Put the Disc Back"
+        onClick={run(() => void burner.putDiscBack())}
+      />
+      <ContextMenuItem
+        label="Unplug the Burner"
+        onClick={run(() => void burner.unplug())}
+      />
+      <ContextMenuSeparator />
+      <ContextMenuCheckboxItem
+        label="Fast Burns (10x)"
+        checked={fast}
+        onClick={burner.toggleFast}
+      />
+      <ContextMenuSubmenu label="Quirks for the Next Disc">
+        {burner.quirks.map(({ id, label }) => (
+          <ContextMenuCheckboxItem
+            key={id}
+            label={label}
+            checked={quirks.includes(id)}
+            onClick={() => burner.toggleQuirk(id)}
+          />
+        ))}
+      </ContextMenuSubmenu>
+    </ContextMenuSubmenu>
   );
 }

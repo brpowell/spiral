@@ -1,4 +1,4 @@
-//! The Mac's drives plus the simulated one, in developer builds with the `fake-cd-drive` feature.
+//! The Mac's drives plus the simulated one, in debug builds.
 
 use super::macos;
 use crate::cd::burn::job::simulated::{self, DRIVE_ID};

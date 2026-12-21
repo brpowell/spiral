@@ -10,7 +10,7 @@
 
 mod awake;
 mod burner;
-#[cfg(any(test, all(debug_assertions, feature = "fake-cd-drive")))]
+#[cfg(any(test, all(debug_assertions, not(test))))]
 pub mod simulated;
 pub mod state;
 #[cfg(test)]
@@ -287,7 +287,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 static CURRENT: Mutex<Option<Arc<Handle>>> = Mutex::new(None);
 
 fn burner_for(drive_id: &str) -> Box<dyn Burner> {
-    #[cfg(all(debug_assertions, feature = "fake-cd-drive"))]
+    #[cfg(all(debug_assertions, not(test)))]
     if drive_id == simulated::DRIVE_ID {
         return Box::new(simulated::SimulatedBurner::of_the_app());
     }

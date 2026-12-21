@@ -14,7 +14,7 @@ pub(crate) mod disc_state;
     target_os = "windows",
     target_os = "linux",
     test,
-    all(debug_assertions, feature = "fake-cd-drive")
+    all(debug_assertions, not(test))
 ))]
 pub(crate) mod cd_text_packs;
 
@@ -54,20 +54,17 @@ pub use macos::{
     set_detail_view_drive, should_skip_monitor_probe,
 };
 
-#[cfg(all(
-    target_os = "macos",
-    not(all(debug_assertions, feature = "fake-cd-drive"))
-))]
+#[cfg(all(target_os = "macos", not(all(debug_assertions, not(test)))))]
 pub use macos::{
     eject_disc, get_disc_cdtext, get_disc_info, list_drives, list_drives_try, probe_disc_presence,
     probe_disc_presence_try,
 };
 
 /// The same, plus a drive that isn't there. See [`crate::cd::burn::job::simulated`].
-#[cfg(all(target_os = "macos", debug_assertions, feature = "fake-cd-drive"))]
+#[cfg(all(target_os = "macos", debug_assertions, not(test)))]
 mod with_simulated;
 
-#[cfg(all(target_os = "macos", debug_assertions, feature = "fake-cd-drive"))]
+#[cfg(all(target_os = "macos", debug_assertions, not(test)))]
 pub use with_simulated::{
     eject_disc, get_disc_cdtext, get_disc_info, list_drives, list_drives_try, probe_disc_presence,
     probe_disc_presence_try,

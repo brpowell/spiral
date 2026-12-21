@@ -30,13 +30,14 @@ pub const LOST_STREAM: SenseData = SenseData::new(3, 0x0C, 0x09);
 #[derive(Clone, Default)]
 pub struct FakeClock {
     now: Rc<Cell<Duration>>,
-    real_time: bool,
+    /// Sleeps for real, this many times faster. None: time passes without waiting.
+    scale: Option<u32>,
 }
 
 impl FakeClock {
-    pub fn real_time() -> Self {
+    pub fn scaled(scale: u32) -> Self {
         Self {
-            real_time: true,
+            scale: Some(scale.max(1)),
             ..Default::default()
         }
     }
@@ -49,8 +50,8 @@ impl Clock for FakeClock {
 
     fn sleep(&self, duration: Duration) {
         self.now.set(self.now.get() + duration);
-        if self.real_time {
-            std::thread::sleep(duration);
+        if let Some(scale) = self.scale {
+            std::thread::sleep(duration / scale);
         }
     }
 }
@@ -597,4 +598,20 @@ fn msf(frames: u32) -> [u8; 3] {
         (frames / 75 % 60) as u8,
         (frames % 75) as u8,
     ]
+}
+
+#[cfg(test)]
+mod clock_tests {
+    use super::*;
+
+    #[test]
+    fn a_scaled_clock_waits_for_part_of_the_time() {
+        let clock = FakeClock::scaled(100);
+        let start = std::time::Instant::now();
+        clock.sleep(Duration::from_secs(2));
+        assert_eq!(clock.now(), Duration::from_secs(2));
+        let waited = start.elapsed();
+        assert!(waited >= Duration::from_millis(20), "{waited:?}");
+        assert!(waited < Duration::from_millis(500), "{waited:?}");
+    }
 }

@@ -15,7 +15,7 @@ mod cue_sheet;
 mod engine;
 pub mod error;
 pub mod events;
-#[cfg(any(test, all(debug_assertions, feature = "fake-cd-drive")))]
+#[cfg(any(test, all(debug_assertions, not(test))))]
 // Only the tests use all of it.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(super) mod fake;
