@@ -31,10 +31,12 @@
       "freeTime": "{{time}} free"
     },
     "burn": {
-      "editCd": "Edit CD",
+      "dialog": {
+        "title": "Burn CD",
+        "keepAwake": "Please don't put the computer to sleep or unplug it from power while the disc burns, or the disc may be ruined."
+      },
       "discTitle": "Disc title",
       "discPerformer": "Disc artist",
-      "discardCd": "Unsaved edits to this CD will be lost.",
       "summary_one": "{{count}} track · {{time}}",
       "summary_other": "{{count}} tracks · {{time}}",
       "storage": {

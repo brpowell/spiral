@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CdBurnButton } from "@/components/cd/CdBurnButton/CdBurnButton";
 import { CdBurnAlerts } from "@/components/cd/CdBurnAlerts/CdBurnAlerts";
 import { CdBurnStorageBar } from "@/components/cd/CdBurnStorageBar/CdBurnStorageBar";
-import { CdBurnTextDialog } from "@/components/cd/CdBurnTextDialog/CdBurnTextDialog";
 import { CdBurnTrackList } from "@/components/cd/CdBurnTrackList/CdBurnTrackList";
 import { DetailArtistLink } from "@/components/DetailArtistLink/DetailArtistLink";
 import { EntityArt } from "@/components/EntityArt/EntityArt";
@@ -159,7 +158,6 @@ export function CdDetailView({ driveId, albums, artists }: CdDetailViewProps) {
   const cdBurningAvailable = useCdBurningAvailable();
   const burnGroups = useCdBurnListStore((s) => s.groups);
   const burnListTrackCount = burnTrackCount(burnGroups);
-  const [burnTextOpen, setBurnTextOpen] = useState(false);
   const [clearBurnListOpen, setClearBurnListOpen] = useState(false);
   const clearBurnList = useCdBurnListStore((s) => s.clear);
   // An audio disc shows its tracks; the burn list is a toggle away.
@@ -537,15 +535,6 @@ export function CdDetailView({ driveId, albums, artists }: CdDetailViewProps) {
                     if (showBurnList) {
                       return (
                         <>
-                          <ContextMenuItem
-                            icon={<IconPencil />}
-                            label={t("library:cd.burn.editCd")}
-                            disabled={burnListTrackCount === 0}
-                            onClick={() => {
-                              close();
-                              setBurnTextOpen(true);
-                            }}
-                          />
                           {burnListToggle}
                           {eject}
                           <ContextMenuSeparator />
@@ -699,13 +688,6 @@ export function CdDetailView({ driveId, albums, artists }: CdDetailViewProps) {
           )}
         </div>
       </div>
-
-      {cdBurningAvailable ? (
-        <CdBurnTextDialog
-          open={burnTextOpen}
-          onClose={() => setBurnTextOpen(false)}
-        />
-      ) : null}
 
       <AlertConfirmation
         open={clearBurnListOpen}

@@ -1,3 +1,5 @@
+import { useState } from "react";
+import { CdBurnDialog } from "@/components/cd/CdBurnDialog/CdBurnDialog";
 import { Button } from "@/components/common/Button/Button";
 import {
   ButtonGroup,
@@ -47,6 +49,7 @@ export function CdBurnButton({
   // The restart at the end of an update would ruin the disc.
   const updating = useUpdaterStore((s) => s.status === "downloading");
   const show = useCdBurnStore((s) => s.show);
+  const [dialogOpen, setDialogOpen] = useState(false);
 
   if (burn?.driveId === driveId) {
     return (
@@ -84,67 +87,76 @@ export function CdBurnButton({
   }
 
   const speeds = check?.writeSpeeds ?? [];
+  const burnDisabled = !canBurn || !check || starting || updating;
   const chosenSpeed =
     options.speed != null && speeds.includes(options.speed)
       ? options.speed
       : null;
   return (
-    <ButtonGroup>
-      <Button
-        variant="secondary"
-        size="sm"
-        disabled={!canBurn || !check || starting || updating}
-        onClick={() =>
+    <>
+      <ButtonGroup>
+        <Button
+          variant="secondary"
+          size="sm"
+          disabled={burnDisabled}
+          onClick={() => setDialogOpen(true)}
+        >
+          <IconDisc2 />
+          {t("library:cd.burn.burn")}
+        </Button>
+        <ButtonGroupSeparator />
+        <MenuButton
+          ariaLabel={t("library:cd.burn.options.aria")}
+          icon={<IconChevronDown />}
+          triggerPlacement="below-start"
+          disabled={!check || starting}
+          layoutDeps={[speeds.length]}
+        >
+          {check?.canTestBurn ? (
+            <ContextMenuCheckboxItem
+              icon={<IconTestBurn />}
+              label={t("library:cd.burn.options.testFirst")}
+              checked={options.testFirst}
+              onClick={() => setOptions({ testFirst: !options.testFirst })}
+            />
+          ) : null}
+          <ContextMenuCheckboxItem
+            icon={<IconVerify />}
+            label={t("library:cd.burn.options.verifyAudio")}
+            checked={options.verifyAudio}
+            onClick={() => setOptions({ verifyAudio: !options.verifyAudio })}
+          />
+          {speeds.length > 0 ? (
+            <>
+              <ContextMenuSeparator />
+              <ContextMenuHeading>
+                {t("library:cd.burn.options.speed")}
+              </ContextMenuHeading>
+              <ContextMenuOptionItem
+                label={t("library:cd.burn.options.maxSpeed")}
+                selected={chosenSpeed == null}
+                onClick={() => setOptions({ speed: null })}
+              />
+              {speeds.map((speed) => (
+                <ContextMenuOptionItem
+                  key={speed}
+                  label={burnSpeedLabel(speed)}
+                  selected={chosenSpeed === speed}
+                  onClick={() => setOptions({ speed })}
+                />
+              ))}
+            </>
+          ) : null}
+        </MenuButton>
+      </ButtonGroup>
+      <CdBurnDialog
+        open={dialogOpen}
+        onClose={() => setDialogOpen(false)}
+        burnDisabled={burnDisabled}
+        onBurn={() =>
           check && void start(driveId, { testBurn: check.canTestBurn, speeds })
         }
-      >
-        <IconDisc2 />
-        {t("library:cd.burn.burn")}
-      </Button>
-      <ButtonGroupSeparator />
-      <MenuButton
-        ariaLabel={t("library:cd.burn.options.aria")}
-        icon={<IconChevronDown />}
-        triggerPlacement="below-start"
-        disabled={!check || starting}
-        layoutDeps={[speeds.length]}
-      >
-        {check?.canTestBurn ? (
-          <ContextMenuCheckboxItem
-            icon={<IconTestBurn />}
-            label={t("library:cd.burn.options.testFirst")}
-            checked={options.testFirst}
-            onClick={() => setOptions({ testFirst: !options.testFirst })}
-          />
-        ) : null}
-        <ContextMenuCheckboxItem
-          icon={<IconVerify />}
-          label={t("library:cd.burn.options.verifyAudio")}
-          checked={options.verifyAudio}
-          onClick={() => setOptions({ verifyAudio: !options.verifyAudio })}
-        />
-        {speeds.length > 0 ? (
-          <>
-            <ContextMenuSeparator />
-            <ContextMenuHeading>
-              {t("library:cd.burn.options.speed")}
-            </ContextMenuHeading>
-            <ContextMenuOptionItem
-              label={t("library:cd.burn.options.maxSpeed")}
-              selected={chosenSpeed == null}
-              onClick={() => setOptions({ speed: null })}
-            />
-            {speeds.map((speed) => (
-              <ContextMenuOptionItem
-                key={speed}
-                label={burnSpeedLabel(speed)}
-                selected={chosenSpeed === speed}
-                onClick={() => setOptions({ speed })}
-              />
-            ))}
-          </>
-        ) : null}
-      </MenuButton>
-    </ButtonGroup>
+      />
+    </>
   );
 }

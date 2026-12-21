@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { CdBurnCancelDialog } from "@/components/cd/CdBurnCancelDialog/CdBurnCancelDialog";
 import { CdBurnQuitDialog } from "@/components/cd/CdBurnQuitDialog/CdBurnQuitDialog";
@@ -48,9 +48,12 @@ const openMenu = () =>
   fireEvent.click(screen.getByRole("button", { name: "Burn options" }));
 
 describe("CdBurnButton", () => {
-  it("burns on this drive", () => {
+  it("asks for the disc's title first, then burns on this drive", () => {
     render(<CdBurnButton driveId="disk6" check={check} canBurn />);
     fireEvent.click(screen.getByRole("button", { name: "Burn" }));
+    expect(start).not.toHaveBeenCalled();
+    const dialog = screen.getByRole("dialog", { name: "Burn CD" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Burn" }));
     expect(start).toHaveBeenCalledWith("disk6", {
       testBurn: true,
       speeds: [4234, 1764],
