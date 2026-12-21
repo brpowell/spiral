@@ -9,7 +9,12 @@ import {
   ContextMenuOptionItem,
   ContextMenuSeparator,
 } from "@/components/ContextMenu/ContextMenu";
-import { IconChevronDown, IconDisc2 } from "@/components/icons";
+import {
+  IconChevronDown,
+  IconDisc2,
+  IconTestBurn,
+  IconVerify,
+} from "@/components/icons";
 import { MenuButton } from "@/components/MenuButton/MenuButton";
 import { burnSpeedLabel } from "@/lib/cd/cdBurnText";
 import { t } from "@/lib/i18n/i18n";
@@ -106,12 +111,14 @@ export function CdBurnButton({
       >
         {check?.canTestBurn ? (
           <ContextMenuCheckboxItem
+            icon={<IconTestBurn />}
             label={t("library:cd.burn.options.testFirst")}
             checked={options.testFirst}
             onClick={() => setOptions({ testFirst: !options.testFirst })}
           />
         ) : null}
         <ContextMenuCheckboxItem
+          icon={<IconVerify />}
           label={t("library:cd.burn.options.verifyAudio")}
           checked={options.verifyAudio}
           onClick={() => setOptions({ verifyAudio: !options.verifyAudio })}

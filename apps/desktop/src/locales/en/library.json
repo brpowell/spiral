@@ -67,8 +67,8 @@
       "burning": "Burning…",
       "options": {
         "aria": "Burn options",
-        "testFirst": "Test Burn First",
-        "verifyAudio": "Verify Audio After Burning",
+        "testFirst": "Test burn first",
+        "verifyAudio": "Verify after burning",
         "speed": "Speed",
         "maxSpeed": "Maximum",
         "speedValue": "{{speed}}x"
@@ -137,7 +137,7 @@
         "noDisc": "There's no disc in the drive.",
         "driveInUse": "The drive is in use. Close other apps that use it, then try again.",
         "tooLong": "The tracks are too long for this disc. Remove some, then try again.",
-        "testBurnUnsupported": "This drive can't do a test burn. Turn off Test Burn First, then try again.",
+        "testBurnUnsupported": "This drive can't do a test burn. Turn off Test burn first, then try again.",
         "cancelled": "The burn was cancelled.",
         "trackUnreadable": "Track {{track}} couldn't be read. Check that its file plays, or remove it from the list.",
         "trackTooShort": "Track {{track}} is shorter than 4 seconds, the shortest a CD track can be. Remove it, then try again.",

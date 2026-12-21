@@ -71,11 +71,11 @@ describe("CdBurnButton", () => {
     openMenu();
     expect(
       screen.getByRole("menuitemcheckbox", {
-        name: "Verify Audio After Burning",
+        name: "Verify after burning",
       }),
     ).toHaveAttribute("aria-checked", "false");
     fireEvent.click(
-      screen.getByRole("menuitemcheckbox", { name: "Test Burn First" }),
+      screen.getByRole("menuitemcheckbox", { name: "Test burn first" }),
     );
     expect(
       screen.getByRole("menuitemradio", { name: "Maximum" }),
@@ -98,7 +98,7 @@ describe("CdBurnButton", () => {
     );
     openMenu();
     expect(
-      screen.queryByRole("menuitemcheckbox", { name: "Test Burn First" }),
+      screen.queryByRole("menuitemcheckbox", { name: "Test burn first" }),
     ).not.toBeInTheDocument();
   });
 
