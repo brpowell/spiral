@@ -332,6 +332,12 @@ mod tests {
         let _ = fs::remove_dir_all(dir);
     }
 
+    fn write_wav_source(pcm: &PcmStream, path: &Path) {
+        let data: Vec<u8> = pcm.samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+        crate::test_fixtures::wav::WavSpec::pcm(16, pcm.channels, pcm.sample_rate)
+            .write(path, &data);
+    }
+
     #[test]
     fn wav_fixture_converts_to_mp3_high() {
         let dir = std::env::temp_dir().join(format!("spiral-mp3-wav-{}", std::process::id()));
@@ -344,7 +350,7 @@ mod tests {
             sample_rate: 44_100,
             samples: vec![0; 44_100 * 2 / 10], // ~100ms stereo
         };
-        super::super::wav::write_pcm_to_wav(&pcm, &source).expect("write wav source");
+        write_wav_source(&pcm, &source);
 
         let dest = dir.join("out.mp3");
         transcode_file_with_metadata(&source, &dest, "mp3-high", &sample_metadata())
@@ -371,7 +377,7 @@ mod tests {
                 .map(|i| ((i % 64) as i16).wrapping_mul(17))
                 .collect(),
         };
-        super::super::wav::write_pcm_to_wav(&pcm, &source).expect("write wav source");
+        write_wav_source(&pcm, &source);
 
         let dest = dir.join("out.flac");
         transcode_file_with_metadata(&source, &dest, "lossless-flac", &sample_metadata())

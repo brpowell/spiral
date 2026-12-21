@@ -1,30 +1,122 @@
+//! Native WAVE reader: 16, 24 and 32-bit integer PCM and 32-bit float.
+
 use std::fs::File;
 use std::io::Read;
-#[cfg(test)]
-use std::io::Write;
 use std::path::Path;
 
 use super::error;
 use super::pcm_stream::PcmStream;
 
 const WAVE_FORMAT_PCM: u16 = 1;
+const WAVE_FORMAT_IEEE_FLOAT: u16 = 3;
 const WAVE_FORMAT_EXTENSIBLE: u16 = 0xFFFE;
 
-fn is_pcm_wave_format(audio_format: u16, fmt_body: &[u8]) -> bool {
-    if audio_format == WAVE_FORMAT_PCM {
-        return true;
-    }
-
-    if audio_format == WAVE_FORMAT_EXTENSIBLE && fmt_body.len() >= 28 {
-        let subformat_tag =
-            u32::from_le_bytes([fmt_body[24], fmt_body[25], fmt_body[26], fmt_body[27]]);
-        return subformat_tag == 1;
-    }
-
-    false
+/// Audio read from a WAVE file, at full precision.
+pub struct WavAudio {
+    pub channels: u16,
+    pub sample_rate: u32,
+    /// Bit depth of the source: 16, 24 or 32, or the depth an extensible header says
+    /// is in use when that is less than the sample's size (such as 24 bits in 32).
+    pub bits_per_sample: u32,
+    /// Interleaved, full scale at ±1.0. Integer samples up to 24 bits are exact.
+    pub samples: Vec<f32>,
 }
 
-pub fn read_pcm_from_wav(path: &Path) -> Result<PcmStream, String> {
+impl WavAudio {
+    /// Rounds to 16 bits for encoders that take nothing deeper. Exact for 16-bit files.
+    pub fn into_pcm16(self) -> PcmStream {
+        PcmStream {
+            channels: self.channels,
+            sample_rate: self.sample_rate,
+            // `as` saturates, so float samples over full scale clip instead of wrapping.
+            samples: self
+                .samples
+                .into_iter()
+                .map(|sample| (sample * 32_768.0).round() as i16)
+                .collect(),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum SampleFormat {
+    Int16,
+    Int24,
+    Int32,
+    Float32,
+}
+
+impl SampleFormat {
+    /// `None` when the format is known but its sample size isn't supported.
+    fn new(format_tag: u16, bits_per_sample: u16) -> Option<Self> {
+        match (format_tag, bits_per_sample) {
+            (WAVE_FORMAT_PCM, 16) => Some(Self::Int16),
+            (WAVE_FORMAT_PCM, 24) => Some(Self::Int24),
+            (WAVE_FORMAT_PCM, 32) => Some(Self::Int32),
+            (WAVE_FORMAT_IEEE_FLOAT, 32) => Some(Self::Float32),
+            _ => None,
+        }
+    }
+
+    fn decode(self, bytes: &[u8]) -> Vec<f32> {
+        match self {
+            Self::Int16 => bytes
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&chunk| f32::from(i16::from_le_bytes(chunk)) / 32_768.0)
+                .collect(),
+            // In the top three bytes of an i32, so the sign comes along.
+            Self::Int24 => bytes
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|&[a, b, c]| i32_to_f32(i32::from_le_bytes([0, a, b, c])))
+                .collect(),
+            Self::Int32 => bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|&chunk| i32_to_f32(i32::from_le_bytes(chunk)))
+                .collect(),
+            // A stray NaN or infinity would poison every filter downstream.
+            Self::Float32 => bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|&chunk| f32::from_le_bytes(chunk))
+                .map(|sample| if sample.is_finite() { sample } else { 0.0 })
+                .collect(),
+        }
+    }
+}
+
+fn i32_to_f32(sample: i32) -> f32 {
+    sample as f32 / 2_147_483_648.0
+}
+
+/// The format tag, looking through WAVE_FORMAT_EXTENSIBLE to its subformat.
+fn resolve_format_tag(format_tag: u16, fmt_body: &[u8]) -> Option<u16> {
+    let tag = if format_tag == WAVE_FORMAT_EXTENSIBLE {
+        let subformat = fmt_body.get(24..28)?;
+        u16::try_from(u32::from_le_bytes(subformat.try_into().ok()?)).ok()?
+    } else {
+        format_tag
+    };
+    matches!(tag, WAVE_FORMAT_PCM | WAVE_FORMAT_IEEE_FLOAT).then_some(tag)
+}
+
+/// Bits in use per sample: an extensible header can declare fewer than the sample's size.
+fn source_depth(format_tag: u16, fmt_body: &[u8], bits_per_sample: u16) -> u32 {
+    let valid_bits = (format_tag == WAVE_FORMAT_EXTENSIBLE)
+        .then(|| fmt_body.get(18..20))
+        .flatten()
+        .map(|bytes| u16::from_le_bytes([bytes[0], bytes[1]]))
+        .filter(|bits| (16..=bits_per_sample).contains(bits));
+    u32::from(valid_bits.unwrap_or(bits_per_sample))
+}
+
+pub fn read_pcm_from_wav(path: &Path) -> Result<WavAudio, String> {
     let label = error::file_label(path);
     let mut file = File::open(path).map_err(|err| format!("Failed to open {label}: {err}"))?;
     let mut data = Vec::new();
@@ -77,24 +169,20 @@ pub fn read_pcm_from_wav(path: &Path) -> Result<PcmStream, String> {
         audio_format.ok_or_else(|| error::format_wav_read_failure(path, "missing fmt chunk"))?;
     let fmt_body =
         fmt_body.ok_or_else(|| error::format_wav_read_failure(path, "missing fmt chunk"))?;
-    if !is_pcm_wave_format(audio_format, fmt_body) {
-        return Err(error::format_wav_read_failure(
-            path,
-            "only PCM WAVE files are supported",
-        ));
-    }
+    let format_tag = resolve_format_tag(audio_format, fmt_body)
+        .ok_or_else(|| error::format_wav_read_failure(path, "only PCM WAVE files are supported"))?;
 
     let channels =
         channels.ok_or_else(|| error::format_wav_read_failure(path, "missing channel count"))?;
     let sample_rate =
         sample_rate.ok_or_else(|| error::format_wav_read_failure(path, "missing sample rate"))?;
     let bits_per_sample = bits_per_sample.unwrap_or(16);
-    if bits_per_sample != 16 {
-        return Err(error::format_wav_read_failure(
+    let sample_format = SampleFormat::new(format_tag, bits_per_sample).ok_or_else(|| {
+        error::format_wav_read_failure(
             path,
             &format!("unsupported sample size: {bits_per_sample}-bit"),
-        ));
-    }
+        )
+    })?;
 
     let data_offset =
         data_offset.ok_or_else(|| error::format_wav_read_failure(path, "missing data chunk"))?;
@@ -103,180 +191,118 @@ pub fn read_pcm_from_wav(path: &Path) -> Result<PcmStream, String> {
         return Err(error::format_wav_read_failure(path, "empty audio data"));
     }
 
-    let bytes = &data[data_offset..data_offset + data_size];
-    let mut samples = Vec::with_capacity(bytes.len() / 2);
-    for chunk in bytes.as_chunks::<2>().0 {
-        samples.push(i16::from_le_bytes([chunk[0], chunk[1]]));
-    }
-
+    let samples = sample_format.decode(&data[data_offset..data_offset + data_size]);
     if samples.is_empty() {
         return Err(error::format_wav_read_failure(path, "no audio samples"));
     }
 
-    Ok(PcmStream {
+    Ok(WavAudio {
         channels,
         sample_rate,
+        bits_per_sample: source_depth(audio_format, fmt_body, bits_per_sample),
         samples,
     })
-}
-
-/// Test helper: write a `PcmStream` as a PCM WAVE file.
-#[cfg(test)]
-pub fn write_pcm_to_wav(pcm: &PcmStream, path: &Path) -> Result<(), String> {
-    if pcm.channels == 0 {
-        return Err("Cannot write WAVE with zero channels".into());
-    }
-    if pcm.sample_rate == 0 {
-        return Err("Cannot write WAVE with zero sample rate".into());
-    }
-    if pcm.samples.is_empty() {
-        return Err("Cannot write WAVE with no audio samples".into());
-    }
-
-    let mut data = Vec::with_capacity(pcm.samples.len() * 2);
-    for sample in &pcm.samples {
-        data.extend_from_slice(&sample.to_le_bytes());
-    }
-
-    let block_align = u32::from(pcm.channels) * 2;
-    let byte_rate = pcm.sample_rate.saturating_mul(block_align);
-    let mut file =
-        File::create(path).map_err(|err| format!("Failed to create {}: {err}", path.display()))?;
-    let map_write = |err| format!("Failed to write {}: {err}", path.display());
-    file.write_all(b"RIFF").map_err(map_write)?;
-    file.write_all(&(36u32 + data.len() as u32).to_le_bytes())
-        .map_err(map_write)?;
-    file.write_all(b"WAVE").map_err(map_write)?;
-    file.write_all(b"fmt ").map_err(map_write)?;
-    file.write_all(&16u32.to_le_bytes()).map_err(map_write)?;
-    file.write_all(&WAVE_FORMAT_PCM.to_le_bytes())
-        .map_err(map_write)?;
-    file.write_all(&pcm.channels.to_le_bytes())
-        .map_err(map_write)?;
-    file.write_all(&pcm.sample_rate.to_le_bytes())
-        .map_err(map_write)?;
-    file.write_all(&byte_rate.to_le_bytes())
-        .map_err(map_write)?;
-    file.write_all(&(block_align as u16).to_le_bytes())
-        .map_err(map_write)?;
-    file.write_all(&16u16.to_le_bytes()).map_err(map_write)?;
-    file.write_all(b"data").map_err(map_write)?;
-    file.write_all(&(data.len() as u32).to_le_bytes())
-        .map_err(map_write)?;
-    file.write_all(&data).map_err(map_write)?;
-
-    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
+    use crate::test_fixtures::wav::{encode_samples, WavSpec};
 
-    fn write_test_wav(dir: &Path, channels: u16, sample_rate: u32, samples: &[i16]) -> PathBuf {
-        let path = dir.join("test.wav");
-        write_pcm_to_wav(
-            &PcmStream {
-                channels,
-                sample_rate,
-                samples: samples.to_vec(),
-            },
-            &path,
-        )
-        .unwrap();
-        path
+    /// Full scale, both signs, and values only a deeper format can hold.
+    const VALUES: [f64; 8] = [
+        0.0,
+        0.5,
+        -0.5,
+        -1.0,
+        100.0 / 32_768.0,
+        -100.0 / 32_768.0,
+        1.0 / 8_388_608.0,
+        -3.0 / 8_388_608.0,
+    ];
+
+    fn read(spec: WavSpec, data: &[u8]) -> Result<WavAudio, String> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.wav");
+        spec.write(&path, data);
+        read_pcm_from_wav(&path)
     }
 
-    fn write_extensible_test_wav(
-        dir: &Path,
-        channels: u16,
-        sample_rate: u32,
-        samples: &[i16],
-    ) -> PathBuf {
-        use std::io::Write;
-
-        let path = dir.join("extensible.wav");
-        let mut pcm = Vec::new();
-        for sample in samples {
-            pcm.extend_from_slice(&sample.to_le_bytes());
+    #[test]
+    fn reads_every_depth_plain_and_extensible_mono_and_stereo() {
+        for (float, bits) in [(false, 16), (false, 24), (false, 32), (true, 32)] {
+            for channels in [1, 2] {
+                for extensible in [false, true] {
+                    let spec = WavSpec {
+                        float,
+                        extensible,
+                        ..WavSpec::pcm(bits, channels, 44_100)
+                    };
+                    let wav = read(spec, &encode_samples(&spec, &VALUES)).unwrap();
+                    assert_eq!(wav.channels, channels, "{spec:?}");
+                    assert_eq!(wav.sample_rate, 44_100, "{spec:?}");
+                    assert_eq!(wav.bits_per_sample, u32::from(bits), "{spec:?}");
+                    let expected: Vec<f32> = VALUES
+                        .iter()
+                        .map(|value| match bits {
+                            16 => ((value * 32_768.0).round() / 32_768.0) as f32,
+                            _ => *value as f32,
+                        })
+                        .collect();
+                    assert_eq!(wav.samples, expected, "{spec:?}");
+                }
+            }
         }
-
-        let block_align = channels * 2;
-        let byte_rate = sample_rate * u32::from(block_align);
-        let fmt_chunk_size = 40u32;
-        let riff_size = 4 + (8 + fmt_chunk_size) + (8 + pcm.len() as u32);
-        let mut file = std::fs::File::create(&path).unwrap();
-        file.write_all(b"RIFF").unwrap();
-        file.write_all(&riff_size.to_le_bytes()).unwrap();
-        file.write_all(b"WAVE").unwrap();
-        file.write_all(b"fmt ").unwrap();
-        file.write_all(&fmt_chunk_size.to_le_bytes()).unwrap();
-        file.write_all(&WAVE_FORMAT_EXTENSIBLE.to_le_bytes())
-            .unwrap();
-        file.write_all(&channels.to_le_bytes()).unwrap();
-        file.write_all(&sample_rate.to_le_bytes()).unwrap();
-        file.write_all(&byte_rate.to_le_bytes()).unwrap();
-        file.write_all(&block_align.to_le_bytes()).unwrap();
-        file.write_all(&16u16.to_le_bytes()).unwrap();
-        file.write_all(&22u16.to_le_bytes()).unwrap(); // cbSize
-        file.write_all(&16u16.to_le_bytes()).unwrap(); // valid bits
-        file.write_all(&3u32.to_le_bytes()).unwrap(); // stereo channel mask
-        file.write_all(&1u32.to_le_bytes()).unwrap(); // PCM subformat tag
-        file.write_all(&[
-            0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71,
-        ])
-        .unwrap();
-        file.write_all(b"data").unwrap();
-        file.write_all(&(pcm.len() as u32).to_le_bytes()).unwrap();
-        file.write_all(&pcm).unwrap();
-        path
     }
 
     #[test]
-    fn read_pcm_from_wav_parses_wave_format_extensible() {
-        let dir = std::env::temp_dir().join(format!("spiral-wav-ext-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = write_extensible_test_wav(&dir, 2, 44_100, &[100, -100, 200, -200]);
-
-        let pcm = read_pcm_from_wav(&path).expect("read extensible wav");
-        assert_eq!(pcm.channels, 2);
-        assert_eq!(pcm.sample_rate, 44_100);
-        assert_eq!(pcm.samples, vec![100, -100, 200, -200]);
-
-        let _ = std::fs::remove_dir_all(dir);
+    fn every_16_bit_value_survives_the_round_trip() {
+        let samples: Vec<i16> = (i16::MIN..=i16::MAX).collect();
+        let data: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+        let pcm = read(WavSpec::pcm(16, 2, 44_100), &data)
+            .unwrap()
+            .into_pcm16();
+        assert_eq!(pcm.samples, samples);
     }
 
     #[test]
-    fn read_pcm_from_wav_parses_stereo_16_bit() {
-        let dir = std::env::temp_dir().join(format!("spiral-wav-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = write_test_wav(&dir, 2, 44_100, &[100, -100, 200, -200]);
-
-        let pcm = read_pcm_from_wav(&path).expect("read wav");
-        assert_eq!(pcm.channels, 2);
-        assert_eq!(pcm.sample_rate, 44_100);
-        assert_eq!(pcm.samples, vec![100, -100, 200, -200]);
-
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn write_pcm_to_wav_round_trips() {
-        let dir = std::env::temp_dir().join(format!("spiral-wav-write-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("roundtrip.wav");
-        let pcm = PcmStream {
-            channels: 2,
-            sample_rate: 44_100,
-            samples: vec![100, -100, 200, -200],
+    fn reports_the_valid_bits_of_an_extensible_header() {
+        let spec = WavSpec {
+            extensible: true,
+            valid_bits: 24,
+            ..WavSpec::pcm(32, 2, 96_000)
         };
+        let wav = read(spec, &encode_samples(&spec, &VALUES)).unwrap();
+        assert_eq!(wav.bits_per_sample, 24);
+        assert_eq!(wav.samples[1], 0.5);
 
-        write_pcm_to_wav(&pcm, &path).expect("write wav");
-        let roundtrip = read_pcm_from_wav(&path).expect("read wav");
-        assert_eq!(roundtrip.channels, pcm.channels);
-        assert_eq!(roundtrip.sample_rate, pcm.sample_rate);
-        assert_eq!(roundtrip.samples, pcm.samples);
+        // Nonsense in the field falls back to the sample size.
+        let spec = WavSpec {
+            valid_bits: 0,
+            ..spec
+        };
+        let wav = read(spec, &encode_samples(&spec, &VALUES)).unwrap();
+        assert_eq!(wav.bits_per_sample, 32);
+    }
 
-        let _ = std::fs::remove_dir_all(dir);
+    #[test]
+    fn float_over_full_scale_is_kept_and_clips_at_16_bits() {
+        let spec = WavSpec {
+            float: true,
+            ..WavSpec::pcm(32, 1, 44_100)
+        };
+        let data: Vec<u8> = [1.5f32, -1.5, f32::NAN, f32::INFINITY]
+            .iter()
+            .flat_map(|s| s.to_le_bytes())
+            .collect();
+        let wav = read(spec, &data).unwrap();
+        assert_eq!(wav.samples, [1.5, -1.5, 0.0, 0.0]);
+        assert_eq!(wav.into_pcm16().samples, [i16::MAX, i16::MIN, 0, 0]);
+    }
+
+    #[test]
+    fn rejects_unsupported_sample_sizes() {
+        let err = read(WavSpec::pcm(8, 1, 44_100), &[128; 8]).err().unwrap();
+        assert!(err.contains("unsupported sample size: 8-bit"), "{err}");
     }
 }

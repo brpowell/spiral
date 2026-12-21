@@ -22,7 +22,7 @@ pub fn pcm_from_audio_file(path: &Path) -> Result<PcmStream, String> {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("wav"))
     {
         if let Ok(pcm) = wav::read_pcm_from_wav(path) {
-            return Ok(pcm);
+            return Ok(pcm.into_pcm16());
         }
     }
 
@@ -160,7 +160,26 @@ fn decode_opus_file(path: &Path) -> Result<PcmStream, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_fixtures::wav::{encode_samples, WavSpec};
     use crate::test_fixtures::{ogg, opus};
+
+    #[test]
+    fn rounds_deep_wavs_to_16_bits_for_transcode() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("deep.wav");
+        for (float, bits) in [(false, 16), (false, 24), (false, 32), (true, 32)] {
+            let spec = WavSpec {
+                float,
+                ..WavSpec::pcm(bits, 2, 48_000)
+            };
+            // Just under a whole 16-bit step: truncating would lose one.
+            let values = [0.5, -0.5, 999.9 / 32_768.0, -999.9 / 32_768.0];
+            spec.write(&path, &encode_samples(&spec, &values));
+            let pcm = pcm_from_audio_file(&path).unwrap();
+            assert_eq!((pcm.channels, pcm.sample_rate), (2, 48_000));
+            assert_eq!(pcm.samples, [16_384, -16_384, 1000, -1000], "{spec:?}");
+        }
+    }
 
     #[test]
     fn decodes_ogg_fixture_for_transcode() {

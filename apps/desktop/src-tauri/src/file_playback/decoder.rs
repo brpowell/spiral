@@ -80,7 +80,7 @@ pub struct StreamingDecoder {
     /// Why the stream ended early: reading the file failed (see
     /// [`StreamingDecoder::take_read_error`]), as opposed to reaching its end.
     read_error: Option<String>,
-    /// Bit depth of the source's integer PCM, or `None` for lossy codecs, whose decoded
+    /// Bit depth of the source's PCM, or `None` for lossy codecs, whose decoded
     /// samples have no fixed depth. See [`StreamingDecoder::source_bits_per_sample`].
     source_bits_per_sample: Option<u32>,
 }
@@ -112,13 +112,18 @@ impl StreamingDecoder {
             return Err(format!("Missing sample rate in {label}"));
         }
 
-        let frames = pcm.samples.len() / pcm.channels.max(1) as usize;
+        let source_channels = usize::from(pcm.channels.max(1));
+        let frames = pcm.samples.len() / source_channels;
         let duration_seconds = frames as f64 / f64::from(sample_rate);
-        let samples: Vec<f32> = pcm
-            .samples
-            .into_iter()
-            .map(|sample| f32::from(sample) / 32768.0)
-            .collect();
+        let samples = if source_channels > channels {
+            // Multichannel plays its front left and right, like the other formats.
+            pcm.samples
+                .chunks_exact(source_channels)
+                .flat_map(|frame| [frame[0], frame[1]])
+                .collect()
+        } else {
+            pcm.samples
+        };
 
         Ok(Self {
             backend: Backend::PcmBuffer {
@@ -131,7 +136,7 @@ impl StreamingDecoder {
             samples_emitted: 0,
             aac_trim: None,
             read_error: None,
-            source_bits_per_sample: Some(16),
+            source_bits_per_sample: Some(pcm.bits_per_sample),
         })
     }
 
@@ -303,7 +308,7 @@ impl StreamingDecoder {
         }
     }
 
-    /// Bit depth of the source's integer PCM (FLAC, ALAC, WAV and other PCM), or `None`
+    /// Bit depth of the source's PCM (FLAC, ALAC, WAV and other PCM), or `None`
     /// for lossy codecs. A 16-bit (or shallower) source at 44.1 kHz converts to CD audio
     /// bit for bit; anything else needs requantizing.
     pub fn source_bits_per_sample(&self) -> Option<u32> {
@@ -720,7 +725,55 @@ fn format_open_failure(label: &str, err: SymphoniaError) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_fixtures::wav::{encode_samples, WavSpec};
     use crate::test_fixtures::{m4a, wav};
+
+    #[test]
+    fn streaming_decoder_plays_wavs_at_their_own_depth() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("deep.wav");
+        // The last two vanish in 16 bits.
+        let values = [0.25, -0.75, 1.0 / 8_388_608.0, -3.0 / 8_388_608.0];
+        for (float, bits) in [(false, 16), (false, 24), (false, 32), (true, 32)] {
+            for channels in [1, 2] {
+                let spec = WavSpec {
+                    float,
+                    ..WavSpec::pcm(bits, channels, 44_100)
+                };
+                spec.write(&path, &encode_samples(&spec, &values));
+
+                let mut source = StreamingDecoder::open(&path).unwrap();
+                assert_eq!(source.source_bits_per_sample(), Some(u32::from(bits)));
+                assert_eq!(source.channels(), channels);
+                let expected = match bits {
+                    16 => [0.25, -0.75, 0.0, 0.0],
+                    _ => values.map(|value| value as f32),
+                };
+                let samples: Vec<f32> = std::iter::from_fn(|| source.next_sample()).collect();
+                assert_eq!(samples, expected, "{spec:?}");
+
+                source.seek_seconds(0.0).unwrap();
+                assert_eq!(source.next_sample(), Some(0.25));
+            }
+        }
+    }
+
+    #[test]
+    fn streaming_decoder_plays_the_front_pair_of_a_multichannel_wav() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("surround.wav");
+        let spec = WavSpec {
+            extensible: true,
+            ..WavSpec::pcm(24, 6, 48_000)
+        };
+        let frame = [0.5, -0.5, 0.1, 0.1, 0.1, 0.1];
+        spec.write(&path, &encode_samples(&spec, &frame.repeat(2)));
+
+        let mut source = StreamingDecoder::open(&path).unwrap();
+        assert_eq!(source.channels(), 2);
+        let samples: Vec<f32> = std::iter::from_fn(|| source.next_sample()).collect();
+        assert_eq!(samples, [0.5, -0.5, 0.5, -0.5]);
+    }
 
     #[test]
     fn a_read_that_times_out_says_the_folder_is_unavailable() {
