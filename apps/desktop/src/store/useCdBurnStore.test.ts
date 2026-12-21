@@ -247,6 +247,56 @@ describe("the toast", () => {
   });
 });
 
+describe("the burn list", () => {
+  const verification = (cdText: "passed" | "failed") => ({
+    trackList: "passed" as const,
+    cdText,
+    audio: "skipped" as const,
+  });
+  const groupCount = () => useCdBurnListStore.getState().groups.length;
+
+  it("is emptied once the disc is burned as planned", () => {
+    useCdBurnListStore.getState().setDiscCdText({ discTitle: "My Mix" });
+    store().receive(burnState());
+    store().receive(
+      burnState({ status: "finished", verification: verification("passed") }),
+    );
+    expect(groupCount()).toBe(0);
+    expect(useCdBurnListStore.getState().discTitle).toBeNull();
+  });
+
+  it("stays when the disc differs, so it can be burned again", () => {
+    store().receive(burnState());
+    store().receive(
+      burnState({ status: "finished", verification: verification("failed") }),
+    );
+    expect(groupCount()).toBe(2);
+  });
+
+  it.each([
+    ["failed", burnState({ status: "failed", error: burnError() })],
+    [
+      "cancelled",
+      burnState({
+        status: "cancelled",
+        error: burnError({ code: "cancelled" }),
+      }),
+    ],
+  ])("stays when the burn is %s", (_, ended) => {
+    store().receive(burnState());
+    store().receive(ended);
+    expect(groupCount()).toBe(2);
+  });
+
+  it("stays when a burn that was already over is read back", async () => {
+    tauri.getCdBurnState.mockResolvedValue(
+      burnState({ status: "finished", verification: verification("passed") }),
+    );
+    await store().load();
+    expect(groupCount()).toBe(2);
+  });
+});
+
 describe("cancelling", () => {
   it("asks first when it would ruin the disc", async () => {
     store().receive(burnState());

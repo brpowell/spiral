@@ -33,7 +33,7 @@
     "burn": {
       "dialog": {
         "title": "Burn CD",
-        "keepAwake": "Please do not sleep or shut off your computer while the disc burns, otherwise it may be ruined."
+        "keepAwake": "Please do not sleep or shut down your computer while the disc burns, otherwise it may be ruined."
       },
       "discTitle": "Disc title",
       "discPerformer": "Disc artist",

@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { burnDiscText } from "@/lib/cd/burnList";
+import { burnNeedsAttention } from "@/lib/cd/cdBurnText";
 import { showCdBurnToast } from "@/lib/cd/cdBurnToast";
 import { quitApplication } from "@/lib/skin/modeWindow/skinModeWindow";
 import { cdBurnFailedPayload } from "@/lib/toast/toastPayloads";
@@ -106,6 +107,16 @@ export const useCdBurnStore = create<CdBurnStoreState>((set, get) => ({
         set({ cancelPromptOpen: false });
       }
       return;
+    }
+    // Burned as planned: the list is done with. Only as it happens, so a
+    // finished burn read back later can't take a list made since.
+    if (
+      burn?.status === "finished" &&
+      before?.id === burn.id &&
+      isBurnActive(before) &&
+      !burnNeedsAttention(burn)
+    ) {
+      useCdBurnListStore.getState().clear();
     }
     const { quitting } = get();
     set({ cancelPromptOpen: false, quitPromptOpen: false, quitting: false });
