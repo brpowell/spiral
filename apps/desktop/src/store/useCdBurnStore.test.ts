@@ -142,6 +142,19 @@ describe("the toast", () => {
     expect(toast().progress).toBeUndefined();
   });
 
+  it("says why the disc is wanted back, which the CD page doesn't", async () => {
+    store().receive(burnState());
+    store().receive(burnState({ status: "needsDisc", pass: "test" }));
+    await vi.waitFor(() =>
+      expect(toast()).toMatchObject({
+        label: "Put the disc back in",
+        detail: expect.stringContaining("Put it back in, then continue"),
+      }),
+    );
+    store().receive(burnState());
+    await vi.waitFor(() => expect(toast().detail).toBeUndefined());
+  });
+
   it("picks up a burn that was running before the page was loaded", async () => {
     tauri.getCdBurnState.mockResolvedValue(burnState());
     await store().load();

@@ -1,8 +1,7 @@
 import { t, type TranslationKey } from "@/lib/i18n/i18n";
 import { CD_SECTORS_PER_SECOND } from "@/lib/cd/burnList";
-import { formatDurationNatural, formatTime } from "@/lib/format/format";
+import { formatTime } from "@/lib/format/format";
 import type {
-  CdBurnDowngrade,
   CdBurnError,
   CdBurnErrorCode,
   CdBurnPass,
@@ -44,14 +43,6 @@ function burnErrorCause(error: CdBurnError): string {
   });
 }
 
-/** What became of the disc, when the drive had started on it. */
-export function burnDiscFate(error: CdBurnError): string | null {
-  if (error.discSpoiled) return t("library:cd.burn.discSpoiled");
-  const drivesOnly = ["checking", "preparingAudio", "verifying"];
-  if (drivesOnly.includes(error.phase.name)) return null;
-  return t("library:cd.burn.discStillBlank");
-}
-
 /** What went wrong and what to do about it, in plain language. */
 export function burnErrorText(error: CdBurnError): string {
   const parts = [burnErrorCause(error)];
@@ -88,18 +79,6 @@ export function burnStepText(burn: CdBurnState): string {
   if (burn.status === "needsDisc") return t("library:cd.burn.screen.needsDisc");
   if (burn.cancelling) return t("library:cd.burn.screen.cancelling");
   return burnPhaseText(burn.phase, burn.pass, burn.progress);
-}
-
-export function burnTimeLeftText(burn: CdBurnState): string | null {
-  if (burn.secondsLeft == null || burn.cancelling) return null;
-  // Counting single seconds promises more than the estimate can hold.
-  const seconds =
-    burn.secondsLeft < 60
-      ? Math.ceil(burn.secondsLeft / 10) * 10
-      : Math.ceil(burn.secondsLeft / 60) * 60;
-  return t("library:cd.burn.screen.timeLeft", {
-    time: formatDurationNatural(seconds),
-  });
 }
 
 /** Whether everything that was checked on the finished disc is right. */
@@ -146,14 +125,6 @@ export function burnVerificationLines(
     });
   }
   return lines;
-}
-
-export function burnDowngradeText({ dropped }: CdBurnDowngrade): string {
-  return t(
-    dropped.includes("gapless")
-      ? "library:cd.burn.downgrade.trackAtOnce"
-      : "library:cd.burn.downgrade.noCdText",
-  );
 }
 
 const TEXT_NOTES: Record<

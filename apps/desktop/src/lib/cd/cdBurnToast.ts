@@ -1,5 +1,5 @@
 import { BackgroundTaskCancelledError } from "@/lib/activity/backgroundTaskCancel";
-import { burnStepText } from "@/lib/cd/cdBurnText";
+import { burnErrorText, burnStepText } from "@/lib/cd/cdBurnText";
 import { t } from "@/lib/i18n/i18n";
 import {
   cdBurnFailedPayload,
@@ -17,6 +17,16 @@ export const CD_BURN_TASK_KEY = "cd-burn";
 
 function showStep(ctx: BackgroundTaskRunContext, burn: CdBurnState) {
   ctx.setLabel(burnStepText(burn));
+  // The CD page has only Continue for it: the toast says why.
+  if (burn.status === "needsDisc") {
+    ctx.setDetail(
+      burn.discProblem
+        ? t("library:cd.burn.screen.needsDiscProblem", {
+            problem: burnErrorText(burn.discProblem),
+          })
+        : t("library:cd.burn.screen.needsDiscBody"),
+    );
+  } else ctx.clearDetail();
   if (burn.progress == null) ctx.clearProgress();
   else ctx.setProgress(Math.round(burn.progress * 100), 100);
 }

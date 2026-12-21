@@ -1,9 +1,11 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { burnState } from "@/lib/cd/cdBurnTestState";
+import { CdBurnCancelDialog } from "@/components/cd/CdBurnCancelDialog/CdBurnCancelDialog";
+import { CdBurnQuitDialog } from "@/components/cd/CdBurnQuitDialog/CdBurnQuitDialog";
+import { burnError, burnState } from "@/lib/cd/cdBurnTestState";
 import { useCdBurnStore } from "@/store/useCdBurnStore";
 import { useNavigationStore } from "@/store/useNavigationStore";
-import type { CdBurnerCheck } from "@/types/cdBurn";
+import type { CdBurnerCheck, CdBurnState } from "@/types/cdBurn";
 import { CdBurnButton } from "./CdBurnButton";
 
 const check: CdBurnerCheck = {
@@ -15,9 +17,30 @@ const check: CdBurnerCheck = {
   manufacturer: null,
 };
 const start = vi.fn(async () => {});
+const tauri = vi.hoisted(() => ({
+  cancelCdBurn: vi.fn(async () => {}),
+  quitCdBurn: vi.fn(async () => {}),
+  continueCdBurn: vi.fn(async () => {}),
+}));
+vi.mock("@/lib/tauri", async (original) => ({
+  ...(await original<object>()),
+  ...tauri,
+}));
+
+/** The button on the page of the drive that burns, with the dialogs it opens. */
+function burning(change: Partial<CdBurnState> = {}) {
+  useCdBurnStore.setState({ burn: burnState(change) });
+  return render(
+    <>
+      <CdBurnButton driveId="disk6" check={check} canBurn />
+      <CdBurnCancelDialog />
+      <CdBurnQuitDialog />
+    </>,
+  );
+}
 
 beforeEach(() => {
-  start.mockClear();
+  vi.clearAllMocks();
   useCdBurnStore.setState({ ...useCdBurnStore.getInitialState(), start });
 });
 
@@ -85,5 +108,71 @@ describe("CdBurnButton", () => {
     fireEvent.click(screen.getByRole("button", { name: "Burning…" }));
     expect(start).not.toHaveBeenCalled();
     expect(useNavigationStore.getState().cdDriveId).toBe("disk6");
+  });
+
+  it("is Cancel on the drive that burns", () => {
+    burning({ cancelSpoilsDisc: false, phase: { name: "preparingAudio" } });
+    expect(screen.queryByRole("button", { name: "Burn" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(tauri.cancelCdBurn).toHaveBeenCalledOnce();
+  });
+
+  it("warns before cancelling ruins the disc", () => {
+    burning();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(
+      screen.getByText(/partly written.*can't be used anymore/),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel Burn" }));
+    expect(tauri.cancelCdBurn).toHaveBeenCalledOnce();
+  });
+
+  it("can't cancel while the disc is being finished", () => {
+    burning({ canCancel: false, phase: { name: "finishing" } });
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
+  });
+
+  it("continues once the disc is back after the test burn", () => {
+    burning({
+      status: "needsDisc",
+      pass: "test",
+      discProblem: burnError({ code: "discNotBlank", discSpoiled: false }),
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect(tauri.continueCdBurn).toHaveBeenCalledOnce();
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeEnabled();
+  });
+});
+
+describe("quitting mid-burn", () => {
+  it.each([
+    [{}, /the disc can't be used anymore/],
+    [
+      { cancelSpoilsDisc: false, phase: { name: "preparingAudio" } },
+      /the disc stays blank/,
+    ],
+    [{ canCancel: false }, /quit as soon as the disc is done/],
+    [
+      { cancelSpoilsDisc: false, phase: { name: "verifying" } },
+      /rest of the check is skipped/,
+    ],
+  ] as [Partial<CdBurnState>, RegExp][])(
+    "says what it does to the disc (%#)",
+    (change, text) => {
+      burning(change);
+      act(() => useCdBurnStore.getState().openQuitPrompt());
+      expect(screen.getByText(text)).toBeInTheDocument();
+    },
+  );
+
+  it("waits for the drive after the user agreed", () => {
+    burning();
+    act(() => useCdBurnStore.getState().openQuitPrompt());
+    fireEvent.click(screen.getByRole("button", { name: "Quit" }));
+    expect(screen.getByText(/Stopping the burn/)).toBeInTheDocument();
+    act(() =>
+      useCdBurnStore.setState({ burn: burnState({ cancelling: true }) }),
+    );
+    expect(screen.getByRole("button", { name: "Quit" })).toBeDisabled();
   });
 });

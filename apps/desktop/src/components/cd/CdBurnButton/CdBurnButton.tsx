@@ -18,8 +18,9 @@ import { useUpdaterStore } from "@/store/useUpdaterStore";
 import type { CdBurnerCheck } from "@/types/cdBurn";
 
 /**
- * Burn, with how to burn in a menu beside it. While a disc is being burned (on
- * any drive) it leads to that burn instead.
+ * Burn, with how to burn in a menu beside it. While this drive burns it is
+ * Cancel (and Continue once the disc is wanted back); while another drive
+ * burns it leads there. The toast tells how the burn is going.
  */
 export function CdBurnButton({
   driveId,
@@ -31,7 +32,9 @@ export function CdBurnButton({
   check: CdBurnerCheck | null;
   canBurn: boolean;
 }) {
-  const active = useCdBurnStore((s) => isBurnActive(s.burn));
+  const burn = useCdBurnStore((s) => (isBurnActive(s.burn) ? s.burn : null));
+  const requestCancel = useCdBurnStore((s) => s.requestCancel);
+  const continueWithDisc = useCdBurnStore((s) => s.continueWithDisc);
   const starting = useCdBurnStore((s) => s.starting);
   const options = useCdBurnStore((s) => s.options);
   const setOptions = useCdBurnStore((s) => s.setOptions);
@@ -40,7 +43,33 @@ export function CdBurnButton({
   const updating = useUpdaterStore((s) => s.status === "downloading");
   const show = useCdBurnStore((s) => s.show);
 
-  if (active) {
+  if (burn?.driveId === driveId) {
+    return (
+      <>
+        {burn.status === "needsDisc" ? (
+          <Button
+            size="sm"
+            title={t("library:cd.burn.screen.needsDiscBody")}
+            onClick={() => void continueWithDisc()}
+          >
+            {t("library:cd.burn.screen.continue")}
+          </Button>
+        ) : null}
+        <Button
+          variant="secondary"
+          size="sm"
+          disabled={!burn.canCancel || burn.cancelling}
+          onClick={requestCancel}
+        >
+          {burn.cancelling
+            ? t("library:cd.burn.screen.cancelling")
+            : t("library:cd.burn.screen.cancel")}
+        </Button>
+      </>
+    );
+  }
+
+  if (burn) {
     return (
       <Button variant="secondary" size="sm" onClick={show}>
         <IconDisc2 />

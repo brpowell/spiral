@@ -85,24 +85,12 @@
         "droppedPerformer": "The artist can't be written on a CD, or doesn't fit, so it's left out"
       },
       "screen": {
-        "title": "Burning {{disc}}",
-        "titleTest": "Testing {{disc}}",
         "needsDisc": "Put the disc back in",
         "needsDiscBody": "The test burn went well. The drive pushed the disc out, and it's still blank. Put it back in, then continue.",
         "needsDiscProblem": "That didn't work: {{problem}}",
-        "finished": "{{disc}} is ready",
-        "finishedUnsure": "{{disc}} is burned, but check it",
-        "failed": "Couldn't burn {{disc}}",
-        "failedTest": "The test burn of {{disc}} failed",
-        "cancelled": "Burn cancelled",
-        "untitled": "your CD",
-        "untitledStart": "Your CD",
-        "timeLeft": "About {{time}} left",
-        "keepRunning": "You can keep using Spiral. Keep the computer on and the drive connected.",
         "cancel": "Cancel",
         "cancelling": "Cancelling…",
-        "continue": "Continue",
-        "done": "Done"
+        "continue": "Continue"
       },
       "phase": {
         "checking": "Checking the drive…",
@@ -121,13 +109,6 @@
         "leadOut": "Testing the end of the disc…",
         "finishing": "Finishing the test…"
       },
-      "buffer": {
-        "label": "Buffer",
-        "good": "Healthy",
-        "low": "Running low",
-        "paused_one": "Ran dry {{count}} time, the drive waited",
-        "paused_other": "Ran dry {{count}} times, the drive waited"
-      },
       "verification": {
         "trackList": {
           "passed": "The disc has all the tracks.",
@@ -144,8 +125,7 @@
           "passed": "The audio on the disc matches your files.",
           "failed": "The audio on the disc differs from your files.",
           "unreadable": "The audio couldn't be read back."
-        },
-        "advice": "Play the disc to hear if it's all right, or burn a new one at a lower speed."
+        }
       },
       "errors": {
         "unavailable": "This version of Spiral can't burn CDs.",
@@ -183,9 +163,7 @@
         "newDisc": "Try again with a new blank CD-R.",
         "newDiscOrLowerSpeed": "Try a new disc or a lower speed.",
         "checkDrive": "Check the drive's cable, then try again."
-      },
-      "discSpoiled": "This disc can't be used anymore.",
-      "discStillBlank": "The disc is still blank."
+      }
     },
     "editor": {
       "editAlbum": "Edit Album",

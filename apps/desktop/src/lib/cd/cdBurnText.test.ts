@@ -2,12 +2,10 @@ import { describe, expect, it } from "vitest";
 import enLibrary from "@/locales/en/library.json";
 import { burnError, burnState } from "./cdBurnTestState";
 import {
-  burnDiscFate,
   burnErrorText,
   burnNeedsAttention,
   burnPhaseText,
   burnSpeedLabel,
-  burnTimeLeftText,
   burnTitleNotes,
 } from "./cdBurnText";
 import type { CdBurnErrorCode } from "@/types/cdBurn";
@@ -39,18 +37,6 @@ describe("burn errors", () => {
       expect(text).not.toContain("library:");
     }
   });
-
-  it("say what became of the disc once the drive had started on it", () => {
-    expect(burnDiscFate(burnError())).toBe("This disc can't be used anymore.");
-    expect(burnDiscFate(burnError({ discSpoiled: false }))).toBe(
-      "The disc is still blank.",
-    );
-    expect(
-      burnDiscFate(
-        burnError({ discSpoiled: false, phase: { name: "preparingAudio" } }),
-      ),
-    ).toBeNull();
-  });
 });
 
 describe("burn progress", () => {
@@ -58,14 +44,6 @@ describe("burn progress", () => {
     const phase = { name: "track", number: 2, of: 3 } as const;
     expect(burnPhaseText(phase, "test")).toBe("Testing track 2 of 3…");
     expect(burnPhaseText(phase, "burn")).toBe("Writing track 2 of 3…");
-  });
-
-  it("rounds the time left up", () => {
-    const left = (secondsLeft: number | null) =>
-      burnTimeLeftText(burnState({ secondsLeft }));
-    expect(left(95)).toBe("About 2m left");
-    expect(left(42)).toBe("About 50s left");
-    expect(left(null)).toBeNull();
   });
 
   it("names speeds as drives do", () => {
