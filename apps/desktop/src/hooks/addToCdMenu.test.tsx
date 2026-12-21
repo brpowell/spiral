@@ -4,7 +4,11 @@ import {
   resetCdBurningAvailableForTests,
   setCdBurningAvailableForTests,
 } from "@/store/useCdBurningAvailableStore";
+import { burnState } from "@/lib/cd/cdBurnTestState";
 import { useCdBurnListStore } from "@/store/useCdBurnListStore";
+import { useCdBurnStore } from "@/store/useCdBurnStore";
+import { useCdStore } from "@/store/useCdStore";
+import type { CdDisc } from "@/types/cd";
 import { usePlayerStore } from "@/store/usePlayerStore";
 import type { Album } from "@/types/album";
 import type { Playlist } from "@/types/playlist";
@@ -82,9 +86,21 @@ function shape() {
     .groups.map((group) => group.tracks.map((t) => t.trackId));
 }
 
+/** A drive with a disc in it, blank unless said otherwise. */
+function insert(state: CdDisc["state"] = "blank") {
+  useCdStore.setState({
+    drives: [{ id: "disk6", name: "Burner", hasDisc: true }],
+    discsByDriveId: {
+      disk6: { driveId: "disk6", state, tracks: [] } as CdDisc,
+    },
+  });
+}
+
 beforeEach(() => {
   usePlayerStore.setState({ library: tracks, selectedTrackIds: [] });
   useCdBurnListStore.getState().clear();
+  useCdBurnStore.setState({ burn: null });
+  insert();
 });
 
 afterEach(() => {
@@ -95,6 +111,29 @@ describe("Add to CD", () => {
   it.each(harnesses)("is hidden on the %s menu without the flag", (_, H) => {
     setCdBurningAvailableForTests(false);
     render(<H />);
+    openMenu();
+    expect(
+      screen.queryByRole("menuitem", { name: /to CD/ }),
+    ).not.toBeInTheDocument();
+  });
+
+  it.each(harnesses)(
+    "is hidden on the %s menu with no blank disc in a drive",
+    (_, H) => {
+      setCdBurningAvailableForTests(true);
+      insert("audio");
+      render(<H />);
+      openMenu();
+      expect(
+        screen.queryByRole("menuitem", { name: /to CD/ }),
+      ).not.toBeInTheDocument();
+    },
+  );
+
+  it("is hidden while a disc burns", () => {
+    setCdBurningAvailableForTests(true);
+    useCdBurnStore.setState({ burn: burnState() });
+    render(<TrackHarness />);
     openMenu();
     expect(
       screen.queryByRole("menuitem", { name: /to CD/ }),
