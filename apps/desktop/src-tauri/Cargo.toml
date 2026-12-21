@@ -22,6 +22,9 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 # Never pass --features dev-bins to `tauri build`.
 [features]
 dev-bins = []
+# Dev only: a simulated CD burner for trying out burning without a drive or discs
+# (src/cd/burn/job/simulated.rs). Debug builds only; every call site is cfg-guarded.
+fake-cd-drive = []
 # Dev only: Unix-socket bridge so a coding agent can screenshot, eval JS in and
 # read logs from the running app (src/agent_bridge.rs, scripts/agent.mjs).
 # macOS and Linux debug builds only; every call site is cfg-guarded. Never ship it.

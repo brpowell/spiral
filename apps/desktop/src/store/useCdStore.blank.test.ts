@@ -195,5 +195,8 @@ describe("useCdStore with a blank disc", () => {
     await flush();
     expect(mockGetDiscInfo).toHaveBeenCalledTimes(1);
     expect(useCdStore.getState().discsByDriveId[DRIVE_ID]).toEqual(audioDisc);
+    // Spiral wrote it, names included, so there is nothing to look up.
+    expect(mockPeekDiscMetadataCache).not.toHaveBeenCalled();
+    expect(mockLookupDiscMetadata).not.toHaveBeenCalled();
   });
 });

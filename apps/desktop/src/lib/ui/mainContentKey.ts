@@ -9,6 +9,7 @@ export interface MainContentNav {
   playlistId: PlaylistId | null;
   cdDriveId: string | null;
   deviceId: string | null;
+  cdBurnOpen: boolean;
 }
 
 /**
@@ -17,6 +18,7 @@ export interface MainContentNav {
  * opened from, in the order `MainContent` picks its view.
  */
 export function mainContentKey(nav: MainContentNav): string {
+  if (nav.cdBurnOpen) return "cd-burn";
   if (nav.deviceId != null) return `device-${nav.deviceId}`;
   if (nav.cdDriveId != null) return `cd-${nav.cdDriveId}`;
   if (nav.playlistId != null) return `playlist-${nav.playlistId}`;

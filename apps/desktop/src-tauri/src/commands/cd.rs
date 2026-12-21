@@ -1,4 +1,7 @@
 use crate::activity_log::{self, ActivityLogContext};
+use crate::cd::burn::job::{self, state::BurnState};
+use crate::cd::burn::writer::error::BurnError;
+use crate::cd::cd_text_encode::CdTextChange;
 use crate::cd::platform;
 use crate::cd::playback;
 use crate::cd::playback::{CdPlaybackPosition, CdPlaybackStarted};
@@ -22,6 +25,59 @@ pub(crate) struct DiscTocTrack {
 #[tauri::command]
 pub fn get_cd_burning_available() -> bool {
     crate::cd::gate::cd_burning_available()
+}
+
+/// What a burn on this drive and its blank disc would be: see [`job`].
+#[tauri::command]
+pub async fn check_cd_burner(drive_id: String) -> Result<job::BurnerCheck, BurnError> {
+    tauri::async_runtime::spawn_blocking(move || job::check(&drive_id))
+        .await
+        .map_err(BurnError::internal)?
+}
+
+/// The titles and names a burn would have to change or leave out.
+#[tauri::command]
+pub fn preview_cd_burn_text(text: job::DiscText) -> Result<Vec<CdTextChange>, String> {
+    job::preview_text(&text)
+}
+
+#[tauri::command]
+pub fn start_cd_burn(app: AppHandle, request: job::BurnRequest) -> Result<BurnState, BurnError> {
+    job::start(app, request)
+}
+
+#[tauri::command]
+pub fn get_cd_burn_state() -> Option<BurnState> {
+    job::current()
+}
+
+#[tauri::command]
+pub fn cancel_cd_burn() {
+    job::cancel();
+}
+
+/// The user has put back the disc that the drive pushed out after a test burn.
+#[tauri::command]
+pub fn continue_cd_burn() {
+    job::disc_returned();
+}
+
+#[tauri::command]
+pub fn dismiss_cd_burn() {
+    job::dismiss();
+}
+
+/// Plugs in a CD burner that isn't there, for trying out the app: see [`job::simulated`].
+#[cfg(all(debug_assertions, feature = "fake-cd-drive"))]
+#[tauri::command]
+pub fn set_fake_cd_drive(traits: Option<Vec<String>>) -> Result<(), String> {
+    job::simulated::plug_in(traits)
+}
+
+#[cfg(all(debug_assertions, feature = "fake-cd-drive"))]
+#[tauri::command]
+pub fn insert_fake_cd() {
+    job::simulated::insert_disc();
 }
 
 fn toc_tracks_from_disc(disc: &CdDisc) -> Vec<(u32, f64)> {

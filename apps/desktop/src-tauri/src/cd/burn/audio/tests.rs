@@ -99,7 +99,7 @@ impl ToneSpec {
 }
 
 /// Burns `groups` of tones to memory; returns the layout and the PCM as stereo frames.
-fn burn(groups: &[Vec<ToneSpec>]) -> Result<(DiscLayout, Vec<[i16; 2]>), String> {
+fn burn(groups: &[Vec<ToneSpec>]) -> Result<(DiscLayout, Vec<[i16; 2]>), PrepareError> {
     let mut specs = HashMap::new();
     let burn_groups: Vec<BurnGroup> = groups
         .iter()
@@ -366,7 +366,8 @@ fn a_read_error_fails_the_burn() {
         ..ToneSpec::cd(200_000)
     };
     let err = burn(&[vec![ToneSpec::cd(200_000), broken]]).unwrap_err();
-    assert!(err.contains("read failed"), "{err}");
+    assert!(err.to_string().contains("read failed"), "{err}");
+    assert!(matches!(err, PrepareError::Track { number: 2, .. }));
 }
 
 #[test]
@@ -448,7 +449,7 @@ fn prepares_real_files_into_a_temp_pcm_file() {
         ],
     }];
     let pcm_path = dir.path().join("disc.pcm");
-    let prepared = prepare_disc_audio_at(&groups, &pcm_path).unwrap();
+    let prepared = prepare_disc_audio_at(&groups, &pcm_path, &mut |_| true).unwrap();
     let bytes = std::fs::read(&prepared.pcm_path).unwrap();
     assert_eq!(bytes.len() as u64, prepared.layout.total_bytes());
 
@@ -507,7 +508,8 @@ fn a_24_bit_wav_is_dithered_to_16_bits() {
             isrc: None,
         }],
     }];
-    let prepared = prepare_disc_audio_at(&groups, &dir.path().join("disc.pcm")).unwrap();
+    let prepared =
+        prepare_disc_audio_at(&groups, &dir.path().join("disc.pcm"), &mut |_| true).unwrap();
     let bytes = std::fs::read(&prepared.pcm_path).unwrap();
     let start = GROUP_GAP_FRAMES as usize * 4;
     let out: Vec<f64> = bytes[start..start + frames * 4]
@@ -535,7 +537,71 @@ fn a_file_that_will_not_open_leaves_no_pcm_behind() {
             isrc: None,
         }],
     }];
-    let err = prepare_disc_audio_at(&groups, &pcm_path).unwrap_err();
-    assert!(err.contains("missing.flac"), "{err}");
+    let err = prepare_disc_audio_at(&groups, &pcm_path, &mut |_| true).unwrap_err();
+    assert!(err.to_string().contains("missing.flac"), "{err}");
+    assert!(matches!(err, PrepareError::Track { number: 1, .. }));
     assert!(!pcm_path.exists());
+}
+
+#[test]
+fn preparing_can_be_watched_and_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    let track = dir.path().join("long.wav");
+    std::fs::write(&track, silent_wav(60)).unwrap();
+    let groups = [BurnGroup {
+        tracks: vec![BurnTrack {
+            path: track,
+            isrc: None,
+        }],
+    }];
+    let pcm_path = dir.path().join("disc.pcm");
+
+    let mut seen = Vec::new();
+    let mut watch = |bytes| {
+        seen.push(bytes);
+        true
+    };
+    let prepared = prepare_disc_audio_at(&groups, &pcm_path, &mut watch).unwrap();
+    assert!(seen.len() > 5 && seen.is_sorted());
+    assert!(*seen.last().unwrap() <= prepared.layout.total_bytes());
+    drop(prepared);
+
+    let stopped = prepare_disc_audio_at(&groups, &pcm_path, &mut |bytes| bytes < 3_000_000);
+    assert_eq!(stopped.unwrap_err(), PrepareError::Cancelled);
+    assert!(!pcm_path.exists());
+}
+
+/// A silent 16-bit stereo WAV file.
+fn silent_wav(seconds: u32) -> Vec<u8> {
+    let data = seconds * 176_400;
+    let mut wav = b"RIFF".to_vec();
+    wav.extend((36 + data).to_le_bytes());
+    wav.extend(b"WAVEfmt ");
+    wav.extend(16u32.to_le_bytes());
+    wav.extend([1, 0, 2, 0]);
+    wav.extend(44_100u32.to_le_bytes());
+    wav.extend(176_400u32.to_le_bytes());
+    wav.extend([4, 0, 16, 0]);
+    wav.extend(b"data");
+    wav.extend(data.to_le_bytes());
+    wav.resize(wav.len() + data as usize, 0);
+    wav
+}
+
+#[test]
+fn only_old_leftovers_are_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = |name: &str, age_hours: u64| {
+        let path = dir.path().join(name);
+        let made = File::create(&path).unwrap();
+        let age = std::time::Duration::from_secs(age_hours * 3600);
+        made.set_modified(std::time::SystemTime::now() - age)
+            .unwrap();
+        path
+    };
+    let old = file("spiral-cd-burn-1.pcm", 48);
+    let recent = file("spiral-cd-burn-2.pcm", 1);
+    let other = file("somebody-elses.pcm", 48);
+    remove_leftovers(dir.path());
+    assert!(!old.exists() && recent.exists() && other.exists());
 }

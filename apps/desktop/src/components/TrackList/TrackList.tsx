@@ -99,6 +99,8 @@ interface TrackListProps {
    * library tracks (the CD burn list's).
    */
   rowMenu?: TrackRowMenuComponent;
+  /** A remark on a track, shown as a mark after its title. */
+  titleNotes?: ReadonlyMap<TrackListId, string>;
   /** Tracks on their way to a device: greyed out, with an icon for which. */
   transferStates?: ReadonlyMap<TrackListId, TrackTransferState>;
   /** Grow to fill the parent. Use false when the list lives in a page-style scroller. */
@@ -222,6 +224,7 @@ export function TrackList({
   cdImportCompletedTrackIds,
   transferStates,
   rowMenu,
+  titleNotes,
   fillHeight = true,
   pageScrollRef,
 }: TrackListProps) {
@@ -640,6 +643,7 @@ export function TrackList({
       cdImportCompletedTrackIds,
       transferState: transferStates?.get(track.id),
       rowMenu,
+      titleNote: titleNotes?.get(track.id),
       virtualStyle,
       tabIndex: getRowTabIndex(displayIndex),
       rowRef: setRowRef(displayIndex),

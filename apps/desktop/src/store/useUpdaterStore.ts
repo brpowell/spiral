@@ -14,6 +14,7 @@ import { saveLibrarySettings } from "@/lib/tauri";
 import {
   availableUpdateActions,
   availableUpdatePayload,
+  updateBlockedByBurnPayload,
 } from "@/lib/toast/toastPayloads";
 import { isTauri } from "@/lib/windows/windowRole";
 import {
@@ -21,6 +22,7 @@ import {
   type BackgroundTaskAction,
   type BackgroundTaskSettleAsOptions,
 } from "./useBackgroundTasksStore";
+import { isBurnActive, useCdBurnStore } from "./useCdBurnStore";
 import { useWhatsNewStore } from "./useWhatsNewStore";
 
 export type UpdaterStatus =
@@ -295,6 +297,12 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
   installAvailableUpdate: async () => {
     if (!isTauri()) return;
     if (get().status === "downloading") return;
+    if (isBurnActive(useCdBurnStore.getState().burn)) {
+      useBackgroundTasksStore
+        .getState()
+        .showToast(updateBlockedByBurnPayload());
+      return;
+    }
     const isMock = get().mockRelease;
     if (!isMock && !isUpdaterEnabled()) {
       const message = t("common:updates.error.disabledInDev");

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { CdBurnButton } from "@/components/cd/CdBurnButton/CdBurnButton";
 import { CdBurnAlerts } from "@/components/cd/CdBurnAlerts/CdBurnAlerts";
 import { CdBurnStorageBar } from "@/components/cd/CdBurnStorageBar/CdBurnStorageBar";
 import { CdBurnTextDialog } from "@/components/cd/CdBurnTextDialog/CdBurnTextDialog";
@@ -31,6 +32,7 @@ import { ensureCdHeroArtValid } from "@/lib/cd/cdArt";
 import {
   burnLayout,
   burnListFits,
+  burnListProblem,
   burnTrackCount,
   CD_SECTORS_PER_SECOND,
 } from "@/lib/cd/burnList";
@@ -58,12 +60,15 @@ import {
   isAlbumInLibrary,
   linkableArtistKey,
 } from "@/lib/tracks/trackNavigation";
+import { useCdBurnerCheck } from "@/hooks/useCdBurnerCheck";
+import { useCdBurnTextChanges } from "@/hooks/useCdBurnTextChanges";
 import { useTagGroupKeys } from "@/hooks/useTagGroupKeys";
 import {
   setAllTracksChecked,
   toggleTrackChecked,
 } from "@/lib/tracks/trackCheckSelection";
 import { useCdBurningAvailable } from "@/store/useCdBurningAvailableStore";
+import { isBurnActive, useCdBurnStore } from "@/store/useCdBurnStore";
 import { useCdBurnListStore } from "@/store/useCdBurnListStore";
 import { getCdDriveById, useCdStore } from "@/store/useCdStore";
 import { useCdImportBlockingPlayback } from "@/hooks/useCdImportBlockingPlayback";
@@ -154,10 +159,6 @@ export function CdDetailView({ driveId, albums, artists }: CdDetailViewProps) {
   const cdBurningAvailable = useCdBurningAvailable();
   const burnGroups = useCdBurnListStore((s) => s.groups);
   const burnListTrackCount = burnTrackCount(burnGroups);
-  const burnTotalSeconds = useMemo(
-    () => burnLayout(burnGroups).totalSeconds,
-    [burnGroups],
-  );
   const [burnTextOpen, setBurnTextOpen] = useState(false);
   const [clearBurnListOpen, setClearBurnListOpen] = useState(false);
   const clearBurnList = useCdBurnListStore((s) => s.clear);
@@ -186,6 +187,29 @@ export function CdDetailView({ driveId, albums, artists }: CdDetailViewProps) {
     if (rawDisc == null) return rawDisc;
     return mergeDiscDisplayLayers(rawDisc, remoteMetadata, discOverride);
   }, [rawDisc, remoteMetadata, discOverride]);
+  const { check: burnerCheck, error: burnerError } = useCdBurnerCheck(
+    driveId,
+    cdBurningAvailable && isBlankDisc(rawDisc) ? (rawDisc ?? null) : null,
+  );
+  const writeCapabilities = burnerCheck
+    ? {
+        sessionAtOnce: burnerCheck.mode !== "trackAtOnce",
+        cdText: burnerCheck.mode === "gaplessWithCdText",
+      }
+    : disc?.writeCapabilities;
+  const burnTotalSeconds = useMemo(
+    () =>
+      burnLayout(burnGroups, {
+        gapless: burnerCheck?.mode !== "trackAtOnce",
+      }).totalSeconds,
+    [burnGroups, burnerCheck?.mode],
+  );
+  const burnTextChanges = useCdBurnTextChanges(
+    burnerCheck?.mode === "gaplessWithCdText",
+  );
+  const isBurningHere = useCdBurnStore(
+    (s) => isBurnActive(s.burn) && s.burn?.driveId === driveId,
+  );
   const isLoading = loadingDriveIds.has(driveId) || disc === undefined;
   const isLoadingCdText = cdtextLoadingDriveIds.has(driveId);
   const heroArtPath =
@@ -339,6 +363,7 @@ export function CdDetailView({ driveId, albums, artists }: CdDetailViewProps) {
   const blankStats = isBlank
     ? [
         disc?.rewritable ? t("library:cd.blank.rewritable") : null,
+        burnerCheck?.manufacturer ?? null,
         // With burning on, the disc space bar says this.
         freeSeconds != null && !showBurnList
           ? t("library:cd.blank.freeTime", {
@@ -347,15 +372,20 @@ export function CdDetailView({ driveId, albums, artists }: CdDetailViewProps) {
           : null,
       ].filter(Boolean)
     : [];
-  const burnFits = burnListFits(burnTotalSeconds, disc?.freeSectors);
+  // The drive's own answer can differ from what the system read; believe the
+  // smaller, since the burn is refused if it doesn't fit.
+  const freeSectors =
+    isBlank && disc?.freeSectors
+      ? Math.min(disc.freeSectors, burnerCheck?.capacitySectors ?? Infinity)
+      : (burnerCheck?.capacitySectors ?? null);
+  const burnFits = burnListFits(burnTotalSeconds, freeSectors);
   const burnFreeSeconds =
-    isBlank && disc?.freeSectors != null && disc.freeSectors > 0
-      ? disc.freeSectors / CD_SECTORS_PER_SECOND
+    isBlank && freeSectors != null && freeSectors > 0
+      ? freeSectors / CD_SECTORS_PER_SECOND
       : null;
-  // The writer lands in a later change; until then Burn stays disabled.
-  const writerAvailable = false;
+  const listProblem = burnListProblem(burnGroups);
   const canBurn =
-    writerAvailable && isBlank && burnFits && burnListTrackCount > 0;
+    isBlank && burnFits && burnListTrackCount > 0 && listProblem == null;
   const totalDuration = disc ? albumTotalDurationSecondsFromCd(disc.tracks) : 0;
   const hasTracks = disc != null && disc.tracks.length > 0;
   const checkedCount = checkedTrackIds.length;
@@ -424,10 +454,11 @@ export function CdDetailView({ driveId, albums, artists }: CdDetailViewProps) {
               ) : null}
               <div className="detail-view__actions">
                 {showBurnList && isBlank ? (
-                  <Button variant="secondary" size="sm" disabled={!canBurn}>
-                    <IconDisc2 />
-                    {t("library:cd.burn.burn")}
-                  </Button>
+                  <CdBurnButton
+                    driveId={driveId}
+                    check={burnerCheck}
+                    canBurn={canBurn}
+                  />
                 ) : null}
                 {hasTracks && !showBurnList ? (
                   <>
@@ -457,6 +488,7 @@ export function CdDetailView({ driveId, albums, artists }: CdDetailViewProps) {
                   layoutDeps={[
                     tracks.length,
                     isEjecting,
+                    isBurningHere,
                     isFetchingMetadata,
                     remoteMetadata != null,
                     cdImportBlockingPlayback,
@@ -493,7 +525,7 @@ export function CdDetailView({ driveId, albums, artists }: CdDetailViewProps) {
                             ? t("library:cd.actions.ejecting")
                             : t("library:cd.actions.eject")
                         }
-                        disabled={isEjecting}
+                        disabled={isEjecting || isBurningHere}
                         onClick={() => {
                           close();
                           void ejectDrive(driveId);
@@ -590,7 +622,9 @@ export function CdDetailView({ driveId, albums, artists }: CdDetailViewProps) {
                 <CdBurnAlerts
                   usedSeconds={burnTotalSeconds}
                   freeSeconds={burnFreeSeconds}
-                  writeCapabilities={disc?.writeCapabilities}
+                  writeCapabilities={writeCapabilities}
+                  listProblem={listProblem}
+                  driveError={burnerError}
                 />
               ) : null}
             </div>
@@ -615,7 +649,10 @@ export function CdDetailView({ driveId, albums, artists }: CdDetailViewProps) {
                     : t("library:cd.burn.needsBlankDisc")}
                 </p>
               )}
-              <CdBurnTrackList pageScrollRef={scrollRef} />
+              <CdBurnTrackList
+                pageScrollRef={scrollRef}
+                textChanges={burnTextChanges}
+              />
             </>
           ) : isBlank ? (
             <p className="detail-view__status">

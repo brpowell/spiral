@@ -116,6 +116,17 @@
     "cdTrackFailed": "{{title}} couldn't be ripped",
     "cdTrackDamaged": "{{title}} couldn't be imported: the disc might be damaged, try cleaning it."
   },
+  "burn": {
+    "show": "Show",
+    "finished": "CD burned",
+    "finishedUnsure": "CD burned, but check it",
+    "failed": "Couldn't burn the CD",
+    "failedSpoiled": "Burn failed. The disc can't be used anymore.",
+    "cancelled": "Burn cancelled",
+    "cancelledSpoiled": "Burn cancelled. The disc can't be used anymore.",
+    "updateBlocked": "Spiral is burning a CD",
+    "updateBlockedDetail": "Install the update when the burn is done."
+  },
   "cdMetadata": {
     "lookingUp": "Looking up CD metadata…",
     "fetchingArt": "Fetching CD album art…",

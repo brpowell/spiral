@@ -10,6 +10,9 @@ import {
   availableUpdatePayload,
   availableUpdateActions,
   bulkTrackMetadataSavePayload,
+  cdBurnFailedPayload,
+  cdBurnFinishedSettleOptions,
+  cdBurnShowAction,
   cdPlaybackDamagedPayload,
   cdPlaybackFailurePayload,
   cdHeroArtFetchedSettleOptions,
@@ -41,6 +44,7 @@ import {
   themeApplyFailedPayload,
   themeCreateFailedPayload,
   themeSaveFailedPayload,
+  updateBlockedByBurnPayload,
   updaterCheckErrorPayload,
 } from "@/lib/toast/toastPayloads";
 import { ITEM_UPDATES_BULK_KEY } from "@/lib/items/itemRegistry";
@@ -49,6 +53,8 @@ import {
   importNoAudioSettleOptions,
 } from "@/lib/import/import";
 import { libraryRefreshSettleOptions } from "@/lib/refreshLibraryMetadata";
+import { burnPhaseText } from "@/lib/cd/cdBurnText";
+import type { CdBurnError, CdBurnState } from "@/types/cdBurn";
 import { ACTIVITY_LOG_DOMAINS } from "@/types/activityLog";
 import type { LyricsSearchCandidate } from "@/types/lyrics";
 import type { Track, TrackId } from "@/types/track";
@@ -418,6 +424,22 @@ export function toastLabUpdateAvailableActions() {
   });
 }
 
+const EXAMPLE_BURN = {
+  status: "finished",
+  discTitle: "Example Album",
+  verification: { trackList: "passed", cdText: "passed", audio: "skipped" },
+} as CdBurnState;
+
+const EXAMPLE_BURN_ERROR: CdBurnError = {
+  code: "writeFailed",
+  message: "Burn failed at 34:12.",
+  phase: { name: "track", number: 9, of: 12 },
+  sector: 153_900,
+  track: null,
+  retry: "newDiscOrLowerSpeed",
+  discSpoiled: true,
+};
+
 const EXAMPLE_TRACK = { title: "Example Track Title" };
 const EXAMPLE_FOLDER = "Music";
 
@@ -515,6 +537,89 @@ export const TOAST_LAB_SCENARIOS: ToastLabScenario[] = [
     source: "playbackToast.ts",
     fire: ({ showErrorToast, dismissMs }) => {
       showErrorToast(playbackFilesMissingPayload(3, { dismissMs }));
+    },
+  },
+  // —— CD burning ——
+  {
+    id: "cd-burn-finished",
+    group: "CD burning",
+    buttonLabel: "Burn · progress, finished",
+    source: "cdBurnToast.ts",
+    fire: ({ runInBackground, dismissMs, sleep }) => {
+      const tracks = 4;
+      void runInBackground({
+        key: "cd-burn",
+        label: burnPhaseText({ name: "preparingAudio" }, "burn"),
+        progressDisplay: "bar",
+        actions: [cdBurnShowAction()],
+        run: async (ctx) => {
+          await sleep(600);
+          for (let number = 1; number <= tracks; number++) {
+            ctx.setLabel(
+              burnPhaseText({ name: "track", number, of: tracks }, "burn"),
+            );
+            ctx.setProgress((number / tracks) * 100, 100);
+            await sleep(500);
+          }
+          ctx.settleAs({
+            ...cdBurnFinishedSettleOptions(EXAMPLE_BURN),
+            dismissMs,
+          });
+        },
+      });
+    },
+  },
+  {
+    id: "cd-burn-check-failed",
+    group: "CD burning",
+    buttonLabel: "Burn · disc differs",
+    source: "cdBurnToast.ts",
+    fire: ({ showToast, dismissMs }) => {
+      const { label, ...options } = cdBurnFinishedSettleOptions({
+        ...EXAMPLE_BURN,
+        verification: {
+          trackList: "passed",
+          cdText: "failed",
+          audio: "skipped",
+        },
+      });
+      showToast({ ...options, label: label ?? "", dismissMs });
+    },
+  },
+  {
+    id: "cd-burn-failed",
+    group: "CD burning",
+    buttonLabel: "Burn · failed",
+    source: "cdBurnToast.ts",
+    fire: ({ showErrorToast, dismissMs }) => {
+      showErrorToast(
+        cdBurnFailedPayload(EXAMPLE_BURN_ERROR, {
+          actions: [cdBurnShowAction()],
+          dismissMs,
+        }),
+      );
+    },
+  },
+  {
+    id: "cd-burn-cancelled",
+    group: "CD burning",
+    buttonLabel: "Burn · cancelled",
+    source: "cdBurnToast.ts",
+    fire: ({ showToast, dismissMs }) => {
+      showToast({
+        status: "cancelled",
+        label: t("toasts:burn.cancelledSpoiled"),
+        dismissMs,
+      });
+    },
+  },
+  {
+    id: "cd-burn-blocks-update",
+    group: "CD burning",
+    buttonLabel: "Burn · update has to wait",
+    source: "useUpdaterStore.ts",
+    fire: ({ showToast, dismissMs }) => {
+      showToast({ ...updateBlockedByBurnPayload(), dismissMs });
     },
   },
   {

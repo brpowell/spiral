@@ -49,6 +49,9 @@ impl PcmSource for StreamingDecoder {
     }
 }
 
+/// How errors about the output, rather than a track, start.
+pub const WRITE_FAILED: &str = "Couldn't write the CD audio file";
+
 /// Input frames per resampler call.
 const RESAMPLER_CHUNK_FRAMES: usize = 1024;
 
@@ -321,5 +324,5 @@ impl ResampleRun {
 }
 
 fn write_failure(err: std::io::Error) -> String {
-    format!("Couldn't write the CD audio file: {err}")
+    format!("{WRITE_FAILED}: {err}")
 }

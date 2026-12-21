@@ -7,7 +7,6 @@
 use crate::cd::cd_text_encode::PACK_LEN;
 
 pub const LEAD_IN_SECTOR_BYTES: usize = 96;
-const SYMBOLS_PER_PACK: usize = 24;
 
 /// Packs spread over six-bit symbols, ready to be repeated through the lead-in.
 pub struct LeadInText {

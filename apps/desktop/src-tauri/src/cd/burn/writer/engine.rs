@@ -195,18 +195,7 @@ impl Burn<'_> {
                 "This drive can't do a test burn.",
             ));
         }
-        let needed = match self.mode {
-            BurnMode::TrackAtOnce => {
-                let ranges = track_at_once_ranges(&self.plan.layout);
-                let gaps = (ranges.len() as u32 - 1) * TRACK_AT_ONCE_GAP;
-                ranges
-                    .iter()
-                    .map(|range| range.end - range.start)
-                    .sum::<u32>()
-                    + gaps
-            }
-            _ => self.plan.layout.total_sectors - RED_BOOK_PREGAP_SECTORS,
-        };
+        let needed = sectors_needed(self.mode, &self.plan.layout);
         match self.report.disc.capacity_sectors {
             Some(capacity) if needed > capacity => Err(session.error(
                 BurnErrorCode::TooLong,
@@ -714,11 +703,25 @@ fn recording_status(session: &mut Session<'_>) -> Result<Option<RecordingStatus>
     }
 }
 
+/// Sectors `layout` takes up on the disc, from the start of track 1 to the lead-out.
+pub(in crate::cd::burn) fn sectors_needed(mode: BurnMode, layout: &DiscLayout) -> u32 {
+    if mode != BurnMode::TrackAtOnce {
+        return layout.total_sectors - RED_BOOK_PREGAP_SECTORS;
+    }
+    let ranges = track_at_once_ranges(layout);
+    let gaps = (ranges.len() as u32 - 1) * TRACK_AT_ONCE_GAP;
+    ranges
+        .iter()
+        .map(|range| range.end - range.start)
+        .sum::<u32>()
+        + gaps
+}
+
 /// The parts of the file each track gets in track-at-once mode, without the pregaps.
 ///
 /// A group starts and ends part-way through a sector, so up to half a sector of its audio can be
 /// in the pregap next to it. That sector is kept with the track the audio belongs to.
-fn track_at_once_ranges(layout: &DiscLayout) -> Vec<Range<u32>> {
+pub(in crate::cd::burn) fn track_at_once_ranges(layout: &DiscLayout) -> Vec<Range<u32>> {
     let tracks = &layout.tracks;
     tracks
         .iter()
@@ -741,6 +744,6 @@ fn source_error(session: &Session<'_>, err: &str) -> BurnError {
     )
 }
 
-fn minutes(sectors: u32) -> String {
+pub(in crate::cd::burn) fn minutes(sectors: u32) -> String {
     format!("{}:{:02}", sectors / 75 / 60, sectors / 75 % 60)
 }

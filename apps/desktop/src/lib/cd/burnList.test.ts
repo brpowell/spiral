@@ -10,6 +10,7 @@ import {
   burnGroupsFromTracks,
   burnLayout,
   burnListFits,
+  burnListProblem,
   burnListRows,
   defaultBurnDiscText,
   moveBurnTrack,
@@ -319,6 +320,27 @@ describe("capacity", () => {
 
   it("is empty with nothing on the list", () => {
     expect(burnLayout([])).toEqual({ tracks: [], totalSeconds: 0 });
+  });
+
+  it("adds a gap to every track on a drive that can't burn gapless", () => {
+    const groups = [album("1", "2", "3")];
+    const extra =
+      burnLayout(groups, { gapless: false }).totalSeconds -
+      burnLayout(groups).totalSeconds;
+    expect(extra).toBeCloseTo((3 * 154) / 75 - 2);
+  });
+
+  it("knows which lists no disc can hold", () => {
+    const list = (...seconds: (number | null)[]) =>
+      burnGroupsFromTracks(seconds.map((s, i) => track(String(i), s)));
+    expect(burnListProblem(list(60, null, 4))).toBeNull();
+    expect(burnListProblem(list(60, 3.9))).toEqual({
+      kind: "trackTooShort",
+      number: 2,
+    });
+    expect(burnListProblem(list(...Array(100).fill(60)))).toEqual({
+      kind: "tooManyTracks",
+    });
   });
 
   it("fits when the sectors needed are at most the free sectors", () => {

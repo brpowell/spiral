@@ -268,6 +268,7 @@ export interface TrackListRowProps {
   cdImportCompletedTrackIds?: ReadonlySet<TrackListId>;
   transferState?: TrackTransferState;
   rowMenu?: TrackRowMenuComponent;
+  titleNote?: string;
   virtualStyle?: CSSProperties;
   tabIndex: number;
   rowRef: (element: HTMLDivElement | null) => void;
@@ -314,6 +315,7 @@ function TrackListRowComponent({
   cdImportCompletedTrackIds,
   transferState,
   rowMenu: RowMenu,
+  titleNote,
   virtualStyle,
   tabIndex,
   rowRef,
@@ -495,7 +497,11 @@ function TrackListRowComponent({
               key={col.id}
               className="track-list__cell track-list__cell--title"
             >
-              <TrackItemTitle track={track} showAlbumArt={showAlbumArt} />
+              <TrackItemTitle
+                track={track}
+                showAlbumArt={showAlbumArt}
+                note={titleNote}
+              />
             </span>
           );
         }
@@ -681,6 +687,7 @@ function rowPropsEqual(
     prev.cdImportCompletedTrackIds === next.cdImportCompletedTrackIds &&
     prev.transferState === next.transferState &&
     prev.rowMenu === next.rowMenu &&
+    prev.titleNote === next.titleNote &&
     virtualStyleEqual(prev.virtualStyle, next.virtualStyle) &&
     prev.tabIndex === next.tabIndex &&
     prev.onRowFocus === next.onRowFocus &&

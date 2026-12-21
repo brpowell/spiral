@@ -18,10 +18,12 @@ import {
   burnListRows,
   movedBurnEntryId,
 } from "@/lib/cd/burnList";
+import { burnTitleNotes } from "@/lib/cd/cdBurnText";
 import { t } from "@/lib/i18n/i18n";
 import { tracksForContextAction } from "@/lib/tracks/trackSelection";
 import { useCdBurnListStore } from "@/store/useCdBurnListStore";
 import { usePlayerStore } from "@/store/usePlayerStore";
+import type { CdBurnTextChange } from "@/types/cdBurn";
 import type { Track } from "@/types/track";
 
 const noAlbumLinks = () => false;
@@ -98,13 +100,20 @@ function CdBurnRowMenu({
 
 interface CdBurnTrackListProps {
   pageScrollRef?: RefObject<HTMLElement | null>;
+  /** Names that can't go on the disc as they are; their tracks get a mark. */
+  textChanges?: CdBurnTextChange[];
 }
+
+const NO_CHANGES: CdBurnTextChange[] = [];
 
 /**
  * The burn list in the app's track list: numbered as on the disc, dragged to
  * reorder like a playlist, removed with Delete or the row menu.
  */
-export function CdBurnTrackList({ pageScrollRef }: CdBurnTrackListProps) {
+export function CdBurnTrackList({
+  pageScrollRef,
+  textChanges = NO_CHANGES,
+}: CdBurnTrackListProps) {
   const groups = useCdBurnListStore((s) => s.groups);
   const moveTrack = useCdBurnListStore((s) => s.moveTrack);
   const removeTracks = useCdBurnListStore((s) => s.removeTracks);
@@ -114,6 +123,10 @@ export function CdBurnTrackList({ pageScrollRef }: CdBurnTrackListProps) {
 
   const rows = useMemo(() => burnListRows(groups), [groups]);
   const rowIds = useMemo(() => rows.map((row) => row.id), [rows]);
+  const titleNotes = useMemo(
+    () => burnTitleNotes(textChanges, rowIds),
+    [textChanges, rowIds],
+  );
   // The rows aren't library tracks: Rust keys their tags, as for a CD's.
   const groupKeys = useTagGroupKeys(rows);
 
@@ -186,6 +199,7 @@ export function CdBurnTrackList({ pageScrollRef }: CdBurnTrackListProps) {
         reorderable
         onReorderTracks={handleReorder}
         rowMenu={CdBurnRowMenu}
+        titleNotes={titleNotes}
         canNavigateAlbum={noAlbumLinks}
         groupKeys={groupKeys}
         fillHeight={false}

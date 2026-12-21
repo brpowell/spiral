@@ -34,6 +34,8 @@ import { SidebarItem } from "./SidebarItem/SidebarItem";
 import { SidebarMoreMenu } from "./SidebarMoreMenu";
 import { SidebarPlaylistItem } from "./SidebarPlaylistItem";
 import { SidebarStudioItem } from "./SidebarStudioItem";
+import { SidebarCdBurnItem } from "./SidebarCdBurnItem";
+import { isBurnActive, useCdBurnStore } from "@/store/useCdBurnStore";
 import { SidebarCdDriveItem } from "./SidebarCdDriveItem";
 import { SidebarDeviceItem } from "./SidebarDeviceItem";
 import "./Sidebar.css";
@@ -87,6 +89,8 @@ export function Sidebar() {
   const playlistId = useNavigationStore((s) => s.playlistId);
   const cdDriveId = useNavigationStore((s) => s.cdDriveId);
   const deviceId = useNavigationStore((s) => s.deviceId);
+  const cdBurnOpen = useNavigationStore((s) => s.cdBurnOpen);
+  const isBurning = useCdBurnStore((s) => isBurnActive(s.burn));
   const setView = useNavigationStore((s) => s.setView);
   const playlists = usePlaylistStore((s) => s.playlists);
   const reorderPlaylists = usePlaylistStore((s) => s.reorderPlaylists);
@@ -115,7 +119,8 @@ export function Sidebar() {
               item.view === view &&
               playlistId == null &&
               cdDriveId == null &&
-              deviceId == null;
+              deviceId == null &&
+              !cdBurnOpen;
             return (
               <li key={item.view}>
                 <SidebarItem
@@ -134,9 +139,10 @@ export function Sidebar() {
           </li>
         </SidebarList>
 
-        {readyCdDrives.length > 0 || pairedDevices.length > 0 ? (
+        {readyCdDrives.length > 0 || pairedDevices.length > 0 || isBurning ? (
           <SidebarSection label={t("library:views.devices.title")}>
             <ul className="sidebar__device-list">
+              {isBurning ? <SidebarCdBurnItem /> : null}
               {readyCdDrives.map((drive) => (
                 <SidebarCdDriveItem key={drive.id} drive={drive} />
               ))}

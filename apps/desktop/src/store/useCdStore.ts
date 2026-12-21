@@ -504,6 +504,7 @@ function removeDriveNow(
 ): void {
   cancelDriveRemoval(driveId);
   cancelAbsentVerification(driveId);
+  burnedDiscDriveIds.delete(driveId);
 
   if (useNavigationStore.getState().cdDriveId === driveId) {
     useNavigationStore.getState().closeCdDrive();
@@ -541,6 +542,7 @@ function applyDrivesWithDisc(
   ) => void,
   get: () => CdState,
 ): void {
+  for (const driveId of rewrittenDriveIds) burnedDiscDriveIds.add(driveId);
   const withDisc = drivesWithDisc(incoming);
   const incomingIds = new Set(withDisc.map((drive) => drive.id));
   const prevDrivesById = new Map(
@@ -587,6 +589,12 @@ const inflightMetadataLoads = new Map<
   Promise<DiscMetadataLookup | undefined>
 >();
 
+/**
+ * Drives whose disc Spiral burned. It holds the user's own selection with its
+ * own names, so it isn't looked up on its own; they can still ask for it.
+ */
+const burnedDiscDriveIds = new Set<string>();
+
 async function maybeLoadDiscMetadata(
   driveId: string,
   get: () => CdState,
@@ -594,6 +602,7 @@ async function maybeLoadDiscMetadata(
   const disc = get().discsByDriveId[driveId];
   // Blank and data discs have nothing to match to a release.
   if (disc == null || !isAudioDisc(disc)) return;
+  if (burnedDiscDriveIds.has(driveId)) return;
 
   const discId = disc.discId ?? undefined;
   if (get().metadataByDriveId[driveId] != null) {

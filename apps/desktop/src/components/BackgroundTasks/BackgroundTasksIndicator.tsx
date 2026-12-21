@@ -17,6 +17,8 @@ import {
 } from "@/lib/items/itemRegistry";
 import { panelMotion } from "@/lib/ui/motion";
 import { cancelItemDownload, cancelLyricsFetch } from "@/lib/tauri";
+import { CD_BURN_TASK_KEY } from "@/lib/cd/cdBurnToast";
+import { useCdBurnStore } from "@/store/useCdBurnStore";
 import { useCdImportStore } from "@/store/useCdImportStore";
 import {
   useBackgroundTasksStore,
@@ -99,6 +101,7 @@ function resolveCancelAction(
   task: BackgroundTask,
   cancelRequested: boolean,
   onCancel: () => void,
+  tooLate: boolean,
 ): BackgroundTaskAction | null {
   if (task.status !== "running" || !task.cancellable) return null;
   if (task.actions?.some((action) => action.id === "cancel")) return null;
@@ -107,7 +110,7 @@ function resolveCancelAction(
     label: cancelRequested ? "Cancelling…" : "Cancel",
     variant: "ghost",
     align: "end",
-    disabled: cancelRequested,
+    disabled: cancelRequested || tooLate,
     dismissOnClick: false,
     onClick: onCancel,
   };
@@ -117,8 +120,9 @@ function resolveActions(
   task: BackgroundTask,
   cancelRequested: boolean,
   onCancel: () => void,
+  tooLate: boolean,
 ): BackgroundTaskAction[] {
-  const cancel = resolveCancelAction(task, cancelRequested, onCancel);
+  const cancel = resolveCancelAction(task, cancelRequested, onCancel, tooLate);
   return [...(task.actions ?? []), ...(cancel ? [cancel] : [])];
 }
 
@@ -177,6 +181,10 @@ function BackgroundTaskItem({ task }: { task: BackgroundTask }) {
   const requestCancel = useBackgroundTasksStore((s) => s.requestCancel);
   const requestCancelImport = useCdImportStore((s) => s.requestCancelImport);
   const cdCancelRequested = useCdImportStore((s) => s.cancelRequested);
+  const requestCancelBurn = useCdBurnStore((s) => s.requestCancel);
+  const burnCancelling = useCdBurnStore((s) => s.burn?.cancelling ?? false);
+  const burnCanCancel = useCdBurnStore((s) => s.burn?.canCancel ?? false);
+  const isCdBurn = task.key === CD_BURN_TASK_KEY;
   const showProgressBar =
     task.progressDisplay === "bar" &&
     task.progress != null &&
@@ -189,11 +197,15 @@ function BackgroundTaskItem({ task }: { task: BackgroundTask }) {
   const cancelRequested =
     task.key === "cd-import"
       ? cdCancelRequested
-      : Boolean(task.cancelRequested);
+      : isCdBurn
+        ? burnCancelling
+        : Boolean(task.cancelRequested);
 
   const handleCancel = () => {
     if (task.key === "cd-import") {
       requestCancelImport();
+    } else if (isCdBurn) {
+      requestCancelBurn();
     } else {
       requestCancel(task.id);
       if (task.key === LYRICS_FETCH_MISSING_KEY) {
@@ -208,7 +220,12 @@ function BackgroundTaskItem({ task }: { task: BackgroundTask }) {
     }
   };
 
-  const actions = resolveActions(task, cancelRequested, handleCancel);
+  const actions = resolveActions(
+    task,
+    cancelRequested,
+    handleCancel,
+    isCdBurn && !burnCanCancel,
+  );
   const actionsPlacement = resolveActionsPlacement(task, actions);
   const hasBottomActions = actions.length > 0 && actionsPlacement === "bottom";
   const hasEndActions = actions.length > 0 && actionsPlacement === "end";

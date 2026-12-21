@@ -9,6 +9,7 @@ const none: MainContentNav = {
   playlistId: null,
   cdDriveId: null,
   deviceId: null,
+  cdBurnOpen: false,
 };
 
 describe("mainContentKey", () => {

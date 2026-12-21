@@ -38,6 +38,7 @@ pub struct SenseData {
 }
 
 impl SenseData {
+    #[cfg(any(test, all(debug_assertions, feature = "fake-cd-drive")))]
     pub const fn new(key: u8, asc: u8, ascq: u8) -> Self {
         Self {
             key,

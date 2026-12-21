@@ -27,7 +27,7 @@
     "blank": {
       "title": "Blank CD",
       "rewritable": "CD-RW",
-      "message": "This disc is blank. Burning audio CDs is coming in a later update.",
+      "message": "This disc is blank.",
       "freeTime": "{{time}} free"
     },
     "burn": {
@@ -63,7 +63,148 @@
       "notWritable": "This disc can't be written. Insert a blank CD-R to burn your list.",
       "showList_one": "Burn List ({{count}} track)",
       "showList_other": "Burn List ({{count}} tracks)",
-      "showDisc": "Show Disc Tracks"
+      "showDisc": "Show Disc Tracks",
+      "burning": "Burning…",
+      "options": {
+        "aria": "Burn options",
+        "testFirst": "Test Burn First",
+        "verifyAudio": "Verify Audio After Burning",
+        "speed": "Speed",
+        "maxSpeed": "Maximum",
+        "speedValue": "{{speed}}x"
+      },
+      "checkingDrive": "Checking the drive…",
+      "problem": {
+        "tooManyTracks": "A CD holds up to 99 tracks. Remove some to continue burning.",
+        "trackTooShort": "Track {{track}} is shorter than 4 seconds, the shortest a CD track can be. Remove it to continue burning."
+      },
+      "textNote": {
+        "changedTitle": "The title goes on the disc as “{{written}}”",
+        "changedPerformer": "The artist goes on the disc as “{{written}}”",
+        "droppedTitle": "The title can't be written on a CD, so it's left out",
+        "droppedPerformer": "The artist can't be written on a CD, or doesn't fit, so it's left out",
+        "disc": "Disc",
+        "track": "Track {{track}}",
+        "line": "{{what}}: {{note}}."
+      },
+      "screen": {
+        "title": "Burning {{disc}}",
+        "titleTest": "Testing {{disc}}",
+        "needsDisc": "Put the disc back in",
+        "needsDiscBody": "The test burn went well. The drive pushed the disc out, and it's still blank. Put it back in, then continue.",
+        "needsDiscProblem": "That didn't work: {{problem}}",
+        "finished": "{{disc}} is ready",
+        "finishedUnsure": "{{disc}} is burned, but check it",
+        "failed": "Couldn't burn {{disc}}",
+        "failedTest": "The test burn of {{disc}} failed",
+        "cancelled": "Burn cancelled",
+        "untitled": "your CD",
+        "untitledStart": "Your CD",
+        "timeLeft": "About {{time}} left",
+        "keepRunning": "You can keep using Spiral. Keep the computer on and the drive connected.",
+        "cancel": "Cancel",
+        "cancelling": "Cancelling…",
+        "continue": "Continue",
+        "done": "Done",
+        "details": "Details",
+        "speed": "Speed",
+        "speedUnknown": "Not known yet",
+        "changedText": "Changed text",
+        "log": "Log"
+      },
+      "phase": {
+        "checking": "Checking the drive…",
+        "preparingAudio": "Preparing the audio…",
+        "calibrating": "Adjusting the laser…",
+        "leadIn": "Writing the start of the disc…",
+        "track": "Writing track {{number}} of {{of}}…",
+        "leadOut": "Writing the end of the disc…",
+        "finishing": "Finishing the disc…",
+        "verifying": "Checking the disc…",
+        "comparing": "Comparing the audio…"
+      },
+      "testPhase": {
+        "leadIn": "Testing the start of the disc…",
+        "track": "Testing track {{number}} of {{of}}…",
+        "leadOut": "Testing the end of the disc…",
+        "finishing": "Finishing the test…"
+      },
+      "buffer": {
+        "label": "Buffer",
+        "good": "Healthy",
+        "low": "Running low",
+        "paused_one": "Ran dry {{count}} time, the drive waited",
+        "paused_other": "Ran dry {{count}} times, the drive waited"
+      },
+      "verification": {
+        "trackList": {
+          "passed": "The disc has all the tracks.",
+          "failed": "The tracks on the disc don't match the list.",
+          "unreadable": "The disc couldn't be read back.",
+          "skipped": "The disc wasn't checked."
+        },
+        "cdText": {
+          "passed": "The track names are on the disc.",
+          "failed": "The track names on the disc don't match the list.",
+          "unreadable": "The track names couldn't be read back."
+        },
+        "audio": {
+          "passed": "The audio on the disc matches your files.",
+          "failed": "The audio on the disc differs from your files.",
+          "unreadable": "The audio couldn't be read back."
+        },
+        "advice": "Play the disc to hear if it's all right, or burn a new one at a lower speed."
+      },
+      "log": {
+        "testBurn": "Test burn, with the laser off",
+        "realBurn": "Burn",
+        "speedMax": "Writing at {{actual}} (maximum)",
+        "speed": "Writing at {{actual}} (asked for {{requested}})",
+        "underrun": "The buffer ran dry and the drive waited",
+        "discEjected": "The drive pushed the disc out",
+        "discReturned": "The disc is back in",
+        "verified": "The disc is as it should be",
+        "notVerified": "The disc isn't all as it should be"
+      },
+      "errors": {
+        "unavailable": "This version of Spiral can't burn CDs.",
+        "invalidPlan": "Something went wrong while preparing the burn.",
+        "driveCantBurn": "This drive can't burn CDs.",
+        "notACd": "This isn't a disc Spiral can burn.",
+        "discNotBlank": "This disc isn't blank.",
+        "noDisc": "There's no disc in the drive.",
+        "driveInUse": "The drive is in use. Close other apps that use it, then try again.",
+        "tooLong": "The tracks are too long for this disc. Remove some, then try again.",
+        "testBurnUnsupported": "This drive can't do a test burn. Turn off Test Burn First, then try again.",
+        "cancelled": "The burn was cancelled.",
+        "trackUnreadable": "Track {{track}} couldn't be read. Check that its file plays, or remove it from the list.",
+        "trackTooShort": "Track {{track}} is shorter than 4 seconds, the shortest a CD track can be. Remove it, then try again.",
+        "storage": "Spiral couldn't store the prepared audio. Free up some space (a full CD needs about 900 MB), then try again.",
+        "source": "The prepared audio couldn't be read.",
+        "cueSheetRejected": "The drive refused to burn this list.",
+        "commandRejected": "The drive refused to burn this disc.",
+        "writeFailed": "The drive couldn't write to the disc. The disc may be faulty.",
+        "writeFailedAt": "Writing failed at {{time}}. The disc may be faulty.",
+        "underrun": "The drive ran out of audio while writing.",
+        "calibration": "The drive couldn't adjust its laser to this disc.",
+        "finishingFailed": "The drive couldn't finish the disc.",
+        "writeProtected": "The disc is write-protected.",
+        "discChanged": "The disc was taken out or changed.",
+        "driveReset": "The drive restarted while it was working.",
+        "driveNotReady": "The drive isn't ready.",
+        "driveFault": "The drive reported a fault.",
+        "driveGone": "The drive was disconnected.",
+        "timeout": "The drive stopped responding.",
+        "unknown": "Something went wrong."
+      },
+      "advice": {
+        "sameDisc": "You can try again with the same disc.",
+        "newDisc": "Try again with a new blank CD-R.",
+        "newDiscOrLowerSpeed": "Try a new disc or a lower speed.",
+        "checkDrive": "Check the drive's cable, then try again."
+      },
+      "discSpoiled": "This disc can't be used anymore.",
+      "discStillBlank": "The disc is still blank."
     },
     "editor": {
       "editAlbum": "Edit Album",

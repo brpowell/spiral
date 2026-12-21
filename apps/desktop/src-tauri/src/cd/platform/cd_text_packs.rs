@@ -18,6 +18,7 @@ pub struct ParsedCdText {
 }
 
 impl ParsedCdText {
+    #[cfg(any(target_os = "windows", target_os = "linux", test))]
     pub fn is_empty(&self) -> bool {
         self.album.is_none() && self.artist.is_none() && self.track_titles.is_empty()
     }

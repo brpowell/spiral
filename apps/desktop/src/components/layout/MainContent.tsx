@@ -17,6 +17,7 @@ import { ArtistsView } from "@/views/ArtistsView";
 import { PlaylistDetailView } from "@/views/PlaylistDetailView";
 import { GenreDetailView } from "@/views/GenreDetailView";
 import { GenresView } from "@/views/GenresView";
+import { CdBurnView } from "@/views/CdBurnView";
 import { CdDetailView } from "@/views/CdDetailView";
 import { DeviceDetailView } from "@/views/DeviceDetailView";
 import { TracksView } from "@/views/TracksView";
@@ -33,6 +34,7 @@ export function MainContent() {
   const playlistId = useNavigationStore((s) => s.playlistId);
   const cdDriveId = useNavigationStore((s) => s.cdDriveId);
   const deviceId = useNavigationStore((s) => s.deviceId);
+  const cdBurnOpen = useNavigationStore((s) => s.cdBurnOpen);
 
   const liveLibrary = useMemo(
     () => library.filter((track) => !isTrackImporting(track)),
@@ -62,6 +64,7 @@ export function MainContent() {
     playlistId,
     cdDriveId,
     deviceId,
+    cdBurnOpen,
   });
 
   const mainRef = useRef<HTMLElement>(null);
@@ -96,7 +99,15 @@ export function MainContent() {
       }}
     >
       <AnimatePresence mode="popLayout" initial={false}>
-        {deviceId != null ? (
+        {cdBurnOpen ? (
+          <motion.div
+            key={contentKey}
+            className="main-content__view main-content__view--contained"
+            {...viewProps}
+          >
+            <CdBurnView />
+          </motion.div>
+        ) : deviceId != null ? (
           <motion.div
             key={contentKey}
             className="main-content__view main-content__view--contained"

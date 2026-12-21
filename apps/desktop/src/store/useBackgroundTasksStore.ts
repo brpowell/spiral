@@ -84,6 +84,8 @@ interface RunInBackgroundOptions {
   label: string;
   key?: string;
   cancellable?: boolean;
+  /** Shown while the task runs; settling replaces them. */
+  actions?: BackgroundTaskAction[];
   actionsPlacement?: BackgroundTaskActionsPlacement;
   /** Defaults to `text`. Use `bar` for determinate download-style progress. */
   progressDisplay?: BackgroundTaskProgressDisplay;
@@ -246,6 +248,7 @@ export const useBackgroundTasksStore = create<BackgroundTasksState>(
       label,
       key,
       cancellable,
+      actions,
       actionsPlacement,
       progressDisplay,
       run,
@@ -264,6 +267,7 @@ export const useBackgroundTasksStore = create<BackgroundTasksState>(
         label,
         status: "running",
         cancellable,
+        actions,
         actionsPlacement,
         progressDisplay,
         createdAt: Date.now(),
@@ -324,6 +328,7 @@ export const useBackgroundTasksStore = create<BackgroundTasksState>(
           set((state) => ({
             tasks: patchTask(state.tasks, id, {
               status: "success",
+              actions: undefined,
               progress: undefined,
             }),
           }));
@@ -335,6 +340,7 @@ export const useBackgroundTasksStore = create<BackgroundTasksState>(
                 status: "cancelled",
                 label: t("toasts:import.cancelled"),
                 detail: undefined,
+                actions: undefined,
                 progress: undefined,
               }),
             }));
@@ -348,6 +354,7 @@ export const useBackgroundTasksStore = create<BackgroundTasksState>(
                 status: "cancelled",
                 label: err.toastLabel,
                 detail: undefined,
+                actions: undefined,
                 progress: undefined,
               }),
             }));
@@ -364,6 +371,7 @@ export const useBackgroundTasksStore = create<BackgroundTasksState>(
             tasks: patchTask(state.tasks, id, {
               status: "error",
               detail: message,
+              actions: undefined,
               progress: undefined,
             }),
           }));

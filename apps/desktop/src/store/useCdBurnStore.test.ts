@@ -1,0 +1,275 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { burnError, burnState } from "@/lib/cd/cdBurnTestState";
+import type { Track } from "@/types/track";
+
+const tauri = vi.hoisted(() => ({
+  startCdBurn: vi.fn(),
+  cancelCdBurn: vi.fn(async () => {}),
+  dismissCdBurn: vi.fn(async () => {}),
+  getCdBurnState: vi.fn(),
+  continueCdBurn: vi.fn(async () => {}),
+}));
+const quitApplication = vi.hoisted(() => vi.fn(async () => {}));
+
+vi.mock("@/lib/tauri", async (original) => ({
+  ...(await original<object>()),
+  ...tauri,
+}));
+vi.mock("@/lib/skin/modeWindow/skinModeWindow", () => ({ quitApplication }));
+vi.mock("@/lib/scheduling", () => ({
+  waitForPaint: async () => {},
+  yieldToMain: async () => {},
+}));
+
+import { useBackgroundTasksStore } from "./useBackgroundTasksStore";
+import { useCdBurnListStore } from "./useCdBurnListStore";
+import { useCdBurnStore } from "./useCdBurnStore";
+import { useNavigationStore } from "./useNavigationStore";
+import { usePlayerStore } from "./usePlayerStore";
+
+// The store schedules toasts through the window, which unit tests don't have.
+vi.stubGlobal("window", globalThis);
+
+const store = () => useCdBurnStore.getState();
+const toast = () => useBackgroundTasksStore.getState().tasks[0];
+const settled = () =>
+  vi.waitFor(() => expect(toast().status).not.toBe("running"));
+
+const track = (id: string) =>
+  ({
+    id,
+    title: `Song ${id}`,
+    artist: "Artist",
+    album: "Album",
+    albumArtist: "Band",
+    durationSeconds: 60,
+    filePath: `/music/${id}.flac`,
+  }) as Track;
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  useCdBurnStore.setState(useCdBurnStore.getInitialState());
+  useBackgroundTasksStore.setState({ tasks: [] });
+  useNavigationStore.getState().setView("library");
+  usePlayerStore.setState({ library: [] });
+  const list = useCdBurnListStore.getState();
+  list.clear();
+  list.addGroup({
+    kind: "album",
+    title: "Album",
+    performer: "Band",
+    tracks: [track("1"), track("2")],
+  });
+  list.addTracks([track("3")]);
+});
+
+describe("starting", () => {
+  it("sends the list with its groups, text and options, and shows the burn", async () => {
+    tauri.startCdBurn.mockResolvedValue(burnState());
+    // Moved since it was put on the list.
+    usePlayerStore.setState({
+      library: [{ ...track("2"), filePath: "/moved/2.flac" }],
+    });
+    store().setOptions({ testFirst: true, verifyAudio: true, speed: 4234 });
+    await store().start("disk6", { testBurn: true, speeds: [8467, 4234] });
+
+    expect(tauri.startCdBurn).toHaveBeenCalledWith({
+      driveId: "disk6",
+      text: {
+        title: "Album",
+        performer: "Band",
+        tracks: ["1", "2", "3"].map((id) => ({
+          title: `Song ${id}`,
+          performer: "Artist",
+        })),
+      },
+      groups: [
+        [
+          { path: "/music/1.flac", durationSeconds: 60 },
+          { path: "/moved/2.flac", durationSeconds: 60 },
+        ],
+        [{ path: "/music/3.flac", durationSeconds: 60 }],
+      ],
+      testFirst: true,
+      verifyAudio: true,
+      speed: 4234,
+    });
+    expect(useNavigationStore.getState().cdBurnOpen).toBe(true);
+    expect(store().burn?.id).toBe("burn-1");
+  });
+
+  it("leaves out options this drive doesn't have", async () => {
+    tauri.startCdBurn.mockResolvedValue(burnState());
+    store().setOptions({ testFirst: true, speed: 4234 });
+    await store().start("disk6", { testBurn: false, speeds: [1764] });
+    expect(tauri.startCdBurn).toHaveBeenCalledWith(
+      expect.objectContaining({ testFirst: false, speed: null }),
+    );
+  });
+
+  it("says why it can't start and stays on the page", async () => {
+    tauri.startCdBurn.mockRejectedValue(
+      burnError({ code: "driveInUse", discSpoiled: false }),
+    );
+    await store().start("disk6", { testBurn: true, speeds: [] });
+    expect(toast()).toMatchObject({
+      status: "error",
+      label: "Couldn't burn the CD",
+      detail:
+        "The drive is in use. Close other apps that use it, then try again.",
+    });
+    expect(useNavigationStore.getState().cdBurnOpen).toBe(false);
+    expect(store().starting).toBe(false);
+  });
+});
+
+describe("the toast", () => {
+  it("follows the same burn the screen shows, and there is only one", async () => {
+    store().receive(burnState());
+    store().receive(burnState({ progress: 0.75 }));
+    expect(useBackgroundTasksStore.getState().tasks).toHaveLength(1);
+    await vi.waitFor(() =>
+      expect(toast()).toMatchObject({
+        label: "Writing track 2 of 3…",
+        progress: { current: 75, total: 100 },
+      }),
+    );
+    store().receive(
+      burnState({ phase: { name: "finishing" }, progress: null }),
+    );
+    expect(toast().label).toBe("Finishing the disc…");
+    expect(toast().progress).toBeUndefined();
+  });
+
+  it("picks up a burn that was running before the page was loaded", async () => {
+    tauri.getCdBurnState.mockResolvedValue(burnState());
+    await store().load();
+    expect(toast().status).toBe("running");
+  });
+
+  it("doesn't bring back a burn that was already over", async () => {
+    tauri.getCdBurnState.mockResolvedValue(burnState({ status: "failed" }));
+    await store().load();
+    expect(useBackgroundTasksStore.getState().tasks).toHaveLength(0);
+  });
+
+  it("ends as finished", async () => {
+    store().receive(burnState());
+    store().receive(
+      burnState({
+        status: "finished",
+        verification: {
+          trackList: "passed",
+          cdText: "passed",
+          audio: "skipped",
+        },
+      }),
+    );
+    await settled();
+    expect(toast()).toMatchObject({
+      status: "success",
+      label: "CD burned",
+      detail: "Album",
+    });
+    toast().actions?.[0].onClick();
+    expect(useNavigationStore.getState().cdBurnOpen).toBe(true);
+  });
+
+  it("ends as a warning, not a failure, when the disc differs", async () => {
+    store().receive(burnState());
+    store().receive(
+      burnState({
+        status: "finished",
+        verification: {
+          trackList: "passed",
+          cdText: "failed",
+          audio: "skipped",
+        },
+      }),
+    );
+    await settled();
+    expect(toast()).toMatchObject({
+      status: "warning",
+      detail: "The track names on the disc don't match the list.",
+    });
+  });
+
+  it("ends as failed, with the reason and the disc's fate", async () => {
+    store().receive(burnState());
+    store().receive(burnState({ status: "failed", error: burnError() }));
+    await settled();
+    expect(toast().status).toBe("error");
+    expect(toast().label).toBe("Burn failed. The disc can't be used anymore.");
+    expect(toast().detail).toBe(
+      "Writing failed at 34:12. The disc may be faulty. Try a new disc or a lower speed.",
+    );
+  });
+
+  it("ends as cancelled", async () => {
+    store().receive(burnState());
+    store().receive(
+      burnState({
+        status: "cancelled",
+        error: burnError({ code: "cancelled" }),
+      }),
+    );
+    await settled();
+    expect(toast()).toMatchObject({
+      status: "cancelled",
+      label: "Burn cancelled. The disc can't be used anymore.",
+      actions: undefined,
+    });
+  });
+});
+
+describe("cancelling", () => {
+  it("asks first when it would ruin the disc", async () => {
+    store().receive(burnState());
+    store().requestCancel();
+    expect(store().cancelPromptOpen).toBe(true);
+    expect(tauri.cancelCdBurn).not.toHaveBeenCalled();
+    await store().resolveCancelPrompt(false);
+    expect(tauri.cancelCdBurn).not.toHaveBeenCalled();
+    store().requestCancel();
+    await store().resolveCancelPrompt(true);
+    expect(tauri.cancelCdBurn).toHaveBeenCalledOnce();
+  });
+
+  it("just stops a test burn", () => {
+    store().receive(burnState({ pass: "test", cancelSpoilsDisc: false }));
+    store().requestCancel();
+    expect(store().cancelPromptOpen).toBe(false);
+    expect(tauri.cancelCdBurn).toHaveBeenCalledOnce();
+  });
+
+  it("does nothing when it is too late, and takes the question back", () => {
+    store().receive(burnState());
+    store().requestCancel();
+    store().receive(burnState({ canCancel: false }));
+    expect(store().cancelPromptOpen).toBe(false);
+    store().requestCancel();
+    expect(tauri.cancelCdBurn).not.toHaveBeenCalled();
+  });
+});
+
+describe("quitting", () => {
+  it("quits only once the drive has stopped", async () => {
+    store().receive(burnState());
+    store().openQuitPrompt();
+    expect(store().quitPromptOpen).toBe(true);
+    await store().resolveQuitPrompt(true);
+    expect(tauri.cancelCdBurn).toHaveBeenCalledOnce();
+    expect(quitApplication).not.toHaveBeenCalled();
+    store().receive(burnState({ status: "cancelled" }));
+    expect(quitApplication).toHaveBeenCalledOnce();
+  });
+
+  it("keeps burning if the user thinks better of it", async () => {
+    store().receive(burnState());
+    store().openQuitPrompt();
+    await store().resolveQuitPrompt(false);
+    store().receive(burnState({ status: "finished" }));
+    expect(tauri.cancelCdBurn).not.toHaveBeenCalled();
+    expect(quitApplication).not.toHaveBeenCalled();
+  });
+});

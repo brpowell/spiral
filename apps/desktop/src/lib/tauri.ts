@@ -55,7 +55,15 @@ import type {
   DiscMetadataOverride,
   DiscTocTrack,
   DiscTrackOverride,
+  CdWriteCapabilities,
 } from "@/types/cd";
+import type {
+  CdBurnDiscText,
+  CdBurnerCheck,
+  CdBurnRequest,
+  CdBurnState,
+  CdBurnTextChange,
+} from "@/types/cdBurn";
 import type { TrackMetadataUpdate } from "@/types/metadata";
 import { parseRepeatMode } from "./playback/playbackSession";
 import type { PlaybackSession } from "@/types/playbackSession";
@@ -1773,6 +1781,44 @@ export async function getCdBurningAvailable(): Promise<boolean> {
   return invoke<boolean>("get_cd_burning_available");
 }
 
+/** What a burn on this drive would be. Rejects with a `CdBurnError`. */
+export async function checkCdBurner(driveId: string): Promise<CdBurnerCheck> {
+  return invoke<CdBurnerCheck>("check_cd_burner", { driveId });
+}
+
+/** Which CD-Text fields would be changed or left out on the disc. */
+export async function previewCdBurnText(
+  text: CdBurnDiscText,
+): Promise<CdBurnTextChange[]> {
+  return invoke<CdBurnTextChange[]>("preview_cd_burn_text", { text });
+}
+
+/** Rejects with a `CdBurnError` when the burn can't even be started. */
+export async function startCdBurn(
+  request: CdBurnRequest,
+): Promise<CdBurnState> {
+  return invoke<CdBurnState>("start_cd_burn", { request });
+}
+
+/** The burn that is running, or the last one until it is dismissed. */
+export async function getCdBurnState(): Promise<CdBurnState | null> {
+  return invoke<CdBurnState | null>("get_cd_burn_state");
+}
+
+/** Asks the burn to stop; its state says when it has. */
+export async function cancelCdBurn(): Promise<void> {
+  await invoke("cancel_cd_burn");
+}
+
+/** The disc is back in the drive after the test burn. */
+export async function continueCdBurn(): Promise<void> {
+  await invoke("continue_cd_burn");
+}
+
+export async function dismissCdBurn(): Promise<void> {
+  await invoke("dismiss_cd_burn");
+}
+
 export async function getDevicesAvailable(): Promise<boolean> {
   return invoke<boolean>("get_devices_available");
 }
@@ -2057,6 +2103,8 @@ function normalizeCdDisc(raw: Record<string, unknown>): CdDisc {
     state: normalizeCdDiscState(raw.state),
     freeSectors: (raw.freeSectors ?? raw.free_sectors ?? null) as number | null,
     rewritable: raw.rewritable === true,
+    writeCapabilities: (raw.writeCapabilities ??
+      null) as CdWriteCapabilities | null,
     discId: (raw.discId ?? raw.disc_id ?? null) as string | null,
     album: (raw.album as string | null | undefined) ?? null,
     artist: (raw.artist as string | null | undefined) ?? null,
