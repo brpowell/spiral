@@ -104,7 +104,7 @@ export function CdBurnDialog({
       onClose={onClose}
       size="editor"
       fitContent
-      panelClassName="track-editor-modal track-editor-modal--compact"
+      panelClassName="track-editor-modal track-editor-modal--compact cd-burn-dialog"
       panelRef={dialogRef}
       labelledBy="cd-burn-dialog-title"
     >

@@ -1,3 +1,8 @@
+/* Two fields and a warning: narrower than the editors it borrows from. */
+.modal-panel.cd-burn-dialog {
+  width: min(28rem, 100%);
+}
+
 .cd-burn-dialog__warning {
   margin-top: 1rem;
 }
