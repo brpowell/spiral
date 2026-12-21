@@ -58,7 +58,7 @@
         "noCdText": "This drive can't write CD-Text. Track names won't be on the disc.",
         "trackAtOnce": "This drive can't burn gapless discs or CD-Text."
       },
-      "empty": "Add tracks, albums or playlists to burn them to a CD. Right-click one and choose Add to CD.",
+      "empty": "Right-click a track, album, or playlist to add it to a CD for burning.",
       "needsBlankDisc": "Insert a blank CD-R to burn this list.",
       "notWritable": "This disc can't be written. Insert a blank CD-R to burn your list.",
       "showList_one": "Burn List ({{count}} track)",
