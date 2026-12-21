@@ -518,7 +518,7 @@ pub fn eject_disc(drive_id: &str) -> Result<(), String> {
 
     crate::cd::playback::stop_for_drive(&drive_id);
 
-    let _eject_guard = begin_phase(&drive_id, DriveSessionPhase::Ejecting);
+    let _eject_guard = begin_phase(&drive_id, DriveSessionPhase::Ejecting)?;
     remove_drive(&drive_id);
 
     with_drive_lock(|| {
@@ -543,7 +543,7 @@ pub fn get_disc_info(drive_id: &str) -> Result<Option<CdDisc>, String> {
         return Err("Disc read deferred while drive is busy".into());
     }
 
-    let _read_guard = begin_phase(&drive_id, DriveSessionPhase::ReadingMetadata);
+    let _read_guard = begin_phase(&drive_id, DriveSessionPhase::ReadingMetadata)?;
 
     let contents = match read_disc_contents_user(&drive_id) {
         Ok(contents) => contents,
@@ -622,7 +622,7 @@ pub fn get_disc_cdtext(drive_id: &str) -> Result<Option<CdDiscCdText>, String> {
         return Err("CD-Text read deferred while drive is busy".into());
     }
 
-    let _read_guard = begin_phase(&drive_id, DriveSessionPhase::ReadingMetadata);
+    let _read_guard = begin_phase(&drive_id, DriveSessionPhase::ReadingMetadata)?;
 
     let raw = match with_drive_lock(|| {
         let handle = DriveHandle::open(&drive_id)?;

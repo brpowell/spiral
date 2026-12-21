@@ -9,7 +9,7 @@
 
 pub mod capabilities;
 mod clock;
-mod commands;
+pub(super) mod commands;
 pub mod connection;
 mod cue_sheet;
 mod engine;

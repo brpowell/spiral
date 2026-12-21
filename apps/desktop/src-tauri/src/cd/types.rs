@@ -35,6 +35,15 @@ pub enum CdDiscState {
     NotWritable,
 }
 
+/// The write modes a drive offers for the blank disc in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CdWriteCapabilities {
+    /// Needed for gapless groups.
+    pub session_at_once: bool,
+    pub cd_text: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CdDisc {
@@ -47,6 +56,9 @@ pub struct CdDisc {
     /// The disc is a CD-RW (or other erasable media). False when unknown.
     #[serde(default)]
     pub rewritable: bool,
+    /// Only asked for blank discs, in builds that can burn.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub write_capabilities: Option<CdWriteCapabilities>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub disc_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

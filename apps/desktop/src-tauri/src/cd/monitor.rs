@@ -1,5 +1,6 @@
 use crate::cd::events::{self, MonitorWake};
 use crate::cd::platform;
+use crate::cd::platform::session::burning_drives;
 use crate::cd::types::CdDrive;
 use std::collections::HashMap;
 use std::sync::mpsc::RecvTimeoutError;
@@ -119,6 +120,8 @@ fn apply_wake(wake: &MonitorWake, state: &mut MonitorState) {
                 state.disc_revision = state.disc_revision.saturating_add(1);
             }
         }
+        // The burn itself makes the drive come and go. The writer wakes us when it is done.
+        MonitorWake::DeviceStatusChanged if !burning_drives().is_empty() => {}
         MonitorWake::DeviceStatusChanged => {
             platform::note_device_status_changed();
             state.disc_revision = state.disc_revision.saturating_add(1);
@@ -208,6 +211,14 @@ fn emit_if_changed(app: &AppHandle, state: &Arc<Mutex<MonitorState>>, drives: Ve
         if let Err(err) = app.emit(CD_DISC_CHANGED_EVENT, payload) {
             eprintln!("cd monitor: emit failed: {err}");
         }
+    }
+}
+
+/// Look at the drives again soon, because something we did changed a disc.
+pub fn wake() {
+    let tx = MONITOR_WAKE_TX.lock().expect("monitor wake tx poisoned");
+    if let Some(tx) = tx.as_ref() {
+        let _ = tx.send(MonitorWake::DeviceStatusChanged);
     }
 }
 
