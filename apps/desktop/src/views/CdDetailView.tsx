@@ -365,7 +365,6 @@ export function CdDetailView({ driveId, albums, artists }: CdDetailViewProps) {
   const blankStats = isBlank
     ? [
         disc?.rewritable ? t("library:cd.blank.rewritable") : null,
-        burnerCheck?.manufacturer ?? null,
         // With burning on, the disc space bar says this.
         freeSeconds != null && !showBurnList
           ? t("library:cd.blank.freeTime", {
