@@ -40,6 +40,10 @@ pub enum DowngradeReason {
     LeadInUnknown,
     /// The drive said it could, then refused the cue sheet.
     CueSheetRejected,
+    /// The drive said it could write CD-Text, then refused the first of it.
+    LeadInRejected,
+    /// The drive said it could write session-at-once, then refused to be set up for it.
+    ParametersRejected,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

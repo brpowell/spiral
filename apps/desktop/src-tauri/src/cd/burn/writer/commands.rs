@@ -1,7 +1,5 @@
 //! MMC command builders and response parsers for writing. Byte layouts follow MMC-3 (T10/1363-D).
 
-use super::connection::SenseData;
-
 pub const TEST_UNIT_READY: u8 = 0x00;
 pub const PREVENT_ALLOW_MEDIUM_REMOVAL: u8 = 0x1E;
 pub const WRITE_10: u8 = 0x2A;
@@ -308,12 +306,6 @@ pub fn parse_test_write(buf: &[u8]) -> Option<bool> {
     (page.first()? & 0x3F == WRITE_PARAMETERS_PAGE)
         .then(|| page.get(2).map(|flags| flags & 0x10 != 0))
         .flatten()
-}
-
-/// "Parameters changed" says something about the drive, not about the command it interrupted,
-/// which was not run and can be sent again.
-pub fn is_harmless_attention(sense: &SenseData) -> bool {
-    sense.key == 6 && sense.asc == 0x2A && !sense.deferred
 }
 
 #[cfg(test)]

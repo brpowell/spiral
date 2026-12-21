@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use super::commands::{self, BUFFER_CAPACITY_LEN};
 use super::connection::DataPhase;
+use super::error::BurnError;
 use super::events::{BurnEvent, BurnPhase};
 use super::lead_in::LEAD_IN_SECTOR_BYTES;
 use super::session::Session;
@@ -29,6 +30,8 @@ pub(super) struct Meter {
     drive_percent: Option<u8>,
     /// The buffer has been filled since the start or the last pause, so empty means trouble.
     armed: bool,
+    /// The buffer is being emptied on purpose.
+    flushing: bool,
     pauses: u32,
     last_poll: Option<Duration>,
     speed_from: Option<(Duration, u32)>,
@@ -52,6 +55,7 @@ impl Meter {
             buffered: None,
             drive_percent: None,
             armed: false,
+            flushing: false,
             pauses: 0,
             last_poll: None,
             speed_from: None,
@@ -81,16 +85,19 @@ impl Meter {
 
     /// Ask the drive how it is doing, at most every [`POLL_INTERVAL`]. A drive that can't say is
     /// assumed to write what it is sent.
-    pub fn poll(&mut self, session: &mut Session<'_>, our_percent: u8) {
+    ///
+    /// Fails on any error but "busy": the drive reports a failed write only once, on whichever
+    /// command comes next, and that can be this one.
+    pub fn poll(&mut self, session: &mut Session<'_>, our_percent: u8) -> Result<(), BurnError> {
         let now = session.clock.now();
         if self
             .last_poll
             .is_some_and(|last| now - last < POLL_INTERVAL)
         {
-            return;
+            return Ok(());
         }
         self.last_poll = Some(now);
-        self.read_buffer(session);
+        self.read_buffer(session)?;
         let buffered = self.sectors_buffered();
         self.advance(session, self.sent.saturating_sub(buffered));
         session.emit(BurnEvent::Buffer {
@@ -99,18 +106,30 @@ impl Meter {
             underrun_pauses: self.pauses,
         });
         self.report_speed(session, now);
+        Ok(())
+    }
+
+    /// Whether the drive hasn't accepted anything yet.
+    pub fn nothing_sent(&self) -> bool {
+        self.sent == 0
+    }
+
+    /// The buffer is about to be emptied on purpose, until [`flushed`](Self::flushed).
+    pub fn flushing(&mut self) {
+        self.flushing = true;
+        self.armed = false;
     }
 
     /// The drive confirmed that everything it was sent is on the disc.
     pub fn flushed(&mut self, session: &mut Session<'_>) {
         self.buffered = None;
-        self.armed = false;
+        self.flushing = false;
         self.advance(session, self.sent);
     }
 
-    fn read_buffer(&mut self, session: &mut Session<'_>) {
+    fn read_buffer(&mut self, session: &mut Session<'_>) -> Result<(), BurnError> {
         if !self.reads_buffer {
-            return;
+            return Ok(());
         }
         let mut buf = [0u8; BUFFER_CAPACITY_LEN];
         let result = session.command(
@@ -120,19 +139,22 @@ impl Meter {
         );
         let capacity = match result {
             Ok(_) => commands::parse_buffer_capacity(&buf),
-            // Busy. Anything worse shows up on the next command that matters.
-            Err(err) if !err.is_rejection() => return,
-            Err(_) => None,
+            Err(err) if err.is_busy() => return Ok(()),
+            Err(err) if err.is_rejection() => None,
+            Err(err) => return Err(session.fail(&err)),
         };
         let Some((size, free)) = capacity else {
             self.reads_buffer = false;
             self.buffered = None;
             self.drive_percent = None;
-            return;
+            return Ok(());
         };
         let used = size - free;
         self.buffered = Some(used);
         self.drive_percent = Some((u64::from(used) * 100 / u64::from(size)) as u8);
+        if self.flushing {
+            return Ok(());
+        }
         if used >= size / 2 {
             self.armed = true;
         } else if self.armed && used < size / 20 && self.sent < self.total {
@@ -140,6 +162,7 @@ impl Meter {
             self.armed = false;
             self.pauses += 1;
         }
+        Ok(())
     }
 
     /// Sectors in the drive's buffer. Its tail is audio, what is before that is lead-in.

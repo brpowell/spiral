@@ -73,6 +73,11 @@ impl SenseData {
         self.key <= 1 && !self.deferred
     }
 
+    /// A recovered error of an earlier command, which only interrupted this one.
+    pub fn is_late_success(&self) -> bool {
+        self.key <= 1 && self.deferred
+    }
+
     /// The drive refused the command or its parameters without acting on them.
     pub fn is_rejection(&self) -> bool {
         self.key == 5 && !self.deferred

@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use super::clock::Clock;
 use super::commands;
-use super::connection::{CommandError, DataPhase, DriveConnection};
+use super::connection::{CommandError, DataPhase, DriveConnection, SenseData};
 use super::error::{BurnError, BurnErrorCode, Position};
 use super::events::{BurnEvent, BurnPhase};
 
@@ -16,8 +16,12 @@ pub(super) struct Session<'a> {
     cancel: &'a AtomicBool,
     trace: bool,
     writing: bool,
+    expects_new_disc: bool,
     at: Position,
 }
+
+/// Notices in a row before a command counts as failed.
+const MAX_NOTICES: u32 = 5;
 
 /// Whether to stop waiting when the user cancels. Once all data is sent, finishing is quicker
 /// and safer than stopping.
@@ -42,6 +46,7 @@ impl<'a> Session<'a> {
             cancel,
             trace,
             writing: false,
+            expects_new_disc: false,
             at: Position {
                 phase: BurnPhase::Checking,
                 sector: None,
@@ -70,15 +75,24 @@ impl<'a> Session<'a> {
         self.at.sector = sector;
     }
 
-    /// Data is about to go to the drive, which spoils the disc unless the laser is off.
-    pub fn start_writing(&mut self, laser_on: bool) {
+    /// The drive has begun to work on a write, even if it hasn't taken any data yet.
+    pub fn started_writing(&mut self) {
         self.writing = true;
-        self.at.disc_spoiled = laser_on;
     }
 
-    /// Whether any data went to the drive.
+    /// Data went to the drive, or may have.
+    pub fn spoil_disc(&mut self) {
+        self.at.disc_spoiled = true;
+    }
+
+    /// Whether the drive may be in the middle of writing.
     pub fn is_writing(&self) -> bool {
         self.writing
+    }
+
+    /// From here on, a disc being announced as new is the one we just finished.
+    pub fn expect_new_disc(&mut self) {
+        self.expects_new_disc = true;
     }
 
     pub fn fail(&self, error: &CommandError) -> BurnError {
@@ -112,14 +126,32 @@ impl<'a> Session<'a> {
             DataPhase::In(buf) => buf.len(),
             DataPhase::Out(buf) => buf.len(),
         };
-        let mut result = self.traced(cdb, data.reborrow(), timeout);
-        if matches!(&result, Err(CommandError::Sense(sense)) if commands::is_harmless_attention(sense))
-        {
-            result = self.traced(cdb, data, timeout);
+        let mut notices = 0;
+        loop {
+            match self.traced(cdb, data.reborrow(), timeout) {
+                Err(CommandError::Sense(sense)) if sense.is_success() => return Ok(full),
+                Err(CommandError::Sense(sense))
+                    if self.is_notice(&sense) && notices < MAX_NOTICES =>
+                {
+                    notices += 1;
+                }
+                other => return other,
+            }
         }
-        match result {
-            Err(CommandError::Sense(sense)) if sense.is_success() => Ok(full),
-            other => other,
+    }
+
+    /// The drive had something harmless to say and dropped the command to say it, so the command
+    /// was not run and can be sent again.
+    fn is_notice(&self, sense: &SenseData) -> bool {
+        if sense.deferred {
+            return sense.is_late_success();
+        }
+        match (sense.key, sense.asc) {
+            // Parameters changed.
+            (6, 0x2A) => true,
+            // The medium may have changed.
+            (6, 0x28) => self.expects_new_disc,
+            _ => false,
         }
     }
 

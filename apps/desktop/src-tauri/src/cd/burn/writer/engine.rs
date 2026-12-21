@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use super::capabilities::{self, DriveReport};
 use super::commands::{self, WriteParameters, WriteType};
-use super::connection::{CommandError, DataPhase};
+use super::connection::{CommandError, DataPhase, SenseData};
 use super::cue_sheet::cue_sheet;
 use super::error::{BurnError, BurnErrorCode};
 use super::events::{BurnEvent, BurnPhase, Downgrade, DowngradeReason};
@@ -88,6 +88,7 @@ pub(super) fn burn(
         codes: Codes::new(plan),
         mode,
         downgrades: Vec::new(),
+        fell_back: false,
     };
     if let Some(dropped) = dropped {
         burn.record_downgrade(session, dropped);
@@ -158,6 +159,7 @@ struct Burn<'a> {
     codes: Codes,
     mode: BurnMode,
     downgrades: Vec<Downgrade>,
+    fell_back: bool,
 }
 
 impl Burn<'_> {
@@ -203,13 +205,10 @@ impl Burn<'_> {
     /// Returns how often the drive had to pause because it ran out of data.
     fn run(&mut self, session: &mut Session<'_>, pcm: File) -> Result<u32, BurnError> {
         session.optional_command(&commands::set_cd_speed(self.options.speed), SETUP_TIMEOUT)?;
+        self.set_up_drive(session)?;
+        self.calibrate(session)?;
         if self.mode != BurnMode::TrackAtOnce {
-            self.set_write_parameters(session, None)?;
-            self.calibrate(session)?;
             self.announce_session(session)?;
-        } else {
-            self.set_write_parameters(session, self.codes.isrcs[0].as_deref())?;
-            self.calibrate(session)?;
         }
         session.check_cancelled()?;
         match self.mode {
@@ -218,39 +217,70 @@ impl Burn<'_> {
         }
     }
 
-    /// Sends the cue sheet. If the drive refuses it, falls back once to the next mode down:
-    /// nothing has been written yet.
+    /// Sends the write parameters. If the drive refuses them for session-at-once, falls back to
+    /// track-at-once: session-at-once takes the same parameters with and without CD-Text.
+    fn set_up_drive(&mut self, session: &mut Session<'_>) -> Result<(), BurnError> {
+        let isrc = match self.mode {
+            BurnMode::TrackAtOnce => self.codes.isrcs[0].as_deref(),
+            _ => None,
+        };
+        let Err(rejected) = self.try_write_parameters(session, isrc)? else {
+            return Ok(());
+        };
+        if self.mode == BurnMode::TrackAtOnce || self.report.track_at_once.is_none() {
+            return Err(session.fail(&rejected));
+        }
+        self.fall_back(
+            session,
+            BurnMode::TrackAtOnce,
+            DowngradeReason::ParametersRejected,
+            rejected.sense(),
+        )
+    }
+
+    /// Sends the cue sheet. If the drive refuses it, falls back to the next mode down.
     fn announce_session(&mut self, session: &mut Session<'_>) -> Result<(), BurnError> {
         let Err(rejected) = self.send_cue_sheet(session)? else {
             return Ok(());
         };
-        let cue_sheet_error = |session: &Session<'_>, sense| BurnError {
-            sense,
-            ..session.error(
-                BurnErrorCode::CueSheetRejected,
-                "The drive refused the track list. Nothing was written to the disc.",
-            )
+        let next = self.mode.next_down(&self.report);
+        let (Some(next), false) = (next, self.fell_back) else {
+            return Err(BurnError {
+                sense: rejected.sense(),
+                ..session.error(
+                    BurnErrorCode::CueSheetRejected,
+                    "The drive refused the track list. Nothing was written to the disc.",
+                )
+            });
         };
-        let Some(next) = self.mode.next_down(&self.report) else {
-            return Err(cue_sheet_error(session, rejected.sense()));
-        };
-        let lost_cd_text = self.mode == BurnMode::GaplessWithCdText;
-        self.mode = next;
-        let dropped = downgrade(
-            next,
-            lost_cd_text,
-            DowngradeReason::CueSheetRejected,
-            rejected.sense(),
-        );
-        self.record_downgrade(session, dropped);
-        self.check_mode(session)?;
-
+        let reason = DowngradeReason::CueSheetRejected;
+        self.fall_back(session, next, reason, rejected.sense())?;
         if next == BurnMode::TrackAtOnce {
-            return self.set_write_parameters(session, self.codes.isrcs[0].as_deref());
+            return Ok(());
         }
-        self.set_write_parameters(session, None)?;
-        self.send_cue_sheet(session)?
-            .map_err(|rejected| cue_sheet_error(session, rejected.sense()))
+        self.announce_session(session)
+    }
+
+    /// Moves to a lesser mode after the drive refused something it said it could do, and sets the
+    /// drive up for it. Happens at most once in a burn, and only while the drive hasn't accepted
+    /// any data.
+    fn fall_back(
+        &mut self,
+        session: &mut Session<'_>,
+        mode: BurnMode,
+        reason: DowngradeReason,
+        sense: Option<SenseData>,
+    ) -> Result<(), BurnError> {
+        let lost_cd_text = self.mode == BurnMode::GaplessWithCdText;
+        self.fell_back = true;
+        self.mode = mode;
+        self.record_downgrade(session, downgrade(mode, lost_cd_text, reason, sense));
+        self.check_mode(session)?;
+        let isrc = match mode {
+            BurnMode::TrackAtOnce => self.codes.isrcs[0].as_deref(),
+            _ => None,
+        };
+        self.set_write_parameters(session, isrc)
     }
 
     /// The inner error is the drive refusing the cue sheet; anything else ends the burn.
@@ -281,6 +311,16 @@ impl Burn<'_> {
         session: &mut Session<'_>,
         isrc: Option<&str>,
     ) -> Result<(), BurnError> {
+        self.try_write_parameters(session, isrc)?
+            .map_err(|rejected| session.fail(&rejected))
+    }
+
+    /// The inner error is the drive refusing the parameters; anything else ends the burn.
+    fn try_write_parameters(
+        &self,
+        session: &mut Session<'_>,
+        isrc: Option<&str>,
+    ) -> Result<Result<(), CommandError>, BurnError> {
         let support = self.mode.support(&self.report).unwrap_or_default();
         let page = WriteParameters {
             write_type: match self.mode {
@@ -293,17 +333,19 @@ impl Burn<'_> {
             isrc,
         }
         .to_bytes();
-        session
-            .command(
-                &commands::mode_select(page.len() as u16),
-                DataPhase::Out(&page),
-                SETUP_TIMEOUT,
-            )
-            .map_err(|err| session.fail(&err))?;
+        match session.command(
+            &commands::mode_select(page.len() as u16),
+            DataPhase::Out(&page),
+            SETUP_TIMEOUT,
+        ) {
+            Ok(_) => {}
+            Err(err) if err.is_rejection() => return Ok(Err(err)),
+            Err(err) => return Err(session.fail(&err)),
+        }
         if self.options.test_burn {
             self.confirm_laser_off(session)?;
         }
-        Ok(())
+        Ok(Ok(()))
     }
 
     /// A drive that quietly ignored the test bit would burn the disc for real, so read it back.
@@ -333,44 +375,29 @@ impl Burn<'_> {
     }
 
     /// Session-at-once: the CD-Text lead-in if there is one, then the whole file.
-    fn write_session(&self, session: &mut Session<'_>, pcm: File) -> Result<u32, BurnError> {
-        let layout = &self.plan.layout;
-        let lead_in_start = match (self.mode, self.report.disc.lead_in_start) {
-            (BurnMode::GaplessWithCdText, Some(start)) => start,
-            _ => PROGRAM_START,
-        };
-        let lead_in_sectors = (PROGRAM_START - lead_in_start).max(0) as u32;
-        let track_starts = layout
-            .tracks
-            .iter()
-            .map(|track| track.start_sector - track.pregap_sectors)
-            .collect();
-        let mut meter = Meter::new(
-            lead_in_sectors,
-            layout.total_sectors,
-            track_starts,
-            self.options.speed,
-        );
-        let whole_file = 0..layout.total_sectors;
+    fn write_session(&mut self, session: &mut Session<'_>, pcm: File) -> Result<u32, BurnError> {
+        let whole_file = 0..self.plan.layout.total_sectors;
         let audio = self.read_ahead(session, pcm, vec![whole_file])?;
-
         session.enter(BurnPhase::LeadIn);
-        session.start_writing(!self.options.test_burn);
-        let mut lba = lead_in_start;
-        if lead_in_sectors > 0 {
-            let text = LeadInText::new(&self.plan.cd_text_packs);
-            let chunk = LEAD_IN_CHUNK_SECTORS
-                .min(session.max_transfer_bytes() / LEAD_IN_SECTOR_BYTES)
-                .max(1);
-            while lba < PROGRAM_START {
-                let sectors = chunk.min((PROGRAM_START - lba) as usize);
-                let data = text.sectors((lba - lead_in_start) as usize, sectors);
-                write(session, &mut meter, &audio, lba, sectors as u32, &data)?;
-                lba += sectors as i32;
+
+        let mut meter = self.session_meter();
+        if let Some(start) = self.lead_in_start() {
+            if let Err(err) = self.write_lead_in(session, &mut meter, &audio, start) {
+                let refused = err.sense.is_some_and(|sense| sense.is_rejection());
+                if !refused || !meter.nothing_sent() {
+                    return Err(err);
+                }
+                // The drive wouldn't take the first of the CD-Text, so the disc is untouched.
+                session.set_sector(None);
+                let reason = DowngradeReason::LeadInRejected;
+                self.fall_back(session, BurnMode::Gapless, reason, err.sense)?;
+                self.announce_session(session)?;
+                meter = self.session_meter();
             }
         }
+        let mut lba = PROGRAM_START;
         while let Some(chunk) = audio.next().map_err(|err| source_error(session, &err))? {
-            write(
+            self.write(
                 session,
                 &mut meter,
                 &audio,
@@ -383,6 +410,54 @@ impl Burn<'_> {
         self.flush(session, &mut meter, true)?;
         self.finish(session)?;
         Ok(meter.pauses())
+    }
+
+    /// Where our CD-Text goes, if this burn writes any.
+    fn lead_in_start(&self) -> Option<i32> {
+        match self.mode {
+            BurnMode::GaplessWithCdText => self.report.disc.lead_in_start,
+            _ => None,
+        }
+    }
+
+    fn session_meter(&self) -> Meter {
+        let layout = &self.plan.layout;
+        let lead_in = self
+            .lead_in_start()
+            .map_or(0, |start| (PROGRAM_START - start) as u32);
+        let track_starts = layout
+            .tracks
+            .iter()
+            .map(|track| track.start_sector - track.pregap_sectors)
+            .collect();
+        Meter::new(
+            lead_in,
+            layout.total_sectors,
+            track_starts,
+            self.options.speed,
+        )
+    }
+
+    /// Fills the lead-in, from its first sector to track 1's pregap, with the CD-Text.
+    fn write_lead_in(
+        &self,
+        session: &mut Session<'_>,
+        meter: &mut Meter,
+        audio: &ReadAhead,
+        start: i32,
+    ) -> Result<(), BurnError> {
+        let text = LeadInText::new(&self.plan.cd_text_packs);
+        let chunk = LEAD_IN_CHUNK_SECTORS
+            .min(session.max_transfer_bytes() / LEAD_IN_SECTOR_BYTES)
+            .max(1);
+        let mut lba = start;
+        while lba < PROGRAM_START {
+            let sectors = chunk.min((PROGRAM_START - lba) as usize);
+            let data = text.sectors((lba - start) as usize, sectors);
+            self.write(session, meter, audio, lba, sectors as u32, &data)?;
+            lba += sectors as i32;
+        }
+        Ok(())
     }
 
     /// Track-at-once: the drive puts 2 s before every track itself.
@@ -403,14 +478,13 @@ impl Burn<'_> {
                 self.set_write_parameters(session, self.codes.isrcs[index].as_deref())?;
             }
             let mut lba = next_writable(session)?;
-            session.start_writing(!self.options.test_burn);
             let mut left = range.end - range.start;
             while left > 0 {
                 let chunk = audio
                     .next()
                     .map_err(|err| source_error(session, &err))?
                     .ok_or_else(|| source_error(session, "it ended early"))?;
-                write(
+                self.write(
                     session,
                     &mut meter,
                     &audio,
@@ -453,12 +527,25 @@ impl Burn<'_> {
         } else {
             Cancel::Allowed
         };
-        // Start flushing without waiting, to be able to follow it.
-        session.optional_command(&commands::synchronize_cache(true), SETUP_TIMEOUT)?;
+        meter.flushing();
+        if last {
+            session.expect_new_disc();
+        }
+        // Start flushing without waiting, to be able to follow it. "Busy" means it has started, or
+        // will once the drive gets to it, and the blocking flush below makes sure either way.
+        let started = session.command(
+            &commands::synchronize_cache(true),
+            DataPhase::None,
+            SETUP_TIMEOUT,
+        );
+        match started {
+            Err(err) if !err.is_rejection() && !err.is_busy() => return Err(session.fail(&err)),
+            _ => {}
+        }
         let mut moved = (session.clock.now(), meter.written());
         loop {
             let mut tick = |session: &mut Session<'_>| {
-                meter.poll(session, 100);
+                meter.poll(session, 100)?;
                 if last && meter.all_written() {
                     session.enter(BurnPhase::LeadOut);
                 }
@@ -478,13 +565,21 @@ impl Burn<'_> {
         }
         // Ready doesn't prove that the data is on the disc, but this command only returns once it
         // is, and it reports any write error that came too late for the last WRITE.
-        session
-            .command(
-                &commands::synchronize_cache(false),
-                DataPhase::None,
-                FLUSH_LIMIT,
-            )
-            .map_err(|err| session.fail(&err))?;
+        let start = session.clock.now();
+        while let Err(err) = session.command(
+            &commands::synchronize_cache(false),
+            DataPhase::None,
+            FLUSH_LIMIT,
+        ) {
+            if !err.is_busy() {
+                return Err(session.fail(&err));
+            }
+            if session.clock.now() - start > FLUSH_LIMIT {
+                return Err(session.fail(&CommandError::Timeout));
+            }
+            session.clock.sleep(BUSY_WAIT);
+            session.wait_ready(FLUSH_LIMIT, cancel, false, &mut |_| Ok(()))?;
+        }
         meter.flushed(session);
         if last {
             session.enter(BurnPhase::LeadOut);
@@ -515,41 +610,57 @@ impl Burn<'_> {
         }
         session.wait_ready(FLUSH_LIMIT, Cancel::Ignored, true, &mut |_| Ok(()))
     }
-}
-
-/// Send one block of data, waiting while the drive's buffer is full.
-fn write(
-    session: &mut Session<'_>,
-    meter: &mut Meter,
-    audio: &ReadAhead,
-    lba: i32,
-    sectors: u32,
-    data: &[u8],
-) -> Result<(), BurnError> {
-    session.set_sector(Some(lba));
-    let cdb = commands::write_10(lba, sectors as u16);
-    let mut waiting_since = session.clock.now();
-    let mut written = meter.written();
-    loop {
-        session.check_cancelled()?;
-        // Before the write, so the reading shows what our own delay did to the drive's buffer.
-        meter.poll(session, audio.percent());
-        match session.command(&cdb, DataPhase::Out(data), WRITE_TIMEOUT) {
-            Ok(_) => {
-                meter.sent(sectors);
-                return Ok(());
+    /// Send one block of data, waiting while the drive's buffer is full.
+    ///
+    /// The disc counts as spoiled once the drive has taken data, or failed in a way that leaves
+    /// that open. A drive that refuses its first write has left the disc alone.
+    fn write(
+        &self,
+        session: &mut Session<'_>,
+        meter: &mut Meter,
+        audio: &ReadAhead,
+        lba: i32,
+        sectors: u32,
+        data: &[u8],
+    ) -> Result<(), BurnError> {
+        let laser_on = !self.options.test_burn;
+        session.set_sector(Some(lba));
+        let cdb = commands::write_10(lba, sectors as u16);
+        let mut waiting_since = session.clock.now();
+        let mut written = meter.written();
+        loop {
+            session.check_cancelled()?;
+            // Before the write, so the reading shows what our own delay did to the drive's buffer.
+            meter.poll(session, audio.percent())?;
+            let result = session.command(&cdb, DataPhase::Out(data), WRITE_TIMEOUT);
+            let refused = matches!(&result, Err(err) if err.is_rejection());
+            let busy = matches!(&result, Err(err) if err.is_busy());
+            if !refused {
+                session.started_writing();
             }
-            Err(err) if err.is_busy() => {
+            let stalled = busy && {
                 let now = session.clock.now();
                 if meter.written() > written {
                     written = meter.written();
                     waiting_since = now;
-                } else if now - waiting_since > STALL_LIMIT {
-                    return Err(session.fail(&CommandError::Timeout));
                 }
+                now - waiting_since > STALL_LIMIT
+            };
+            if busy && !stalled {
                 session.clock.sleep(BUSY_WAIT);
+                continue;
             }
-            Err(err) => return Err(session.fail(&err)),
+            if laser_on && !refused {
+                session.spoil_disc();
+            }
+            return match result {
+                Ok(_) => {
+                    meter.sent(sectors);
+                    Ok(())
+                }
+                Err(_) if stalled => Err(session.fail(&CommandError::Timeout)),
+                Err(err) => Err(session.fail(&err)),
+            };
         }
     }
 }

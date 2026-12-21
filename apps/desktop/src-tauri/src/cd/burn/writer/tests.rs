@@ -301,6 +301,8 @@ fn track_at_once_writes_each_track_without_losing_audio() {
     };
     let recorded = &burned.drive.recording.tracks;
     assert_eq!(recorded.len(), 3);
+    // Emptying the buffer between tracks is not running out of data.
+    assert_eq!(burned.outcome().underrun_pauses, 0);
     assert!(recorded[0].audio == fixture.sectors(first.start_sector, second.start_sector));
     // Groups meet part-way through a sector, so one more sector goes with each side.
     let gap = third.start_sector - 150;
@@ -314,6 +316,18 @@ fn track_at_once_writes_each_track_without_losing_audio() {
     assert_eq!(recorded[1].parameters[32..48], [0; 16]);
     assert_eq!(&recorded[2].parameters[17..30], b"0012345678905");
     assert!(burned.drive.recording.closed);
+}
+
+#[test]
+fn emptying_the_buffer_between_tracks_is_not_an_underrun() {
+    // Slow and small enough for the buffer to be seen both full and empty in a flush.
+    let config = FakeConfig {
+        sectors_per_second: 600,
+        buffer_bytes: 1024 * 1024,
+        ..tao_only()
+    };
+    let burned = burn_with(config, BurnOptions::default());
+    assert_eq!(burned.outcome().underrun_pauses, 0);
 }
 
 #[test]
@@ -431,6 +445,90 @@ fn a_refused_plain_cue_sheet_falls_back_to_track_at_once() {
     };
     let burned = burn_with(no_track_at_once, BurnOptions::default());
     assert_eq!(burned.error().code, BurnErrorCode::CueSheetRejected);
+    burned.assert_nothing_written();
+}
+
+const REFUSED_WRITE: SenseData = SenseData::new(5, 0x64, 0x00);
+
+#[test]
+fn a_refused_cd_text_lead_in_falls_back_to_no_cd_text() {
+    for options in [BurnOptions::default(), TEST_BURN] {
+        let config = FakeConfig {
+            faults: vec![Fault::WriteFailsAt(LEAD_IN_START, REFUSED_WRITE)],
+            ..Default::default()
+        };
+        let burned = burn_with(config, options);
+        assert_eq!(burned.outcome().mode, BurnMode::Gapless);
+        let [downgrade] = burned.downgrades()[..] else {
+            panic!("one downgrade")
+        };
+        assert_eq!(downgrade.dropped, [DroppedFeature::CdText]);
+        assert_eq!(downgrade.reason, DowngradeReason::LeadInRejected);
+        assert_eq!(downgrade.sense, Some(REFUSED_WRITE));
+        // The parameters and a cue sheet without CD-Text were sent again.
+        assert_eq!(burned.drive.count(mmc::MODE_SELECT_10), 2);
+        assert_eq!(burned.drive.count(mmc::SEND_CUE_SHEET), 2);
+        assert_eq!(burned.drive.recording.cue[2][3], 0x01);
+        assert!(burned.drive.recording.lead_in.is_empty());
+        burned.assert_session_matches_plan();
+    }
+}
+
+#[test]
+fn a_refusal_after_an_accepted_write_never_falls_back() {
+    for lba in [LEAD_IN_START + 200, -150, 100] {
+        let burned = burn_faulty(Fault::WriteFailsAt(lba, REFUSED_WRITE));
+        assert_eq!(burned.error().sense, Some(REFUSED_WRITE));
+        assert!(burned.error().disc_spoiled);
+        assert!(burned.downgrades().is_empty());
+        assert_eq!(burned.drive.count(mmc::SEND_CUE_SHEET), 1);
+    }
+}
+
+#[test]
+fn a_refused_lead_in_is_the_only_fallback() {
+    let config = FakeConfig {
+        faults: vec![Fault::WriteFailsAt(LEAD_IN_START, REFUSED_WRITE)],
+        ..Default::default()
+    };
+    let second_cue_sheet = Moment(mmc::SEND_CUE_SHEET, 2);
+    let sense = SenseData::new(5, 0x26, 0);
+    let burned = burn_interrupted(config, second_cue_sheet, mmc::SEND_CUE_SHEET, sense);
+    assert_eq!(burned.error().code, BurnErrorCode::CueSheetRejected);
+    assert_eq!(burned.downgrades().len(), 1);
+    assert!(!burned.error().disc_spoiled);
+    assert!(!burned.drive.recording.burned);
+}
+
+#[test]
+fn refused_session_at_once_parameters_fall_back_to_track_at_once() {
+    let refusal = SenseData::new(5, 0x26, 0);
+    let config = |track_at_once| FakeConfig {
+        track_at_once,
+        faults: vec![Fault::CommandFails {
+            opcode: mmc::MODE_SELECT_10,
+            sense: refusal,
+            times: 1,
+        }],
+        ..Default::default()
+    };
+    // Not to session-at-once without CD-Text: that takes the same parameters.
+    let burned = burn_with(config(true), BurnOptions::default());
+    assert_eq!(burned.outcome().mode, BurnMode::TrackAtOnce);
+    assert_eq!(burned.drive.recording.tracks.len(), 3);
+    let [downgrade] = burned.downgrades()[..] else {
+        panic!("one downgrade")
+    };
+    assert_eq!(
+        downgrade.dropped,
+        [DroppedFeature::Gapless, DroppedFeature::CdText]
+    );
+    assert_eq!(downgrade.reason, DowngradeReason::ParametersRejected);
+    assert_eq!(downgrade.sense, Some(refusal));
+
+    let burned = burn_with(config(false), BurnOptions::default());
+    assert_eq!(burned.error().code, BurnErrorCode::CommandRejected);
+    assert!(!burned.error().disc_spoiled);
     burned.assert_nothing_written();
 }
 
@@ -552,62 +650,176 @@ fn a_drive_that_is_busy_forever_times_out() {
 
 #[test]
 fn write_errors_that_arrive_with_the_flush_are_not_missed() {
-    let deferred = SenseData {
-        deferred: true,
-        ..WRITE_ERROR
-    };
     for opcode in [mmc::SYNCHRONIZE_CACHE, mmc::TEST_UNIT_READY] {
-        let mut drive = FakeDrive::new(FakeConfig::default());
-        let fixture = Fixture::new();
-        let clock = drive.clock.clone();
-        // Only fail once the audio is through: count the commands of a good burn first.
-        let good = burn_with(FakeConfig::default(), BurnOptions::default());
-        let flush = good
-            .drive
-            .opcodes
-            .iter()
-            .position(|&seen| seen == mmc::SYNCHRONIZE_CACHE)
-            .unwrap();
-        let mut late = FailAfter {
-            drive: &mut drive,
-            left: flush,
-            opcode,
-            sense: deferred,
-        };
-        let error = burn_with_clock(
-            &mut late,
-            &fixture.plan,
-            &BurnOptions::default(),
-            &AtomicBool::new(false),
-            &mut |_| {},
-            &clock,
-        )
-        .unwrap_err();
+        let burned = burn_interrupted(FakeConfig::default(), LAST_FLUSH, opcode, DEFERRED_ERROR);
+        assert_eq!(burned.error().code, BurnErrorCode::WriteFailed);
+        assert!(burned.error().disc_spoiled);
+    }
+}
+
+#[test]
+fn a_write_error_reported_to_the_buffer_poll_is_not_missed() {
+    // While writing, and while the last data is flushed.
+    for after in [Moment(mmc::WRITE_10, 60), LAST_FLUSH] {
+        let burned = burn_interrupted(
+            FakeConfig::default(),
+            after,
+            mmc::READ_BUFFER_CAPACITY,
+            DEFERRED_ERROR,
+        );
+        let error = burned.error();
         assert_eq!(error.code, BurnErrorCode::WriteFailed);
+        assert_eq!(error.sense, Some(DEFERRED_ERROR));
         assert!(error.disc_spoiled);
     }
 }
 
-/// Fails the first `opcode` after `left` commands.
-struct FailAfter<'a> {
-    drive: &'a mut FakeDrive,
-    left: usize,
-    opcode: u8,
-    sense: SenseData,
+#[test]
+fn a_busy_buffer_poll_is_ignored() {
+    let burned = burn_interrupted(
+        FakeConfig::default(),
+        Moment(mmc::WRITE_10, 60),
+        mmc::READ_BUFFER_CAPACITY,
+        SenseData::new(2, 0x04, 0x08),
+    );
+    burned.outcome();
+    burned.assert_session_matches_plan();
 }
 
-impl DriveConnection for FailAfter<'_> {
+#[test]
+fn a_finished_disc_announced_as_new_is_not_a_failure() {
+    for config in [FakeConfig::default(), tao_only()] {
+        let last_flush = if config.session_at_once {
+            LAST_FLUSH
+        } else {
+            // Two per track.
+            Moment(mmc::SYNCHRONIZE_CACHE, 5)
+        };
+        let blocking = Moment(mmc::SYNCHRONIZE_CACHE, last_flush.1 + 1);
+        for (after, opcode) in [
+            (last_flush, mmc::TEST_UNIT_READY),
+            (last_flush, mmc::READ_BUFFER_CAPACITY),
+            (blocking, mmc::SYNCHRONIZE_CACHE),
+        ] {
+            let interrupt = |sense| burn_interrupted(config.clone(), after, opcode, sense);
+            let burned = interrupt(SenseData::new(6, 0x28, 0));
+            burned.outcome();
+            assert!(burned.drive.recording.closed);
+
+            // A reset loses what was in the buffer.
+            let burned = interrupt(SenseData::new(6, 0x29, 0));
+            assert_eq!(burned.error().code, BurnErrorCode::DriveReset);
+        }
+    }
+}
+
+#[test]
+fn a_new_disc_notice_between_tracks_is_a_failure() {
+    let burned = burn_interrupted(
+        tao_only(),
+        Moment(mmc::SYNCHRONIZE_CACHE, 1),
+        mmc::TEST_UNIT_READY,
+        SenseData::new(6, 0x28, 0),
+    );
+    assert_eq!(burned.error().code, BurnErrorCode::DiscChanged);
+}
+
+#[test]
+fn a_busy_answer_to_a_flush_is_waited_out() {
+    let blocking = Moment(mmc::SYNCHRONIZE_CACHE, 2);
+    for after in [LAST_FLUSH, blocking] {
+        for ascq in [0x07, 0x08] {
+            let burned = burn_interrupted(
+                FakeConfig::default(),
+                after,
+                mmc::SYNCHRONIZE_CACHE,
+                SenseData::new(2, 0x04, ascq),
+            );
+            burned.outcome();
+            burned.assert_session_matches_plan();
+            assert!(burned.drive.recording.closed);
+        }
+    }
+}
+
+#[test]
+fn a_late_recovered_error_doesnt_stop_the_burn() {
+    for key in [0, 1] {
+        let notice = SenseData {
+            deferred: true,
+            ..SenseData::new(key, 0x0C, 0x01)
+        };
+        let after = Moment(mmc::WRITE_10, 60);
+        let burned = burn_interrupted(FakeConfig::default(), after, mmc::WRITE_10, notice);
+        burned.outcome();
+        // The interrupted write was sent again, so no sector is missing.
+        burned.assert_session_matches_plan();
+    }
+}
+
+const DEFERRED_ERROR: SenseData = SenseData {
+    deferred: true,
+    ..WRITE_ERROR
+};
+
+/// The nth command (from 1) with this opcode.
+#[derive(Clone, Copy)]
+struct Moment(u8, usize);
+
+/// The immediate flush of a session-at-once burn.
+const LAST_FLUSH: Moment = Moment(mmc::SYNCHRONIZE_CACHE, 1);
+
+/// Burn on a drive that, from `after` on, answers the first `opcode` with `sense` instead of
+/// running it.
+fn burn_interrupted(config: FakeConfig, after: Moment, opcode: u8, sense: SenseData) -> Burned {
+    let fixture = Fixture::new();
+    let mut interrupted = Interrupted {
+        drive: FakeDrive::new(config),
+        after,
+        interrupt: Some((opcode, sense)),
+    };
+    let clock = interrupted.drive.clock.clone();
+    let mut events = Vec::new();
+    let result = burn_with_clock(
+        &mut interrupted,
+        &fixture.plan,
+        &BurnOptions::default(),
+        &AtomicBool::new(false),
+        &mut |event| events.push(event),
+        &clock,
+    );
+    assert_eq!(
+        interrupted.interrupt, None,
+        "the drive was never interrupted"
+    );
+    Burned {
+        fixture,
+        drive: interrupted.drive,
+        result,
+        events,
+    }
+}
+
+struct Interrupted {
+    drive: FakeDrive,
+    after: Moment,
+    interrupt: Option<(u8, SenseData)>,
+}
+
+impl DriveConnection for Interrupted {
     fn execute(
         &mut self,
         cdb: &[u8],
         data: DataPhase<'_>,
         timeout: Duration,
     ) -> Result<usize, CommandError> {
-        if self.left > 0 {
-            self.left -= 1;
-        } else if cdb[0] == self.opcode {
-            self.left = usize::MAX;
-            return Err(CommandError::Sense(self.sense));
+        let Moment(opcode, nth) = self.after;
+        // When both opcodes match, it is the nth command itself that is hit.
+        let seen = self.drive.count(opcode) + usize::from(cdb[0] == opcode);
+        if seen >= nth {
+            if let Some((_, sense)) = self.interrupt.take_if(|(hit, _)| *hit == cdb[0]) {
+                return Err(CommandError::Sense(sense));
+            }
         }
         self.drive.execute(cdb, data, timeout)
     }
@@ -895,6 +1107,86 @@ fn cancelling_before_the_burn_leaves_the_disc_alone() {
     assert_eq!(error.code, BurnErrorCode::Cancelled);
     assert!(!error.disc_spoiled);
     assert_eq!(drive.count(mmc::WRITE_10), 0);
+}
+
+/// Burn, cancelling as soon as `when` says so.
+fn burn_cancelled(config: FakeConfig, when: impl Fn(&BurnEvent) -> bool) -> (FakeDrive, BurnError) {
+    let fixture = Fixture::new();
+    let mut drive = FakeDrive::new(config);
+    let clock = drive.clock.clone();
+    let cancel = AtomicBool::new(false);
+    let error = burn_with_clock(
+        &mut drive,
+        &fixture.plan,
+        &BurnOptions::default(),
+        &cancel,
+        &mut |event| {
+            if when(&event) {
+                cancel.store(true, Ordering::Relaxed);
+            }
+        },
+        &clock,
+    )
+    .unwrap_err();
+    assert_eq!(error.code, BurnErrorCode::Cancelled);
+    assert!(!drive.locked);
+    (drive, error)
+}
+
+#[test]
+fn cancelling_before_the_first_write_doesnt_spoil_the_disc() {
+    for config in [FakeConfig::default(), sao_only(), tao_only()] {
+        // The lead-in phase starts once the audio is buffered, just before the first write.
+        let (drive, error) = burn_cancelled(config, |event| {
+            matches!(
+                event,
+                BurnEvent::Phase {
+                    phase: BurnPhase::LeadIn
+                }
+            )
+        });
+        assert!(!error.disc_spoiled);
+        assert_eq!(error.retry, RetryHint::SameDisc);
+        assert_eq!(drive.count(mmc::WRITE_10), 0);
+        // There is nothing to wind down either.
+        assert_eq!(drive.count(mmc::SYNCHRONIZE_CACHE), 0);
+    }
+}
+
+#[test]
+fn cancelling_while_the_first_write_is_busy_winds_the_drive_down() {
+    let config = FakeConfig {
+        faults: vec![Fault::CommandFails {
+            opcode: mmc::WRITE_10,
+            sense: SenseData::new(2, 0x04, 0x08),
+            times: u32::MAX,
+        }],
+        ..Default::default()
+    };
+    let progress = std::cell::Cell::new(0);
+    let (drive, error) = burn_cancelled(config, |event| {
+        if matches!(event, BurnEvent::Progress { .. }) {
+            progress.set(progress.get() + 1);
+        }
+        progress.get() == 3
+    });
+    assert!(!error.disc_spoiled);
+    assert_eq!(drive.count(mmc::SYNCHRONIZE_CACHE), 1);
+}
+
+#[test]
+fn a_refused_first_write_doesnt_spoil_the_disc() {
+    for (config, lba) in [(sao_only(), -150), (tao_only(), 0)] {
+        let config = FakeConfig {
+            faults: vec![Fault::WriteFailsAt(lba, REFUSED_WRITE)],
+            ..config
+        };
+        let burned = burn_with(config, BurnOptions::default());
+        assert_eq!(burned.error().sense, Some(REFUSED_WRITE));
+        assert!(!burned.error().disc_spoiled);
+        assert_eq!(burned.drive.count(mmc::WRITE_10), 1);
+        assert_eq!(burned.drive.count(mmc::SYNCHRONIZE_CACHE), 0);
+    }
 }
 
 #[test]
