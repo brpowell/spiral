@@ -32,13 +32,9 @@
     },
     "burn": {
       "editCd": "Edit CD",
-      "editTitle": "Edit CD",
       "discTitle": "Disc title",
       "discPerformer": "Disc artist",
-      "tracksHeading": "Tracks",
-      "trackTitleAria": "Title of track {{number}}",
-      "trackPerformerAria": "Artist of track {{number}}",
-      "cdTextHint": "These names are written to this disc as CD-Text. Your library doesn't change.",
+      "discardCd": "Unsaved edits to this CD will be lost.",
       "summary_one": "{{count}} track · {{time}}",
       "summary_other": "{{count}} tracks · {{time}}",
       "storage": {
@@ -49,6 +45,13 @@
       },
       "overBy": "{{time}} too long for this disc. Remove tracks to burn.",
       "burn": "Burn",
+      "clearAll": "Clear All",
+      "clearConfirm": {
+        "title": "Clear the burn list?",
+        "body_one": "This removes {{count}} track from the burn list. Your library doesn't change.",
+        "body_other": "This removes all {{count}} tracks from the burn list. Your library doesn't change.",
+        "confirm": "Clear All"
+      },
       "removeFromCd_one": "Remove from CD",
       "removeFromCd_other": "Remove {{count}} from CD",
       "downgrade": {

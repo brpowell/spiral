@@ -32,7 +32,10 @@ describe("CdBurnTextDialog", () => {
     render(<CdBurnTextDialog open onClose={() => {}} />);
     expect(screen.getByLabelText("Disc title")).toHaveValue("Album");
     expect(screen.getByLabelText("Disc artist")).toHaveValue("Band");
-    expect(screen.getByLabelText("Title of track 2")).toHaveValue("Song 2");
+    expect(
+      screen.getByRole("heading", { name: "Edit CD" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByLabelText(/of track/)).not.toBeInTheDocument();
   });
 
   it("saves edits to the burn list only, and only what changed", () => {
@@ -41,19 +44,12 @@ describe("CdBurnTextDialog", () => {
     fireEvent.change(screen.getByLabelText("Disc title"), {
       target: { value: "My Mix" },
     });
-    fireEvent.change(screen.getByLabelText("Title of track 1"), {
-      target: { value: "Renamed" },
-    });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
     const state = useCdBurnListStore.getState();
     expect(state.discTitle).toBe("My Mix");
     expect(state.discPerformer).toBeNull();
-    expect(state.groups[0].tracks[0]).toMatchObject({
-      title: "Song 1",
-      cdTextTitle: "Renamed",
-    });
-    expect(state.groups[0].tracks[1].cdTextTitle).toBeNull();
+    expect(state.groups[0].tracks[0].title).toBe("Song 1");
     expect(onClose).toHaveBeenCalled();
   });
 
@@ -67,12 +63,22 @@ describe("CdBurnTextDialog", () => {
     expect(useCdBurnListStore.getState().discTitle).toBeNull();
   });
 
-  it("leaves the list alone on Cancel", () => {
-    render(<CdBurnTextDialog open onClose={() => {}} />);
+  it("asks before throwing away edits on Cancel", () => {
+    const onClose = vi.fn();
+    render(<CdBurnTextDialog open onClose={onClose} />);
     fireEvent.change(screen.getByLabelText("Disc title"), {
       target: { value: "Not saved" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onClose).not.toHaveBeenCalled();
+    expect(
+      screen.getByText("Unsaved edits to this CD will be lost."),
+    ).toBeInTheDocument();
     expect(useCdBurnListStore.getState().discTitle).toBeNull();
+  });
+
+  it("can't save before anything changes", () => {
+    render(<CdBurnTextDialog open onClose={() => {}} />);
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
   });
 });

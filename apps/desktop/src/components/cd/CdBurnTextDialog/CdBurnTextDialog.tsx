@@ -1,45 +1,34 @@
-import { useId, useState } from "react";
-import { Button } from "@/components/common/Button/Button";
+import { useEffect, useRef, useState } from "react";
+import { EditorDiscardOverlay } from "@/components/EditorDiscardOverlay/EditorDiscardOverlay";
+import { EditorSaveButton } from "@/components/EditorSaveButton/EditorSaveButton";
 import { FormField } from "@/components/common/Field/Field";
 import {
   Modal,
   ModalBody,
   ModalFooter,
   ModalHeader,
+  ModalHeaderMain,
   ModalTitle,
 } from "@/components/common/Modal/Modal";
 import { TextInput } from "@/components/common/TextInput/TextInput";
-import {
-  burnTrackPerformer,
-  burnTrackTitle,
-  defaultBurnDiscText,
-  type BurnTrack,
-} from "@/lib/cd/burnList";
+import { useEditorDiscardPrompt } from "@/hooks/useEditorDiscardPrompt";
+import { useFocusTrap } from "@/hooks/useFocusTrap";
+import { defaultBurnDiscText } from "@/lib/cd/burnList";
 import { t } from "@/lib/i18n/i18n";
 import { useCdBurnListStore } from "@/store/useCdBurnListStore";
-import "./CdBurnTextDialog.css";
+import "@/components/TrackEditor/TrackEditor.css";
 
 interface Draft {
-  discTitle: string;
-  discPerformer: string;
-  /** By entry id. */
-  tracks: Record<string, { title: string; performer: string }>;
+  title: string;
+  performer: string;
 }
 
 function draftFromStore(): Draft {
   const { groups, discTitle, discPerformer } = useCdBurnListStore.getState();
   const defaults = defaultBurnDiscText(groups);
-  const tracks: Draft["tracks"] = {};
-  for (const track of groups.flatMap((group) => group.tracks)) {
-    tracks[track.entryId] = {
-      title: burnTrackTitle(track),
-      performer: burnTrackPerformer(track) ?? "",
-    };
-  }
   return {
-    discTitle: discTitle ?? defaults.title ?? "",
-    discPerformer: discPerformer ?? defaults.performer ?? "",
-    tracks,
+    title: discTitle ?? defaults.title ?? "",
+    performer: discPerformer ?? defaults.performer ?? "",
   };
 }
 
@@ -49,7 +38,10 @@ function override(value: string, fallback: string | null): string | null {
   return trimmed === "" || trimmed === (fallback ?? "") ? null : trimmed;
 }
 
-/** CD-Text for this burn: the disc's title and artist, and each track's. */
+/**
+ * The disc's CD-Text for this burn: its title and artist. Saved to the burn
+ * list, never the library.
+ */
 export function CdBurnTextDialog({
   open,
   onClose,
@@ -57,123 +49,132 @@ export function CdBurnTextDialog({
   open: boolean;
   onClose: () => void;
 }) {
-  const titleId = useId();
-  const groups = useCdBurnListStore((s) => s.groups);
+  const dialogRef = useRef<HTMLDivElement>(null);
   const setDiscCdText = useCdBurnListStore((s) => s.setDiscCdText);
-  const setTrackCdText = useCdBurnListStore((s) => s.setTrackCdText);
   const [draft, setDraft] = useState<Draft>(draftFromStore);
+  const [initial, setInitial] = useState<Draft>(draft);
+
+  useFocusTrap(dialogRef, open);
+
+  const hasChanges =
+    draft.title.trim() !== initial.title.trim() ||
+    draft.performer.trim() !== initial.performer.trim();
+  const {
+    discardPrompt,
+    setDiscardPrompt,
+    requestClose,
+    handleBackdropClick,
+    dismissDiscardPrompt,
+  } = useEditorDiscardPrompt(hasChanges, onClose);
+
   // Each open starts from what the list holds now.
   const [wasOpen, setWasOpen] = useState(open);
   if (open !== wasOpen) {
     setWasOpen(open);
-    if (open) setDraft(draftFromStore());
+    if (open) {
+      const next = draftFromStore();
+      setDraft(next);
+      setInitial(next);
+      setDiscardPrompt(false);
+    }
   }
 
-  const tracks = groups.flatMap((group) => group.tracks);
-
-  const setTrack = (
-    track: BurnTrack,
-    patch: Partial<Draft["tracks"][string]>,
-  ) =>
-    setDraft((current) => ({
-      ...current,
-      tracks: {
-        ...current.tracks,
-        [track.entryId]: { ...current.tracks[track.entryId], ...patch },
-      },
-    }));
+  // Focus the title and select it, so it can be retyped right away.
+  useEffect(() => {
+    if (!open) return;
+    const input = dialogRef.current?.querySelector("input");
+    input?.focus();
+    input?.select();
+  }, [open]);
 
   const save = () => {
-    const defaults = defaultBurnDiscText(groups);
+    const defaults = defaultBurnDiscText(useCdBurnListStore.getState().groups);
     setDiscCdText({
-      discTitle: override(draft.discTitle, defaults.title),
-      discPerformer: override(draft.discPerformer, defaults.performer),
+      discTitle: override(draft.title, defaults.title),
+      discPerformer: override(draft.performer, defaults.performer),
     });
-    for (const track of tracks) {
-      const edit = draft.tracks[track.entryId];
-      if (!edit) continue;
-      setTrackCdText(track.entryId, {
-        cdTextTitle: override(edit.title, track.title),
-        cdTextPerformer: override(edit.performer, track.artist),
-      });
-    }
     onClose();
   };
 
+  const onEnter = (e: React.KeyboardEvent) => {
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    if (hasChanges) save();
+  };
+
   return (
-    <Modal open={open} onClose={onClose} size="md" labelledBy={titleId}>
-      <ModalHeader>
-        <ModalTitle id={titleId}>{t("library:cd.burn.editTitle")}</ModalTitle>
-      </ModalHeader>
-      <ModalBody>
-        <div className="cd-burn-text">
-          <p className="cd-burn-text__hint">
-            {t("library:cd.burn.cdTextHint")}
-          </p>
-          <div className="cd-burn-text__disc">
-            <FormField label={t("library:cd.burn.discTitle")}>
-              <TextInput
-                aria-label={t("library:cd.burn.discTitle")}
-                value={draft.discTitle}
-                onChange={(e) =>
-                  setDraft({ ...draft, discTitle: e.target.value })
-                }
+    <Modal
+      open={open}
+      onClose={handleBackdropClick}
+      size="editor"
+      fitContent
+      panelClassName="track-editor-modal track-editor-modal--compact"
+      panelRef={dialogRef}
+      labelledBy="cd-burn-text-title"
+    >
+      {open ? (
+        <>
+          <div className="track-editor-modal__content">
+            <div
+              className="track-editor-modal__main"
+              inert={discardPrompt || undefined}
+            >
+              <ModalHeader>
+                <ModalHeaderMain>
+                  <ModalTitle id="cd-burn-text-title">
+                    {t("library:cd.burn.editCd")}
+                  </ModalTitle>
+                </ModalHeaderMain>
+              </ModalHeader>
+              <ModalBody>
+                <div className="track-editor__fields">
+                  <FormField label={t("library:cd.burn.discTitle")}>
+                    <TextInput
+                      aria-label={t("library:cd.burn.discTitle")}
+                      value={draft.title}
+                      onChange={(e) =>
+                        setDraft({ ...draft, title: e.target.value })
+                      }
+                      onKeyDown={onEnter}
+                    />
+                  </FormField>
+                  <FormField label={t("library:cd.burn.discPerformer")}>
+                    <TextInput
+                      aria-label={t("library:cd.burn.discPerformer")}
+                      value={draft.performer}
+                      onChange={(e) =>
+                        setDraft({ ...draft, performer: e.target.value })
+                      }
+                      onKeyDown={onEnter}
+                    />
+                  </FormField>
+                </div>
+              </ModalBody>
+            </div>
+
+            <ModalFooter
+              fade
+              inert={discardPrompt || undefined}
+              onCancel={requestClose}
+              cancelLabel={t("common:cancel")}
+            >
+              <EditorSaveButton
+                saving={false}
+                label={t("common:save")}
+                onClick={save}
+                disabled={!hasChanges || discardPrompt}
               />
-            </FormField>
-            <FormField label={t("library:cd.burn.discPerformer")}>
-              <TextInput
-                aria-label={t("library:cd.burn.discPerformer")}
-                value={draft.discPerformer}
-                onChange={(e) =>
-                  setDraft({ ...draft, discPerformer: e.target.value })
-                }
-              />
-            </FormField>
+            </ModalFooter>
           </div>
-          {tracks.length > 0 ? (
-            <>
-              <h3 className="cd-burn-text__heading">
-                {t("library:cd.burn.tracksHeading")}
-              </h3>
-              <ol className="cd-burn-text__tracks">
-                {tracks.map((track, index) => {
-                  const edit = draft.tracks[track.entryId];
-                  return (
-                    <li key={track.entryId} className="cd-burn-text__track">
-                      <span className="cd-burn-text__number">{index + 1}</span>
-                      <TextInput
-                        aria-label={t("library:cd.burn.trackTitleAria", {
-                          number: index + 1,
-                        })}
-                        placeholder={track.title}
-                        value={edit?.title ?? ""}
-                        onChange={(e) =>
-                          setTrack(track, { title: e.target.value })
-                        }
-                      />
-                      <TextInput
-                        aria-label={t("library:cd.burn.trackPerformerAria", {
-                          number: index + 1,
-                        })}
-                        placeholder={track.artist ?? ""}
-                        value={edit?.performer ?? ""}
-                        onChange={(e) =>
-                          setTrack(track, { performer: e.target.value })
-                        }
-                      />
-                    </li>
-                  );
-                })}
-              </ol>
-            </>
-          ) : null}
-        </div>
-      </ModalBody>
-      <ModalFooter onCancel={onClose} cancelLabel={t("common:cancel")}>
-        <Button variant="primary" onClick={save}>
-          {t("common:save")}
-        </Button>
-      </ModalFooter>
+
+          <EditorDiscardOverlay
+            open={discardPrompt}
+            description={t("library:cd.burn.discardCd")}
+            onKeepEditing={dismissDiscardPrompt}
+            onDiscard={onClose}
+          />
+        </>
+      ) : null}
     </Modal>
   );
 }
