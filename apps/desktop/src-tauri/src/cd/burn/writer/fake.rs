@@ -61,6 +61,8 @@ pub enum Fault {
     LeavesSessionOpen,
     /// Doesn't know READ BUFFER CAPACITY.
     HidesBuffer,
+    /// Describes the disc as written after a test burn, until it is reloaded.
+    BelievesTestBurn,
     /// Always claims to have a little data left.
     NeverEmpty,
 }
@@ -80,6 +82,8 @@ pub struct FakeConfig {
     pub capacity: u32,
     pub sectors_per_second: u32,
     pub buffer_bytes: usize,
+    /// Buffer space every sector takes up, if it isn't just the sector's own size.
+    pub buffer_slot: Option<usize>,
     pub faults: Vec<Fault>,
 }
 
@@ -98,6 +102,7 @@ impl Default for FakeConfig {
             capacity: 359_849,
             sectors_per_second: 3000,
             buffer_bytes: 2 * 1024 * 1024,
+            buffer_slot: None,
             faults: Vec::new(),
         }
     }
@@ -134,6 +139,7 @@ pub struct FakeDrive {
     pub calibrations: u32,
     pub speed_set: Option<u16>,
     pub locked: bool,
+    pub ejected: bool,
     pub laser_pauses: u32,
     gone: bool,
     parameters: Vec<u8>,
@@ -158,6 +164,7 @@ impl FakeDrive {
             calibrations: 0,
             speed_set: None,
             locked: false,
+            ejected: false,
             laser_pauses: 0,
             gone: false,
             parameters: Vec::new(),
@@ -261,12 +268,13 @@ impl FakeDrive {
         if std::mem::take(&mut self.lost_stream) {
             return Err(LOST_STREAM);
         }
-        if self.buffered_bytes + data.len() > self.config.buffer_bytes {
+        let slot = self.config.buffer_slot.unwrap_or(size);
+        if self.buffered_bytes + sectors * slot > self.config.buffer_bytes {
             return Err(LONG_WRITE);
         }
 
-        self.buffer.extend(std::iter::repeat_n(size, sectors));
-        self.buffered_bytes += data.len();
+        self.buffer.extend(std::iter::repeat_n(slot, sectors));
+        self.buffered_bytes += sectors * slot;
         if self.buffered_bytes >= self.config.buffer_bytes / 2 {
             self.laser_on = true;
         }
@@ -385,6 +393,7 @@ impl FakeDrive {
         info[2] = match (self.recording.burned, self.recording.closed) {
             (true, true) => 0x0E,
             (true, false) => 0x05,
+            _ if self.next_lba.is_some() && self.has(&Fault::BelievesTestBurn) => 0x05,
             _ => self.config.disc_status.unwrap_or(0),
         };
         info[17..20].fill(0xFF);
@@ -457,6 +466,12 @@ impl FakeDrive {
                 }
             }
             mmc::PREVENT_ALLOW_MEDIUM_REMOVAL => self.locked = cdb[4] & 1 == 1,
+            mmc::START_STOP_UNIT => {
+                if self.locked {
+                    return Err(SenseData::new(5, 0x53, 0x02));
+                }
+                self.ejected = cdb[4] == 0x02;
+            }
             mmc::SET_CD_SPEED => self.speed_set = Some(u16::from_be_bytes([cdb[4], cdb[5]])),
             mmc::SEND_OPC_INFORMATION => self.calibrations += 1,
             mmc::MODE_SELECT_10 => {

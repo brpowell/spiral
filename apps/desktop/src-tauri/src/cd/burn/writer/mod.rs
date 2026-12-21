@@ -70,6 +70,9 @@ pub struct BurnOutcome {
     pub test_burn: bool,
     pub downgrades: Vec<Downgrade>,
     pub underrun_pauses: u32,
+    /// The disc was pushed out because the drive took the test burn for a real one. It is still
+    /// blank, and the drive sees that once the disc is put back in.
+    pub ejected: bool,
 }
 
 /// Ask what the drive and the disc in it can do, without changing anything. Pass the report to

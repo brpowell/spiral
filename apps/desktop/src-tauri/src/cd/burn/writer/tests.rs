@@ -926,6 +926,44 @@ fn a_test_burn_sends_everything_and_changes_nothing() {
     }
 }
 
+/// Seen on an HL-DT-ST BP60NB10.
+#[test]
+fn a_drive_that_believes_the_test_burn_gets_its_disc_reloaded() {
+    let burn = |faults, options| {
+        let config = FakeConfig {
+            faults,
+            ..Default::default()
+        };
+        burn_with(config, options)
+    };
+    let fooled = burn(vec![Fault::BelievesTestBurn], TEST_BURN);
+    assert!(fooled.outcome().ejected && fooled.drive.ejected);
+
+    let failed = burn(
+        vec![
+            Fault::BelievesTestBurn,
+            Fault::WriteFailsAt(400, WRITE_ERROR),
+        ],
+        TEST_BURN,
+    );
+    assert!(failed.result.is_err() && failed.drive.ejected);
+
+    // Not when the drive knows better, and never after a real burn.
+    let honest = burn(vec![], TEST_BURN);
+    assert!(!honest.outcome().ejected && !honest.drive.ejected);
+    let real = burn(vec![Fault::BelievesTestBurn], BurnOptions::default());
+    assert!(!real.outcome().ejected && !real.drive.ejected);
+
+    // Nor when the disc was refused for having something on it.
+    let used = FakeConfig {
+        disc_status: Some(0x01),
+        ..Default::default()
+    };
+    let refused = burn_with(used, TEST_BURN);
+    assert_eq!(refused.error().code, BurnErrorCode::DiscNotBlank);
+    assert!(!refused.drive.ejected);
+}
+
 #[test]
 fn a_failed_test_burn_doesnt_spoil_the_disc() {
     let config = FakeConfig {
@@ -1013,6 +1051,40 @@ fn progress_follows_the_laser() {
         speeds.iter().all(|speed| (6500..7600).contains(speed)),
         "{speeds:?}"
     );
+}
+
+/// Seen on an HL-DT-ST BP60NB10: 996 slots of 2816 bytes, for lead-in and audio sectors alike.
+#[test]
+fn a_buffer_of_equal_slots_doesnt_hide_the_lead_in() {
+    let config = FakeConfig {
+        buffer_bytes: 996 * 2816,
+        buffer_slot: Some(2816),
+        ..Default::default()
+    };
+    let burned = burn_with(config, BurnOptions::default());
+    let lead_in = (-150 - LEAD_IN_START) as u32;
+    let during_lead_in = burned
+        .events
+        .iter()
+        .take_while(|event| {
+            !matches!(
+                event,
+                BurnEvent::Phase {
+                    phase: BurnPhase::Track { .. }
+                }
+            )
+        })
+        .filter_map(|event| match event {
+            BurnEvent::Progress { written, .. } => Some(*written),
+            _ => None,
+        })
+        .max();
+    assert!(during_lead_in.unwrap() > lead_in * 9 / 10);
+    for event in &burned.events {
+        if let BurnEvent::Speed { actual, .. } = event {
+            assert!((6500..7600).contains(actual), "{actual}");
+        }
+    }
 }
 
 #[test]

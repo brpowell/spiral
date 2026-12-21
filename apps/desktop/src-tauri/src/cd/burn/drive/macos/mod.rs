@@ -16,7 +16,7 @@ use objc2_foundation::{NSActivityOptions, NSProcessInfo, NSString};
 
 use crate::cd::burn::writer::capabilities::DriveReport;
 use crate::cd::burn::writer::check_drive;
-use crate::cd::burn::writer::commands::{prevent_removal, PREVENT_ALLOW_MEDIUM_REMOVAL};
+use crate::cd::burn::writer::commands::{eject, prevent_removal, PREVENT_ALLOW_MEDIUM_REMOVAL};
 use crate::cd::burn::writer::connection::{CommandError, DataPhase, DriveConnection, SenseData};
 use crate::cd::burn::writer::error::{BurnError, BurnErrorCode, Position};
 use crate::cd::burn::writer::events::BurnPhase;
@@ -189,6 +189,8 @@ pub struct ClaimedDrive {
     /// Command data goes through here: IOKit wants it aligned.
     buffer: Vec<u32>,
     tray_locked: bool,
+    /// We pushed the disc out, so there is none to wait for.
+    ejected: bool,
     _awake: StayAwake,
     /// `None` only while dropping.
     session: Option<DriveSessionGuard>,
@@ -213,6 +215,7 @@ impl ClaimedDrive {
             drive,
             buffer: vec![0; limit.div_ceil(4)],
             tray_locked: false,
+            ejected: false,
             _awake: StayAwake::new(),
             session: Some(session),
         })
@@ -243,7 +246,7 @@ impl ClaimedDrive {
 
     fn wait_for_disc(&self) -> Option<String> {
         let start = Instant::now();
-        while self.drive.service.is_present() && start.elapsed() < DISC_WAIT {
+        while !self.ejected && self.drive.service.is_present() && start.elapsed() < DISC_WAIT {
             if let Some(name) = self.drive.service.bsd_name() {
                 return Some(name);
             }
@@ -335,6 +338,7 @@ impl DriveConnection for ClaimedDrive {
         if result.is_ok() && cdb[0] == PREVENT_ALLOW_MEDIUM_REMOVAL {
             self.tray_locked = cdb[4] & 1 != 0;
         }
+        self.ejected |= result.is_ok() && cdb == eject();
         result
     }
 

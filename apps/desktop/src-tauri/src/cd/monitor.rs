@@ -215,6 +215,7 @@ fn emit_if_changed(app: &AppHandle, state: &Arc<Mutex<MonitorState>>, drives: Ve
 }
 
 /// Look at the drives again soon, because something we did changed a disc.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn wake() {
     let tx = MONITOR_WAKE_TX.lock().expect("monitor wake tx poisoned");
     if let Some(tx) = tx.as_ref() {
