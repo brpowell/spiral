@@ -43,7 +43,8 @@ impl Verification {
 /// One track as it should be on the disc.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExpectedTrack {
-    /// Sectors from this track's start to the next one's, or to the end of the disc.
+    /// The lengths a system may state for it. The longest is from its start to the next track's, or
+    /// to the end of the disc.
     sectors: RangeInclusive<u32>,
     /// Where its audio is in the prepared file, in frames.
     start_frame: u64,
@@ -52,6 +53,10 @@ pub struct ExpectedTrack {
     /// The part of the file that is on the disc without a break around this track.
     unbroken: Range<u64>,
 }
+
+/// Sectors by which macOS states a burned track too short. It also leaves out the pause before the
+/// next track. The disc's own table of contents has both right.
+const SHORT_LENGTH: u32 = 2;
 
 /// The tracks a burn in this mode leaves on the disc.
 pub fn expected_tracks(layout: &DiscLayout, mode: BurnMode) -> Vec<ExpectedTrack> {
@@ -64,7 +69,7 @@ pub fn expected_tracks(layout: &DiscLayout, mode: BurnMode) -> Vec<ExpectedTrack
                 let sectors = range.end - range.start;
                 let frames = |sector: u32| u64::from(sector) * FRAMES_PER_SECTOR;
                 ExpectedTrack {
-                    sectors: sectors..=sectors + DRIVES_OWN_GAP,
+                    sectors: sectors.saturating_sub(SHORT_LENGTH)..=sectors + DRIVES_OWN_GAP,
                     start_frame: frames(range.start),
                     frames: frames(sectors),
                     unbroken: frames(range.start)..frames(range.end),
@@ -82,7 +87,7 @@ pub fn expected_tracks(layout: &DiscLayout, mode: BurnMode) -> Vec<ExpectedTrack
                 .map_or(layout.total_sectors, |next| next.start_sector);
             let sectors = end - track.start_sector;
             ExpectedTrack {
-                sectors: sectors..=sectors,
+                sectors: track.length_sectors.saturating_sub(SHORT_LENGTH)..=sectors,
                 start_frame: u64::from(track.start_sector) * FRAMES_PER_SECTOR,
                 frames: u64::from(sectors) * FRAMES_PER_SECTOR,
                 unbroken: 0..layout.total_frames(),
@@ -253,14 +258,24 @@ mod tests {
     }
 
     #[test]
-    fn a_gapless_disc_must_match_to_the_sector() {
+    fn a_gapless_disc_must_have_the_tracks_that_were_sent() {
         let expected = expected_tracks(&layout(), BurnMode::Gapless);
         // The second track includes the gap before the third.
         assert_eq!(
             check_track_list(&disc(&[750, 1650, 376]), &expected),
             Check::Passed
         );
-        for wrong in [&[750, 1650][..], &[750, 1651, 376], &[750, 1500, 376]] {
+        // As macOS states them for a disc whose table of contents is exactly the above.
+        assert_eq!(
+            check_track_list(&disc(&[748, 1498, 374]), &expected),
+            Check::Passed
+        );
+        for wrong in [
+            &[750, 1650][..],
+            &[750, 1651, 376],
+            &[750, 1497, 376],
+            &[750, 1650, 300],
+        ] {
             assert_eq!(check_track_list(&disc(wrong), &expected), Check::Failed);
         }
         let mut blank = disc(&[]);

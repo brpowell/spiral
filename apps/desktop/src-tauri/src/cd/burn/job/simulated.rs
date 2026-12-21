@@ -240,7 +240,8 @@ fn disc_in(world: &World, drive_id: &str) -> Result<Option<CdDisc>, String> {
                 number,
                 title: format!("Track {number}"),
                 artist: None,
-                duration_seconds: Some(f64::from(*sectors) / f64::from(SECTORS_PER_SECOND)),
+                // Two sectors short, as macOS states a burned track.
+                duration_seconds: Some(f64::from(*sectors - 2) / f64::from(SECTORS_PER_SECOND)),
             })
             .collect(),
         ..blank
