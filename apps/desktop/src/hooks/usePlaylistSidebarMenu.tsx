@@ -7,11 +7,15 @@ import {
 import {
   IconAddToQueue,
   IconDelete,
+  IconDisc2,
   IconPencil,
   IconPlaylistAdd,
 } from "@/components/icons";
 import { t } from "@/lib/i18n/i18n";
+import { playlistBurnSource } from "@/lib/cd/burnList";
 import { resolvePlaylistTracks } from "@/lib/playlists/playlists";
+import { useCdBurningAvailable } from "@/store/useCdBurningAvailableStore";
+import { useCdBurnListStore } from "@/store/useCdBurnListStore";
 import { usePlayerStore } from "@/store/usePlayerStore";
 import { usePlaylistStore } from "@/store/usePlaylistStore";
 import type { Playlist } from "@/types/playlist";
@@ -22,6 +26,8 @@ export function usePlaylistSidebarMenu(playlist: Playlist) {
   const library = usePlayerStore((s) => s.library);
   const addToQueue = usePlayerStore((s) => s.addToQueue);
   const openPlaylistEditor = usePlaylistStore((s) => s.openPlaylistEditor);
+  const cdBurningAvailable = useCdBurningAvailable();
+  const addGroupToCd = useCdBurnListStore((s) => s.addGroup);
   const { requestDelete, deleteDialog } = useDeletePlaylistDialog(playlist);
 
   const tracks = useMemo(
@@ -31,7 +37,9 @@ export function usePlaylistSidebarMenu(playlist: Playlist) {
   const trackIds = useMemo(() => tracks.map((t) => t.id), [tracks]);
 
   const { onContextMenu, closeMenu, open, anchor, position, menuRef } =
-    useContextMenu({ layoutDeps: [trackIds.length] });
+    useContextMenu({
+      layoutDeps: [trackIds.length, cdBurningAvailable],
+    });
 
   const openEditor = useCallback(() => {
     closeMenu();
@@ -62,6 +70,16 @@ export function usePlaylistSidebarMenu(playlist: Playlist) {
           onClick={() => {
             closeMenu();
             addToQueue(trackIds);
+          }}
+        />
+      ) : null}
+      {cdBurningAvailable && trackIds.length > 0 ? (
+        <ContextMenuItem
+          icon={<IconDisc2 />}
+          label={t("library:actions.addToCd")}
+          onClick={() => {
+            closeMenu();
+            addGroupToCd(playlistBurnSource(playlist, tracks));
           }}
         />
       ) : null}

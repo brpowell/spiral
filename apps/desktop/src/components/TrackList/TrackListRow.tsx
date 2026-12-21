@@ -3,6 +3,7 @@ import {
   memo,
   useCallback,
   useRef,
+  type ComponentType,
   type CSSProperties,
   type ReactNode,
 } from "react";
@@ -223,6 +224,13 @@ function indexDisplay(
   return String(displayIndex + 1);
 }
 
+/** A row's context menu: wraps the row and opens on right-click. */
+export type TrackRowMenuComponent = ComponentType<{
+  track: Track;
+  className?: string;
+  children: ReactNode;
+}>;
+
 export interface TrackListRowProps {
   track: Track;
   displayIndex: number;
@@ -259,6 +267,7 @@ export interface TrackListRowProps {
   cdImportingActiveTrackId?: TrackListId | null;
   cdImportCompletedTrackIds?: ReadonlySet<TrackListId>;
   transferState?: TrackTransferState;
+  rowMenu?: TrackRowMenuComponent;
   virtualStyle?: CSSProperties;
   tabIndex: number;
   rowRef: (element: HTMLDivElement | null) => void;
@@ -304,6 +313,7 @@ function TrackListRowComponent({
   cdImportingActiveTrackId = null,
   cdImportCompletedTrackIds,
   transferState,
+  rowMenu: RowMenu,
   virtualStyle,
   tabIndex,
   rowRef,
@@ -593,7 +603,11 @@ function TrackListRowComponent({
         .filter(Boolean)
         .join(" ")}
     >
-      {isCdList ? (
+      {RowMenu ? (
+        <RowMenu track={track} className="track-list__row-wrap">
+          {rowContent}
+        </RowMenu>
+      ) : isCdList ? (
         <CdTrackRowMenu
           track={track}
           driveId={cdDriveId}
@@ -666,6 +680,7 @@ function rowPropsEqual(
     prev.cdImportingActiveTrackId === next.cdImportingActiveTrackId &&
     prev.cdImportCompletedTrackIds === next.cdImportCompletedTrackIds &&
     prev.transferState === next.transferState &&
+    prev.rowMenu === next.rowMenu &&
     virtualStyleEqual(prev.virtualStyle, next.virtualStyle) &&
     prev.tabIndex === next.tabIndex &&
     prev.onRowFocus === next.onRowFocus &&

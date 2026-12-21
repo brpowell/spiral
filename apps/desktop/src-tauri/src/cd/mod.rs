@@ -1,5 +1,6 @@
 pub mod burn;
 pub mod events;
+pub mod gate;
 pub mod monitor;
 pub mod platform;
 pub mod playback;

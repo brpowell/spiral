@@ -20,7 +20,11 @@ import { useNavigationStore } from "@/store/useNavigationStore";
 import { usePlayerStore } from "@/store/usePlayerStore";
 import { Checkbox } from "@/components/common/Checkbox/Checkbox";
 import { TrackListColumnMenu } from "./TrackListColumnMenu";
-import { TrackListRow, type TrackListRowProps } from "./TrackListRow";
+import {
+  TrackListRow,
+  type TrackListRowProps,
+  type TrackRowMenuComponent,
+} from "./TrackListRow";
 import {
   computeMinTableWidth,
   useTrackListColumns,
@@ -90,6 +94,11 @@ interface TrackListProps {
   cdImportingTrackIds?: ReadonlySet<TrackListId>;
   cdImportingActiveTrackId?: TrackListId | null;
   cdImportCompletedTrackIds?: ReadonlySet<TrackListId>;
+  /**
+   * Replaces the library track menu on each row, for lists whose rows aren't
+   * library tracks (the CD burn list's).
+   */
+  rowMenu?: TrackRowMenuComponent;
   /** Tracks on their way to a device: greyed out, with an icon for which. */
   transferStates?: ReadonlyMap<TrackListId, TrackTransferState>;
   /** Grow to fill the parent. Use false when the list lives in a page-style scroller. */
@@ -212,6 +221,7 @@ export function TrackList({
   cdImportingActiveTrackId = null,
   cdImportCompletedTrackIds,
   transferStates,
+  rowMenu,
   fillHeight = true,
   pageScrollRef,
 }: TrackListProps) {
@@ -629,6 +639,7 @@ export function TrackList({
       cdImportingActiveTrackId,
       cdImportCompletedTrackIds,
       transferState: transferStates?.get(track.id),
+      rowMenu,
       virtualStyle,
       tabIndex: getRowTabIndex(displayIndex),
       rowRef: setRowRef(displayIndex),

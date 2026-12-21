@@ -411,6 +411,7 @@ pub fn run() {
             commands::track_list_preferences::save_track_list_preferences,
             commands::skin_preferences::get_skin_preferences,
             commands::skin_preferences::save_skin_preferences,
+            commands::cd::get_cd_burning_available,
             commands::cd::list_cd_drives,
             commands::cd::probe_cd_drive,
             commands::cd::get_disc_info,

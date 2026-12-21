@@ -9,13 +9,17 @@ import {
   IconAddToQueue,
   IconConvert,
   IconDelete,
+  IconDisc2,
   IconPencil,
   IconPlay,
   IconRemoveFromQueue,
 } from "@/components/icons";
+import { albumBurnSource } from "@/lib/cd/burnList";
 import { openConvertForTrackIds } from "@/lib/files/convertTracks";
 import { t } from "@/lib/i18n/i18n";
 import { isTrackConvertible } from "@/lib/import/pendingImportTrack";
+import { useCdBurningAvailable } from "@/store/useCdBurningAvailableStore";
+import { useCdBurnListStore } from "@/store/useCdBurnListStore";
 import { usePlayerStore } from "@/store/usePlayerStore";
 import type { Album } from "@/types/album";
 import { useContextMenu } from "./useContextMenu";
@@ -27,6 +31,8 @@ export function useAlbumEditMenu(album: Album) {
   const playTracks = usePlayerStore((s) => s.playTracks);
   const addToQueue = usePlayerStore((s) => s.addToQueue);
   const removeFromQueue = usePlayerStore((s) => s.removeFromQueue);
+  const cdBurningAvailable = useCdBurningAvailable();
+  const addGroupToCd = useCdBurnListStore((s) => s.addGroup);
 
   const albumTrackIds = useMemo(
     () => album.tracks.map((t) => t.id),
@@ -45,7 +51,12 @@ export function useAlbumEditMenu(album: Album) {
   const submenuPanelRef = useRef<HTMLDivElement>(null);
   const { onContextMenu, closeMenu, open, anchor, position, menuRef } =
     useContextMenu({
-      layoutDeps: [anyInQueue, trackCount, convertibleCount],
+      layoutDeps: [
+        anyInQueue,
+        trackCount,
+        convertibleCount,
+        cdBurningAvailable,
+      ],
       dismissExcludeRefs: [submenuPanelRef],
     });
 
@@ -106,6 +117,16 @@ export function useAlbumEditMenu(album: Album) {
             trackIds={albumTrackIds}
             closeMenu={closeMenu}
             panelRef={submenuPanelRef}
+          />
+        ) : null}
+        {cdBurningAvailable && trackCount > 0 ? (
+          <ContextMenuItem
+            icon={<IconDisc2 />}
+            label={t("library:actions.addToCd")}
+            onClick={() => {
+              closeMenu();
+              addGroupToCd(albumBurnSource(album));
+            }}
           />
         ) : null}
         {convertibleCount > 0 ? (

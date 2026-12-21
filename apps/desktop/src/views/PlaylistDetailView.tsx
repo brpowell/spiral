@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { confirmAndApplyTrackRatings } from "@/lib/tracks/applyTrackRating";
 import { albumTotalDurationSeconds } from "@/lib/albums/albums";
+import { playlistBurnSource } from "@/lib/cd/burnList";
 import { formatDurationNatural } from "@/lib/format/format";
 import {
   getPlaylistById,
@@ -18,10 +19,13 @@ import { TrackList } from "@/components/TrackList/TrackList";
 import {
   IconAddToQueue,
   IconDelete,
+  IconDisc2,
   IconPencil,
   IconPlay,
 } from "@/components/icons";
 import { useDeletePlaylistDialog } from "@/hooks/useDeletePlaylistDialog";
+import { useCdBurningAvailable } from "@/store/useCdBurningAvailableStore";
+import { useCdBurnListStore } from "@/store/useCdBurnListStore";
 import { usePlayerStore } from "@/store/usePlayerStore";
 import { usePlaylistStore } from "@/store/usePlaylistStore";
 import type { Playlist, PlaylistId } from "@/types/playlist";
@@ -72,6 +76,8 @@ function PlaylistDetailContent({ playlist }: { playlist: Playlist }) {
     (s) => s.reorderPlaylistTracks,
   );
   const { requestDelete, deleteDialog } = useDeletePlaylistDialog(playlist);
+  const cdBurningAvailable = useCdBurningAvailable();
+  const addGroupToCd = useCdBurnListStore((s) => s.addGroup);
 
   const tracks = useMemo(
     () => resolvePlaylistTracks(playlist, library),
@@ -150,7 +156,7 @@ function PlaylistDetailContent({ playlist }: { playlist: Playlist }) {
                 <MenuButton
                   triggerPlacement="below-start"
                   ariaLabel={t("views.playlists.actionsAria")}
-                  layoutDeps={[tracks.length]}
+                  layoutDeps={[tracks.length, cdBurningAvailable]}
                   size="sm"
                   variant="secondary"
                 >
@@ -175,6 +181,16 @@ function PlaylistDetailContent({ playlist }: { playlist: Playlist }) {
                           handlePlayAll();
                         }}
                       />
+                      {cdBurningAvailable && tracks.length > 0 ? (
+                        <ContextMenuItem
+                          icon={<IconDisc2 />}
+                          label={t("actions.addToCd")}
+                          onClick={() => {
+                            close();
+                            addGroupToCd(playlistBurnSource(playlist, tracks));
+                          }}
+                        />
+                      ) : null}
                       <ContextMenuSeparator />
                       <ContextMenuItem
                         icon={<IconDelete />}
