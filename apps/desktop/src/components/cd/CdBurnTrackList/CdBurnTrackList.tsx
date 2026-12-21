@@ -9,7 +9,8 @@ import {
   ContextMenu,
   ContextMenuItem,
 } from "@/components/ContextMenu/ContextMenu";
-import { IconRemoveFromPlaylist } from "@/components/icons";
+import { EmptyState } from "@/components/common/EmptyState/EmptyState";
+import { IconDisc2, IconRemoveFromPlaylist } from "@/components/icons";
 import { TrackList } from "@/components/TrackList/TrackList";
 import { useContextMenu } from "@/hooks/useContextMenu";
 import { useTagGroupKeys } from "@/hooks/useTagGroupKeys";
@@ -23,6 +24,7 @@ import { tracksForContextAction } from "@/lib/tracks/trackSelection";
 import { useCdBurnListStore } from "@/store/useCdBurnListStore";
 import { usePlayerStore } from "@/store/usePlayerStore";
 import type { Track } from "@/types/track";
+import "./CdBurnTrackList.css";
 
 const noAlbumLinks = () => false;
 
@@ -169,6 +171,18 @@ export function CdBurnTrackList({ pageScrollRef }: CdBurnTrackListProps) {
     removeTracks(entriesForAction(focused));
   };
 
+  if (rows.length === 0) {
+    return (
+      <div className="cd-burn-track-list__empty">
+        <EmptyState
+          icon={<IconDisc2 />}
+          title={t("library:cd.burn.empty.title")}
+          description={t("library:cd.burn.empty.description")}
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="cd-burn-track-list" onKeyDown={handleKeyDown}>
       <TrackList
@@ -186,7 +200,6 @@ export function CdBurnTrackList({ pageScrollRef }: CdBurnTrackListProps) {
         groupKeys={groupKeys}
         fillHeight={false}
         pageScrollRef={pageScrollRef}
-        emptyMessage={t("library:cd.burn.empty")}
       />
     </div>
   );

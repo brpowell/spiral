@@ -48,8 +48,8 @@
       "clearAll": "Clear All",
       "clearConfirm": {
         "title": "Clear the burn list?",
-        "body_one": "This removes {{count}} track from the burn list. Your library doesn't change.",
-        "body_other": "This removes all {{count}} tracks from the burn list. Your library doesn't change.",
+        "body_one": "{{count}} track will be removed from it. You can always add it back.",
+        "body_other": "{{count}} tracks will be removed from it. You can always add them back.",
         "confirm": "Clear All"
       },
       "removeFromCd_one": "Remove from CD",
@@ -58,7 +58,10 @@
         "noCdText": "This drive can't write CD-Text. Track names won't be on the disc.",
         "trackAtOnce": "This drive can't burn gapless discs or CD-Text."
       },
-      "empty": "Add individual tracks, albums, or playlists here to burn them to a CD. Right-click them and choose Add to CD.",
+      "empty": {
+        "title": "Nothing to burn yet",
+        "description": "Add tracks, albums or playlists to burn them to a CD. Right-click one and choose Add to CD."
+      },
       "needsBlankDisc": "Insert a blank CD-R to burn this list.",
       "notWritable": "This disc can't be written. Insert a blank CD-R to burn your list.",
       "showList_one": "Burn List ({{count}} track)",
