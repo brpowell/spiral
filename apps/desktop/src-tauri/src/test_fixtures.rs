@@ -26,6 +26,88 @@ pub mod wav {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tagged.wav")
     }
 
+    /// Header of a generated WAVE file.
+    #[derive(Clone, Copy, Debug)]
+    pub struct WavSpec {
+        pub channels: u16,
+        pub sample_rate: u32,
+        pub bits: u16,
+        pub float: bool,
+        /// Write a WAVE_FORMAT_EXTENSIBLE header, which carries `valid_bits`.
+        pub extensible: bool,
+        pub valid_bits: u16,
+        /// Bytes per frame as the header states it.
+        pub block_align: u16,
+    }
+
+    impl WavSpec {
+        pub fn pcm(bits: u16, channels: u16, sample_rate: u32) -> Self {
+            Self {
+                channels,
+                sample_rate,
+                bits,
+                float: false,
+                extensible: false,
+                valid_bits: bits,
+                block_align: channels * (bits / 8),
+            }
+        }
+
+        pub fn write(&self, path: &Path, data: &[u8]) {
+            let block_align = self.block_align;
+            let tag: u16 = if self.float { 3 } else { 1 };
+            let header_tag = if self.extensible { 0xFFFE } else { tag };
+
+            let mut fmt = Vec::new();
+            fmt.extend_from_slice(&header_tag.to_le_bytes());
+            fmt.extend_from_slice(&self.channels.to_le_bytes());
+            fmt.extend_from_slice(&self.sample_rate.to_le_bytes());
+            fmt.extend_from_slice(&(self.sample_rate * u32::from(block_align)).to_le_bytes());
+            fmt.extend_from_slice(&block_align.to_le_bytes());
+            fmt.extend_from_slice(&self.bits.to_le_bytes());
+            if self.extensible {
+                fmt.extend_from_slice(&22u16.to_le_bytes()); // cbSize
+                fmt.extend_from_slice(&self.valid_bits.to_le_bytes());
+                fmt.extend_from_slice(&((1u32 << self.channels) - 1).to_le_bytes());
+                fmt.extend_from_slice(&u32::from(tag).to_le_bytes());
+                // Rest of the KSDATAFORMAT_SUBTYPE GUID.
+                fmt.extend_from_slice(&[
+                    0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71,
+                ]);
+            }
+
+            let mut body = b"WAVEfmt ".to_vec();
+            body.extend_from_slice(&(fmt.len() as u32).to_le_bytes());
+            body.extend_from_slice(&fmt);
+            body.extend_from_slice(b"data");
+            body.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            body.extend_from_slice(data);
+            body.resize(body.len().next_multiple_of(2), 0);
+
+            let mut file = std::fs::File::create(path).unwrap();
+            file.write_all(b"RIFF").unwrap();
+            file.write_all(&(body.len() as u32).to_le_bytes()).unwrap();
+            file.write_all(&body).unwrap();
+        }
+    }
+
+    /// Encodes samples (full scale at ±1.0) as `spec`'s sample format.
+    pub fn encode_samples(spec: &WavSpec, samples: &[f64]) -> Vec<u8> {
+        let bytes = usize::from(spec.bits / 8);
+        samples
+            .iter()
+            .flat_map(|sample| {
+                let encoded = if spec.float {
+                    (*sample as f32).to_le_bytes()
+                } else {
+                    let scale = f64::from(1u32 << (spec.bits - 1));
+                    ((sample * scale).round().clamp(-scale, scale - 1.0) as i32).to_le_bytes()
+                };
+                encoded.into_iter().take(bytes)
+            })
+            .collect()
+    }
+
     pub fn write_minimal(path: &Path) {
         let channels: u16 = 2;
         let sample_rate: u32 = 48_000;

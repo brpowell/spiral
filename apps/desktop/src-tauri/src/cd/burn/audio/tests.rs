@@ -489,6 +489,43 @@ fn prepares_real_files_into_a_temp_pcm_file() {
 }
 
 #[test]
+fn a_24_bit_wav_is_dithered_to_16_bits() {
+    use crate::test_fixtures::wav::{encode_samples, WavSpec};
+
+    let dir = tempfile::tempdir().unwrap();
+    let wav_path = dir.path().join("deep.wav");
+    // A constant level a quarter of the way between two 16-bit steps.
+    let level = 100.25;
+    let frames = 200_000;
+    let spec = WavSpec::pcm(24, 2, 44_100);
+    let samples = vec![level / 32_768.0; frames * 2];
+    spec.write(&wav_path, &encode_samples(&spec, &samples));
+
+    let groups = [BurnGroup {
+        tracks: vec![BurnTrack {
+            path: wav_path,
+            isrc: None,
+        }],
+    }];
+    let prepared = prepare_disc_audio_at(&groups, &dir.path().join("disc.pcm")).unwrap();
+    let bytes = std::fs::read(&prepared.pcm_path).unwrap();
+    let start = GROUP_GAP_FRAMES as usize * 4;
+    let out: Vec<f64> = bytes[start..start + frames * 4]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&b| f64::from(i16::from_le_bytes(b)))
+        .collect();
+
+    // Rounding or truncating would give 100 throughout; dither varies it and keeps the
+    // average at the level the 24-bit file held.
+    assert!(out.iter().any(|&s| s != out[0]));
+    assert!(out.iter().all(|s| (s - level).abs() <= 1.5));
+    let mean = out.iter().sum::<f64>() / out.len() as f64;
+    assert!((mean - level).abs() < 0.01, "mean {mean}");
+}
+
+#[test]
 fn a_file_that_will_not_open_leaves_no_pcm_behind() {
     let dir = tempfile::tempdir().unwrap();
     let pcm_path = dir.path().join("disc.pcm");

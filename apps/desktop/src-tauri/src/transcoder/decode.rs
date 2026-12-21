@@ -16,13 +16,29 @@ use super::pcm_stream::PcmStream;
 use super::wav;
 
 pub fn pcm_from_audio_file(path: &Path) -> Result<PcmStream, String> {
+    decode(path, false)
+}
+
+/// For encoding to a lossless format. Refuses a WAVE file deeper than 16 bits: the
+/// lossless encoders write 16-bit only, so the result would silently lose quality.
+pub fn pcm_for_lossless_encode(path: &Path) -> Result<PcmStream, String> {
+    decode(path, true)
+}
+
+fn decode(path: &Path, refuse_deep_wav: bool) -> Result<PcmStream, String> {
     if path
         .extension()
         .and_then(|value| value.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("wav"))
     {
-        if let Ok(pcm) = wav::read_pcm_from_wav(path) {
-            return Ok(pcm);
+        if let Ok(wav) = wav::read_pcm_from_wav(path) {
+            if refuse_deep_wav && wav.bits_per_sample > 16 {
+                return Err(error::format_deep_wav_to_lossless(
+                    path,
+                    wav.bits_per_sample,
+                ));
+            }
+            return Ok(wav.into_pcm16());
         }
     }
 
@@ -160,7 +176,26 @@ fn decode_opus_file(path: &Path) -> Result<PcmStream, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_fixtures::wav::{encode_samples, WavSpec};
     use crate::test_fixtures::{ogg, opus};
+
+    #[test]
+    fn rounds_deep_wavs_to_16_bits_for_transcode() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("deep.wav");
+        for (float, bits) in [(false, 16), (false, 24), (false, 32), (true, 32)] {
+            let spec = WavSpec {
+                float,
+                ..WavSpec::pcm(bits, 2, 48_000)
+            };
+            // Just under a whole 16-bit step: truncating would lose one.
+            let values = [0.5, -0.5, 999.9 / 32_768.0, -999.9 / 32_768.0];
+            spec.write(&path, &encode_samples(&spec, &values));
+            let pcm = pcm_from_audio_file(&path).unwrap();
+            assert_eq!((pcm.channels, pcm.sample_rate), (2, 48_000));
+            assert_eq!(pcm.samples, [16_384, -16_384, 1000, -1000], "{spec:?}");
+        }
+    }
 
     #[test]
     fn decodes_ogg_fixture_for_transcode() {
