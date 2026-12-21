@@ -74,6 +74,7 @@
         "speedValue": "{{speed}}x"
       },
       "checkingDrive": "Checking the drive…",
+      "timeLeft": "About {{time}} left",
       "problem": {
         "tooManyTracks": "A CD holds up to 99 tracks. Remove some to continue burning.",
         "trackTooShort": "Track {{track}} is shorter than 4 seconds, the shortest a CD track can be. Remove it to continue burning."

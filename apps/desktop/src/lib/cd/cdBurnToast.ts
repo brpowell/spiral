@@ -1,5 +1,9 @@
 import { BackgroundTaskCancelledError } from "@/lib/activity/backgroundTaskCancel";
-import { burnErrorText, burnStepText } from "@/lib/cd/cdBurnText";
+import {
+  burnErrorText,
+  burnStepText,
+  burnTimeLeftText,
+} from "@/lib/cd/cdBurnText";
 import { t } from "@/lib/i18n/i18n";
 import {
   cdBurnFailedPayload,
@@ -26,7 +30,11 @@ function showStep(ctx: BackgroundTaskRunContext, burn: CdBurnState) {
           })
         : t("library:cd.burn.screen.needsDiscBody"),
     );
-  } else ctx.clearDetail();
+  } else {
+    const timeLeft = burnTimeLeftText(burn);
+    if (timeLeft) ctx.setDetail(timeLeft);
+    else ctx.clearDetail();
+  }
   if (burn.progress == null) ctx.clearProgress();
   else ctx.setProgress(Math.round(burn.progress * 100), 100);
 }

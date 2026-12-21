@@ -1,6 +1,6 @@
 import { t, type TranslationKey } from "@/lib/i18n/i18n";
 import { CD_SECTORS_PER_SECOND } from "@/lib/cd/burnList";
-import { formatTime } from "@/lib/format/format";
+import { formatDurationNatural, formatTime } from "@/lib/format/format";
 import type {
   CdBurnError,
   CdBurnErrorCode,
@@ -79,6 +79,20 @@ export function burnStepText(burn: CdBurnState): string {
   if (burn.status === "needsDisc") return t("library:cd.burn.screen.needsDisc");
   if (burn.cancelling) return t("library:cd.burn.screen.cancelling");
   return burnPhaseText(burn.phase, burn.pass, burn.progress);
+}
+
+/** While the drive writes: how long it has to go. */
+export function burnTimeLeftText(burn: CdBurnState): string | null {
+  const writing = ["leadIn", "track", "leadOut"].includes(burn.phase.name);
+  if (!writing || burn.secondsLeft == null || burn.cancelling) return null;
+  // Counting single seconds promises more than the estimate can hold.
+  const seconds =
+    burn.secondsLeft < 60
+      ? Math.ceil(burn.secondsLeft / 10) * 10
+      : Math.ceil(burn.secondsLeft / 60) * 60;
+  return t("library:cd.burn.timeLeft", {
+    time: formatDurationNatural(seconds),
+  });
 }
 
 /** Whether everything that was checked on the finished disc is right. */

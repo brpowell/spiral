@@ -6,6 +6,7 @@ import {
   burnNeedsAttention,
   burnPhaseText,
   burnSpeedLabel,
+  burnTimeLeftText,
   burnTitleNotes,
 } from "./cdBurnText";
 import type { CdBurnErrorCode } from "@/types/cdBurn";
@@ -44,6 +45,15 @@ describe("burn progress", () => {
     const phase = { name: "track", number: 2, of: 3 } as const;
     expect(burnPhaseText(phase, "test")).toBe("Testing track 2 of 3…");
     expect(burnPhaseText(phase, "burn")).toBe("Writing track 2 of 3…");
+  });
+
+  it("says the time left while writing, rounded up", () => {
+    const left = (change: Parameters<typeof burnState>[0]) =>
+      burnTimeLeftText(burnState(change));
+    expect(left({ secondsLeft: 95 })).toBe("About 2m left");
+    expect(left({ secondsLeft: 42 })).toBe("About 50s left");
+    expect(left({ secondsLeft: null })).toBeNull();
+    expect(left({ phase: { name: "verifying" }, secondsLeft: 30 })).toBeNull();
   });
 
   it("names speeds as drives do", () => {
