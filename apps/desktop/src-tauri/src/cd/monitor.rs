@@ -2,7 +2,7 @@ use crate::cd::events::{self, MonitorWake};
 use crate::cd::platform;
 use crate::cd::platform::session::burning_drives;
 use crate::cd::types::CdDrive;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::thread;
@@ -28,6 +28,8 @@ struct MonitorState {
     last_presence_probe: Instant,
     known_has_disc: HashMap<String, bool>,
     disc_revision: u64,
+    /// Drives whose disc we changed, until the UI has been told.
+    rewritten: HashSet<String>,
 }
 
 impl MonitorState {
@@ -38,7 +40,24 @@ impl MonitorState {
             last_presence_probe: Instant::now() - FALLBACK_PRESENCE_PROBE_INTERVAL,
             known_has_disc: HashMap::new(),
             disc_revision: 0,
+            rewritten: HashSet::new(),
         }
+    }
+
+    fn awaits_rewritten(&self, drives: &[CdDrive]) -> bool {
+        drives
+            .iter()
+            .any(|drive| self.rewritten.contains(&drive.id))
+    }
+
+    /// The rewritten discs that can be read again. The rest wait for a later look: a drive needs
+    /// a moment after a burn, and the UI reads a disc only once.
+    fn take_rewritten(&mut self, drives: &[CdDrive]) -> Vec<String> {
+        drives
+            .iter()
+            .filter(|drive| drive.has_disc && self.rewritten.remove(&drive.id))
+            .map(|drive| drive.id.clone())
+            .collect()
     }
 }
 
@@ -120,10 +139,15 @@ fn apply_wake(wake: &MonitorWake, state: &mut MonitorState) {
                 state.disc_revision = state.disc_revision.saturating_add(1);
             }
         }
-        // The burn itself makes the drive come and go. The writer wakes us when it is done.
+        // The burn itself makes the drive come and go. It says when it is done: `DiscRewritten`.
         MonitorWake::DeviceStatusChanged if !burning_drives().is_empty() => {}
         MonitorWake::DeviceStatusChanged => {
             platform::note_device_status_changed();
+            state.disc_revision = state.disc_revision.saturating_add(1);
+        }
+        MonitorWake::DiscRewritten { drive_id } => {
+            platform::note_device_status_changed();
+            state.rewritten.insert(drive_id.clone());
             state.disc_revision = state.disc_revision.saturating_add(1);
         }
     }
@@ -144,7 +168,7 @@ fn drain_and_apply_wakes(
 fn refresh_drives(
     state: &Arc<Mutex<MonitorState>>,
     force_presence_probe: bool,
-) -> Option<Vec<CdDrive>> {
+) -> Option<CdDiscChangedPayload> {
     // Always enumerate so a USB yank can clear busy sessions; skip deep probes
     // only while a remaining drive is still busy.
     let mut drives = match platform::list_drives_try()? {
@@ -170,10 +194,16 @@ fn refresh_drives(
     }
 
     let fallback_due = guard.last_presence_probe.elapsed() >= FALLBACK_PRESENCE_PROBE_INTERVAL;
-    let should_probe_presence = !busy && (force_presence_probe || list_changed || fallback_due);
+    let should_probe_presence = !busy
+        && (force_presence_probe
+            || list_changed
+            || fallback_due
+            || guard.awaits_rewritten(&drives));
+    let mut rewritten_drive_ids = Vec::new();
 
     if should_probe_presence {
         apply_presence_probes(&mut drives, &mut guard);
+        rewritten_drive_ids = guard.take_rewritten(&drives);
     } else {
         for drive in &mut drives {
             drive.has_disc = platform::cached_disc_presence(&drive.id)
@@ -189,13 +219,20 @@ fn refresh_drives(
         }
     }
 
-    Some(drives)
+    Some(CdDiscChangedPayload {
+        drives,
+        rewritten_drive_ids,
+    })
 }
 
-fn emit_if_changed(app: &AppHandle, state: &Arc<Mutex<MonitorState>>, drives: Vec<CdDrive>) {
+fn emit_if_changed(
+    app: &AppHandle,
+    state: &Arc<Mutex<MonitorState>>,
+    payload: CdDiscChangedPayload,
+) {
     let signature = {
         let guard = state.lock().expect("cd monitor state poisoned");
-        full_signature(&drives, guard.disc_revision)
+        full_signature(&payload.drives, guard.disc_revision)
     };
     let changed = {
         let mut guard = state.lock().expect("cd monitor state poisoned");
@@ -206,20 +243,19 @@ fn emit_if_changed(app: &AppHandle, state: &Arc<Mutex<MonitorState>>, drives: Ve
         changed
     };
 
-    if changed {
-        let payload = CdDiscChangedPayload { drives };
+    if changed || !payload.rewritten_drive_ids.is_empty() {
         if let Err(err) = app.emit(CD_DISC_CHANGED_EVENT, payload) {
             eprintln!("cd monitor: emit failed: {err}");
         }
     }
 }
 
-/// Look at the drives again soon, because something we did changed a disc.
+/// Have the UI read the disc in this drive again, because we may have written to it.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub fn wake() {
+pub fn disc_rewritten(drive_id: String) {
     let tx = MONITOR_WAKE_TX.lock().expect("monitor wake tx poisoned");
     if let Some(tx) = tx.as_ref() {
-        let _ = tx.send(MonitorWake::DeviceStatusChanged);
+        let _ = tx.send(MonitorWake::DiscRewritten { drive_id });
     }
 }
 
@@ -247,8 +283,8 @@ pub fn start_monitor(app: AppHandle) {
                 Err(RecvTimeoutError::Disconnected) => false,
             };
 
-            if let Some(drives) = refresh_drives(&state, force_presence_probe) {
-                emit_if_changed(&app, &state, drives);
+            if let Some(payload) = refresh_drives(&state, force_presence_probe) {
+                emit_if_changed(&app, &state, payload);
             }
         }
     });
@@ -258,4 +294,33 @@ pub fn start_monitor(app: AppHandle) {
 #[serde(rename_all = "camelCase")]
 struct CdDiscChangedPayload {
     drives: Vec<CdDrive>,
+    /// Same drive, same disc, but what is on it has changed.
+    rewritten_drive_ids: Vec<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rewritten_disc_is_reported_once_it_can_be_read() {
+        let mut state = MonitorState::new();
+        let drives = |has_disc| {
+            ["disk4", "disk6"].map(|id| CdDrive {
+                id: id.to_string(),
+                name: id.to_string(),
+                has_disc,
+            })
+        };
+        let wake = MonitorWake::DiscRewritten {
+            drive_id: "disk6".to_string(),
+        };
+        apply_wake(&wake, &mut state);
+
+        assert!(state.take_rewritten(&drives(false)).is_empty());
+        assert!(state.awaits_rewritten(&drives(false)));
+        assert_eq!(state.take_rewritten(&drives(true)), ["disk6"]);
+        assert!(!state.awaits_rewritten(&drives(true)));
+        assert!(state.take_rewritten(&drives(true)).is_empty());
+    }
 }

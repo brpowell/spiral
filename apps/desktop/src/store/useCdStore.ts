@@ -535,7 +535,7 @@ function scheduleDriveRemoval(
 }
 
 function applyDrivesWithDisc(
-  incoming: CdDrive[],
+  { drives: incoming, rewrittenDriveIds = [] }: CdDiscChangedPayload,
   set: (
     partial: Partial<CdState> | ((state: CdState) => Partial<CdState>),
   ) => void,
@@ -555,7 +555,7 @@ function applyDrivesWithDisc(
 
     if (!discAlreadyLoaded) {
       scheduleDiscLoad(drive.id, get);
-    } else if (!hadDisc) {
+    } else if (!hadDisc || rewrittenDriveIds.includes(drive.id)) {
       refreshDriveDisc(drive.id, set, get);
     }
   }
@@ -1127,7 +1127,7 @@ export const useCdStore = create<CdState>((set, get) => ({
     const unlisten = await listen<CdDiscChangedPayload>(
       CD_DISC_CHANGED_EVENT,
       (event) => {
-        applyDrivesWithDisc(event.payload.drives, set, get);
+        applyDrivesWithDisc(event.payload, set, get);
       },
     );
 

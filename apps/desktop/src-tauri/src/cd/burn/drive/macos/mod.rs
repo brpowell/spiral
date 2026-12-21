@@ -185,6 +185,8 @@ impl Drop for StayAwake {
 ///
 /// Dropping it blocks until macOS sees the disc again, for up to half a minute.
 pub struct ClaimedDrive {
+    /// What the drive was called when we took it over.
+    drive_id: String,
     drive: Drive,
     /// Command data goes through here: IOKit wants it aligned.
     buffer: Vec<u32>,
@@ -212,6 +214,7 @@ impl ClaimedDrive {
             .max_write_bytes()
             .map_or(MAX_TRANSFER_BYTES, |limit| limit.min(MAX_TRANSFER_BYTES));
         Ok(Self {
+            drive_id: drive_id.to_string(),
             drive,
             buffer: vec![0; limit.div_ceil(4)],
             tray_locked: false,
@@ -240,7 +243,7 @@ impl ClaimedDrive {
         self.drive.release_exclusive();
         let drive_id = self.wait_for_disc();
         drop(session);
-        monitor::wake();
+        monitor::disc_rewritten(drive_id.clone().unwrap_or_else(|| self.drive_id.clone()));
         drive_id
     }
 

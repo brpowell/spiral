@@ -1,6 +1,6 @@
 /// Wakes the background CD monitor for a refresh.
 #[derive(Debug, Clone)]
-#[allow(dead_code)] // VolumeMounted/Unmounted are constructed on macOS; Windows/Linux use DeviceStatusChanged.
+#[allow(dead_code)] // VolumeMounted/Unmounted and DiscRewritten are constructed on macOS; Windows/Linux use DeviceStatusChanged.
 pub enum MonitorWake {
     VolumeMounted {
         path: String,
@@ -10,6 +10,10 @@ pub enum MonitorWake {
     },
     /// Optical media insert/eject/state change (no filesystem mount required).
     DeviceStatusChanged,
+    /// We may have written to the disc in this drive, which stayed in place meanwhile.
+    DiscRewritten {
+        drive_id: String,
+    },
 }
 
 #[cfg(target_os = "macos")]
