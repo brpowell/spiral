@@ -71,6 +71,6 @@ describe("CdBurnTrackList", () => {
   it("asks for tracks when the list is empty", () => {
     useCdBurnListStore.getState().clear();
     render(<CdBurnTrackList />);
-    expect(screen.getByText(/Your burn list is empty/)).toBeInTheDocument();
+    expect(screen.getByText(/burn them to a CD/)).toBeInTheDocument();
   });
 });

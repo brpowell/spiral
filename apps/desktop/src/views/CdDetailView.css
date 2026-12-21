@@ -67,6 +67,11 @@
   color: var(--color-text-secondary);
 }
 
+.cd-detail__storage {
+  max-width: 28rem;
+  margin-top: 1rem;
+}
+
 .cd-detail__burn-notice {
   padding-top: 0;
 }

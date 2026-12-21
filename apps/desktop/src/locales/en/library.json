@@ -39,11 +39,11 @@
       "summary_other": "{{count}} tracks · {{time}}",
       "storage": {
         "label": "Disc space",
-        "list": "Burn list",
+        "list": "Tracks",
         "over": "Over",
         "free": "Free"
       },
-      "overBy": "{{time}} too long for this disc. Remove tracks to burn.",
+      "overBy": "The track list is {{time}} too long for this disc. Remove enough tracks to continue burning.",
       "burn": "Burn",
       "clearAll": "Clear All",
       "clearConfirm": {
@@ -58,7 +58,7 @@
         "noCdText": "This drive can't write CD-Text. Track names won't be on the disc.",
         "trackAtOnce": "This drive can't burn gapless discs or CD-Text."
       },
-      "empty": "Your burn list is empty. Right-click an album, playlist or track and choose Add to CD.",
+      "empty": "Add individual tracks, albums, or playlists here to burn them to a CD. Right-click them and choose Add to CD.",
       "needsBlankDisc": "Insert a blank CD-R to burn this list.",
       "notWritable": "This disc can't be written. Insert a blank CD-R to burn your list.",
       "showList_one": "Burn List ({{count}} track)",

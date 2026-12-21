@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CdBurnStatus } from "@/components/cd/CdBurnStatus/CdBurnStatus";
+import { CdBurnAlerts } from "@/components/cd/CdBurnAlerts/CdBurnAlerts";
+import { CdBurnStorageBar } from "@/components/cd/CdBurnStorageBar/CdBurnStorageBar";
 import { CdBurnTextDialog } from "@/components/cd/CdBurnTextDialog/CdBurnTextDialog";
 import { CdBurnTrackList } from "@/components/cd/CdBurnTrackList/CdBurnTrackList";
 import { DetailArtistLink } from "@/components/DetailArtistLink/DetailArtistLink";
@@ -412,11 +413,14 @@ export function CdDetailView({ driveId, albums, artists }: CdDetailViewProps) {
                 <p className="cd-detail__stats">{blankStats.join(" · ")}</p>
               ) : null}
               {showBurnList && isBlank ? (
-                <CdBurnStatus
-                  usedSeconds={burnTotalSeconds}
-                  freeSeconds={burnFreeSeconds}
-                  writeCapabilities={disc?.writeCapabilities}
-                />
+                <div className="cd-detail__storage">
+                  {burnFreeSeconds != null ? (
+                    <CdBurnStorageBar
+                      usedSeconds={burnTotalSeconds}
+                      freeSeconds={burnFreeSeconds}
+                    />
+                  ) : null}
+                </div>
               ) : null}
               <div className="detail-view__actions">
                 {showBurnList && isBlank ? (
@@ -509,6 +513,8 @@ export function CdDetailView({ driveId, albums, artists }: CdDetailViewProps) {
                               setBurnTextOpen(true);
                             }}
                           />
+                          {burnListToggle}
+                          {eject}
                           <ContextMenuSeparator />
                           <ContextMenuItem
                             icon={<IconListX />}
@@ -520,9 +526,6 @@ export function CdDetailView({ driveId, albums, artists }: CdDetailViewProps) {
                               setClearBurnListOpen(true);
                             }}
                           />
-                          {burnListToggle}
-                          <ContextMenuSeparator />
-                          {eject}
                         </>
                       );
                     }
@@ -583,6 +586,13 @@ export function CdDetailView({ driveId, albums, artists }: CdDetailViewProps) {
                   }}
                 </MenuButton>
               </div>
+              {showBurnList && isBlank ? (
+                <CdBurnAlerts
+                  usedSeconds={burnTotalSeconds}
+                  freeSeconds={burnFreeSeconds}
+                  writeCapabilities={disc?.writeCapabilities}
+                />
+              ) : null}
             </div>
           </section>
         </div>

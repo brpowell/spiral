@@ -11,7 +11,7 @@ function key() {
 describe("CdBurnStorageBar", () => {
   it("shows the list and what's left, in hours and minutes", () => {
     render(<CdBurnStorageBar usedSeconds={17 * 60} freeSeconds={4797} />);
-    expect(key()).toContain("Burn list 17m");
+    expect(key()).toContain("Tracks 17m");
     expect(key()).toContain("Free 1h 2m");
     expect(key()).not.toContain("Over");
   });
