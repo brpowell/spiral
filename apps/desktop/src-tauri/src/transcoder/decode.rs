@@ -16,13 +16,29 @@ use super::pcm_stream::PcmStream;
 use super::wav;
 
 pub fn pcm_from_audio_file(path: &Path) -> Result<PcmStream, String> {
+    decode(path, false)
+}
+
+/// For encoding to a lossless format. Refuses a WAVE file deeper than 16 bits: the
+/// lossless encoders write 16-bit only, so the result would silently lose quality.
+pub fn pcm_for_lossless_encode(path: &Path) -> Result<PcmStream, String> {
+    decode(path, true)
+}
+
+fn decode(path: &Path, refuse_deep_wav: bool) -> Result<PcmStream, String> {
     if path
         .extension()
         .and_then(|value| value.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("wav"))
     {
-        if let Ok(pcm) = wav::read_pcm_from_wav(path) {
-            return Ok(pcm.into_pcm16());
+        if let Ok(wav) = wav::read_pcm_from_wav(path) {
+            if refuse_deep_wav && wav.bits_per_sample > 16 {
+                return Err(error::format_deep_wav_to_lossless(
+                    path,
+                    wav.bits_per_sample,
+                ));
+            }
+            return Ok(wav.into_pcm16());
         }
     }
 

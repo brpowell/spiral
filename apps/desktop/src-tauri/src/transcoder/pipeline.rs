@@ -21,9 +21,13 @@ pub fn transcode_file_with_metadata(
     metadata: &TrackMetadataUpdate,
 ) -> Result<(), String> {
     // Resolve profile before decode so unknown profiles fail fast.
-    let _ = encoding_profiles::profile_from_id(profile_id)?;
+    let profile = encoding_profiles::profile_from_id(profile_id)?;
 
-    let pcm = decode::pcm_from_audio_file(source)?;
+    let pcm = if encoding_profiles::profile_is_lossless(profile.id) {
+        decode::pcm_for_lossless_encode(source)?
+    } else {
+        decode::pcm_from_audio_file(source)?
+    };
     encode_pcm_with_metadata(&pcm, dest, profile_id, metadata)
 }
 
@@ -336,6 +340,70 @@ mod tests {
         let data: Vec<u8> = pcm.samples.iter().flat_map(|s| s.to_le_bytes()).collect();
         crate::test_fixtures::wav::WavSpec::pcm(16, pcm.channels, pcm.sample_rate)
             .write(path, &data);
+    }
+
+    #[test]
+    fn a_deep_wav_is_refused_by_lossless_profiles_and_left_alone() {
+        use crate::test_fixtures::wav::{encode_samples, WavSpec};
+
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("deep.wav");
+        let out = dir.path().join("out");
+        for (float, bits) in [(false, 24), (false, 32), (true, 32)] {
+            let spec = WavSpec {
+                float,
+                ..WavSpec::pcm(bits, 2, 44_100)
+            };
+            spec.write(&source, &encode_samples(&spec, &[0.25; 8_820]));
+            let original = fs::read(&source).unwrap();
+
+            for (profile, name) in [("lossless-flac", "a.flac"), ("apple-alac", "a.m4a")] {
+                let err = transcode_file_with_metadata(
+                    &source,
+                    &out.join(name),
+                    profile,
+                    &sample_metadata(),
+                )
+                .unwrap_err();
+                assert!(err.contains(&format!("deep.wav is {bits}-bit")), "{err}");
+                assert!(!out.exists(), "refused before writing anything");
+                assert_eq!(fs::read(&source).unwrap(), original);
+            }
+        }
+    }
+
+    #[test]
+    fn a_deep_wav_still_converts_to_lossy_profiles() {
+        use crate::test_fixtures::wav::{encode_samples, WavSpec};
+
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("deep.wav");
+        let spec = WavSpec::pcm(24, 2, 44_100);
+        spec.write(&source, &encode_samples(&spec, &[0.25; 8_820]));
+        for (profile, name) in [("apple-aac", "a.m4a"), ("mp3-high", "a.mp3")] {
+            let dest = dir.path().join(name);
+            transcode_file_with_metadata(&source, &dest, profile, &sample_metadata())
+                .unwrap_or_else(|err| panic!("{profile}: {err}"));
+            assert!(dest.is_file());
+        }
+    }
+
+    #[test]
+    fn sixteen_valid_bits_in_a_larger_container_convert_to_lossless() {
+        use crate::test_fixtures::wav::{encode_samples, WavSpec};
+
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("padded.wav");
+        let spec = WavSpec {
+            extensible: true,
+            valid_bits: 16,
+            ..WavSpec::pcm(24, 2, 44_100)
+        };
+        spec.write(&source, &encode_samples(&spec, &[0.25; 8_820]));
+        let dest = dir.path().join("out.flac");
+        transcode_file_with_metadata(&source, &dest, "lossless-flac", &sample_metadata()).unwrap();
+        let decoded = decode::pcm_from_audio_file(&dest).unwrap();
+        assert_eq!(decoded.samples, vec![8_192; 8_820]);
     }
 
     #[test]

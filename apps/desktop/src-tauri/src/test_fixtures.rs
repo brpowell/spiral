@@ -36,6 +36,8 @@ pub mod wav {
         /// Write a WAVE_FORMAT_EXTENSIBLE header, which carries `valid_bits`.
         pub extensible: bool,
         pub valid_bits: u16,
+        /// Bytes per frame as the header states it.
+        pub block_align: u16,
     }
 
     impl WavSpec {
@@ -47,11 +49,12 @@ pub mod wav {
                 float: false,
                 extensible: false,
                 valid_bits: bits,
+                block_align: channels * (bits / 8),
             }
         }
 
         pub fn write(&self, path: &Path, data: &[u8]) {
-            let block_align = self.channels * (self.bits / 8);
+            let block_align = self.block_align;
             let tag: u16 = if self.float { 3 } else { 1 };
             let header_tag = if self.extensible { 0xFFFE } else { tag };
 

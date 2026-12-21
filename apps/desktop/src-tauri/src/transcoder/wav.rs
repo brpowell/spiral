@@ -132,6 +132,7 @@ pub fn read_pcm_from_wav(path: &Path) -> Result<WavAudio, String> {
     let mut fmt_body = None;
     let mut channels = None;
     let mut sample_rate = None;
+    let mut block_align = None;
     let mut bits_per_sample = None;
     let mut data_offset = None;
     let mut data_size = None;
@@ -156,6 +157,7 @@ pub fn read_pcm_from_wav(path: &Path) -> Result<WavAudio, String> {
             fmt_body = Some(body);
             channels = Some(u16::from_le_bytes([body[2], body[3]]));
             sample_rate = Some(u32::from_le_bytes([body[4], body[5], body[6], body[7]]));
+            block_align = Some(u16::from_le_bytes([body[12], body[13]]));
             bits_per_sample = Some(u16::from_le_bytes([body[14], body[15]]));
         } else if chunk_id == b"data" {
             data_offset = Some(offset);
@@ -183,6 +185,21 @@ pub fn read_pcm_from_wav(path: &Path) -> Result<WavAudio, String> {
             &format!("unsupported sample size: {bits_per_sample}-bit"),
         )
     })?;
+
+    // Padded samples (24 bits in 4 bytes) would read as noise, and a plain header doesn't
+    // say which end the padding is on. 16-bit files with a wrong block size play fine, so
+    // the field isn't enforced there.
+    let expected_block = u32::from(channels) * u32::from(bits_per_sample / 8);
+    let block_align = block_align.map_or(0, u32::from);
+    if bits_per_sample != 16 && block_align != expected_block {
+        return Err(error::format_wav_read_failure(
+            path,
+            &format!(
+                "unsupported block size: {block_align} bytes for {channels} channels \
+                 at {bits_per_sample}-bit"
+            ),
+        ));
+    }
 
     let data_offset =
         data_offset.ok_or_else(|| error::format_wav_read_failure(path, "missing data chunk"))?;
@@ -298,6 +315,27 @@ mod tests {
         let wav = read(spec, &data).unwrap();
         assert_eq!(wav.samples, [1.5, -1.5, 0.0, 0.0]);
         assert_eq!(wav.into_pcm16().samples, [i16::MAX, i16::MIN, 0, 0]);
+    }
+
+    #[test]
+    fn rejects_deep_samples_padded_to_a_larger_block() {
+        // 24-bit samples in 4-byte slots: read three bytes at a time, this is noise.
+        let spec = WavSpec {
+            block_align: 8,
+            ..WavSpec::pcm(24, 2, 44_100)
+        };
+        let err = read(spec, &[0, 0, 0, 64].repeat(8)).err().unwrap();
+        assert!(err.contains("unsupported block size: 8 bytes"), "{err}");
+    }
+
+    #[test]
+    fn a_wrong_block_size_does_not_stop_a_16_bit_file() {
+        let spec = WavSpec {
+            block_align: 0,
+            ..WavSpec::pcm(16, 2, 44_100)
+        };
+        let wav = read(spec, &encode_samples(&spec, &[0.5, -0.5])).unwrap();
+        assert_eq!(wav.samples, [0.5, -0.5]);
     }
 
     #[test]

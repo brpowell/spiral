@@ -1026,11 +1026,9 @@ fn convert_track_impl(
         target.path_format.as_deref(),
     )?;
 
+    // The transcoder creates the temp folder once the source has decoded, so a source it
+    // refuses leaves nothing behind.
     let temp_path = convert_temp_path(target_root, track_id, profile.extension);
-    if let Some(parent) = temp_path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|err| format!("Failed to create convert temp folder: {err}"))?;
-    }
     if temp_path.exists() {
         fs::remove_file(&temp_path)
             .map_err(|err| format!("Failed to clear convert temp file: {err}"))?;
