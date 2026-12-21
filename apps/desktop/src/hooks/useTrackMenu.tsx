@@ -14,6 +14,7 @@ import {
   IconArtists,
   IconConvert,
   IconDelete,
+  IconDisc2,
   IconOpenFolder,
   IconRemoveFromPlaylist,
   IconRemoveFromQueue,
@@ -37,6 +38,8 @@ import {
   hasNavigableArtist,
   navigationArtistKey,
 } from "@/lib/tracks/trackNavigation";
+import { useCdBurningAvailable } from "@/store/useCdBurningAvailableStore";
+import { useCdBurnListStore } from "@/store/useCdBurnListStore";
 import { useLibraryGroups } from "@/store/useLibraryGroupingStore";
 import { useNavigationStore } from "@/store/useNavigationStore";
 import { usePlayerStore } from "@/store/usePlayerStore";
@@ -69,6 +72,8 @@ export function useTrackMenu(
   const openArtist = useNavigationStore((s) => s.openArtist);
   const artistBrowseMode = useNavigationStore((s) => s.artistBrowseMode);
   const keys = useLibraryGroups().trackKeys.get(track.id);
+  const cdBurningAvailable = useCdBurningAvailable();
+  const addTracksToCd = useCdBurnListStore((s) => s.addTracks);
 
   const playlists = usePlaylistStore((s) => s.playlists);
   const removeTracksFromPlaylist = usePlaylistStore(
@@ -127,6 +132,7 @@ export function useTrackMenu(
         hasNavigableAlbum(keys),
         artistBrowseMode,
         track.rating,
+        cdBurningAvailable,
       ],
       onBeforeOpen,
       dismissExcludeRefs: [submenuPanelRef],
@@ -225,6 +231,18 @@ export function useTrackMenu(
         />
       ) : null}
       <ContextMenuSeparator />
+      {cdBurningAvailable ? (
+        <ContextMenuItem
+          icon={<IconDisc2 />}
+          label={t("library:actions.addToCd", {
+            count: contextTracks.length,
+          })}
+          onClick={() => {
+            closeMenu();
+            addTracksToCd(contextTracks);
+          }}
+        />
+      ) : null}
       <AddToPlaylistSubmenu
         trackIds={contextTrackIds}
         closeMenu={closeMenu}

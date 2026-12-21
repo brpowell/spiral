@@ -17,6 +17,13 @@ pub(crate) struct DiscTocTrack {
     duration_seconds: f64,
 }
 
+/// Whether this build ships CD burning ([`crate::cd::gate`]). The frontend
+/// hides everything about burning when it's false.
+#[tauri::command]
+pub fn get_cd_burning_available() -> bool {
+    crate::cd::gate::cd_burning_available()
+}
+
 fn toc_tracks_from_disc(disc: &CdDisc) -> Vec<(u32, f64)> {
     disc.tracks
         .iter()
