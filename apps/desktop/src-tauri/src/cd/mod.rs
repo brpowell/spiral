@@ -6,7 +6,7 @@ pub mod platform;
 pub mod playback;
 pub mod types;
 
-// Nothing calls the encoder yet: PR 5 (the MMC writer) wires it into the burn.
+// Nothing calls the encoder yet: PR 7 (the burn job) feeds its packs to the writer.
 #[allow(dead_code)]
 pub(crate) mod cd_text_encode;
 
