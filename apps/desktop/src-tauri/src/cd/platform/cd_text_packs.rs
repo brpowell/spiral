@@ -92,7 +92,7 @@ fn parse_cd_text_packs(packs: &[u8]) -> ParsedCdText {
                     cur_track = cur_track.saturating_add(1);
                     continue;
                 }
-                String::from_utf8_lossy(&tab_buffer).into_owned()
+                decode_latin1(&tab_buffer)
             } else {
                 if !buffer.is_empty() {
                     tab_buffer = buffer.clone();
