@@ -1,6 +1,9 @@
 #[cfg(target_os = "macos")]
 mod disc_recording;
 
+#[cfg(target_os = "macos")]
+mod disc_toc;
+
 pub(crate) mod session;
 
 mod disc;

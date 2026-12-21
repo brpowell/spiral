@@ -8,12 +8,14 @@ mod cd_text;
 pub use cd_text::{read_cdtext, CdTextData};
 
 use super::disc_state::{blank_disc, BlankDisc, DiscContents, RecordableInfo, RecordingStatus};
+use super::disc_toc;
 
 use objc2::exception::catch;
 use objc2::rc::{autoreleasepool, Retained};
 use objc2::runtime::AnyObject;
 use objc2::{extern_class, extern_methods};
 use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSObject, NSString};
+use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
 
 extern_class!(
@@ -161,7 +163,11 @@ fn msf_sectors(obj: &AnyObject) -> Option<u32> {
 }
 
 fn track_length_seconds(length_obj: &AnyObject) -> Option<f64> {
-    msf_sectors(length_obj).map(|sectors| sectors as f64 / 75.0)
+    msf_sectors(length_obj).map(sectors_to_seconds)
+}
+
+fn sectors_to_seconds(sectors: u32) -> f64 {
+    f64::from(sectors) / 75.0
 }
 
 fn device_bsd_name(device: &DRDevice) -> Option<String> {
@@ -264,7 +270,8 @@ pub fn read_contents(drive_id: &str) -> Option<DiscContents> {
             if tracks.is_empty() {
                 None
             } else {
-                Some(DiscContents::Audio(tracks))
+                let sectors = disc_toc::track_sectors(drive_id);
+                Some(DiscContents::Audio(with_toc_lengths(tracks, &sectors)))
             }
         })
     })
@@ -472,6 +479,17 @@ fn audio_tracks_from_status(media_is_blank: bool, tracks: &[StatusTrack]) -> Vec
     crate::cd::disc_id::keep_first_session(&candidates)
 }
 
+/// Replaces DiscRecording's lengths, which can be short, with those from the table of contents.
+/// Tracks missing there keep the length they had.
+fn with_toc_lengths(mut tracks: Vec<(u32, f64)>, sectors: &HashMap<u32, u32>) -> Vec<(u32, f64)> {
+    for (number, seconds) in &mut tracks {
+        if let Some(&length) = sectors.get(number) {
+            *seconds = sectors_to_seconds(length);
+        }
+    }
+    tracks
+}
+
 fn bool_from_track_dicts(
     info: &NSDictionary,
     properties: Option<&NSDictionary>,
@@ -540,5 +558,40 @@ mod tests {
         second.session = Some(2);
         let tracks = [track(1, Some(0), false, 180.0), second];
         assert_eq!(audio_tracks_from_status(false, &tracks), vec![(1, 180.0)]);
+    }
+
+    #[test]
+    fn a_burned_disc_gets_the_disc_id_of_its_table_of_contents() {
+        // As DiscRecording lists a CD-R with a 2 s pause before track 3.
+        let listed = [2998, 2248, 1873].map(sectors_to_seconds);
+        let tracks = vec![(1, listed[0]), (2, listed[1]), (3, listed[2])];
+        let sectors = HashMap::from([(1, 3000), (2, 2400), (3, 1875)]);
+
+        let tracks = with_toc_lengths(tracks, &sectors);
+        assert_eq!(tracks, vec![(1, 40.0), (2, 32.0), (3, 25.0)]);
+        assert_eq!(
+            crate::cd::disc_id::build_toc(&tracks),
+            vec![1, 3, 7425, 150, 3150, 5550]
+        );
+        // Computed from the `.TOC.plist` macOS put on the disc's volume.
+        assert_eq!(
+            crate::cd::disc_id::compute_disc_id(&tracks),
+            "2Ist4nQH5MFN4NfHEH0omdUEoMQ-"
+        );
+    }
+
+    #[test]
+    fn toc_lengths_neither_add_nor_drop_tracks() {
+        // Track 2 is data, which was already dropped, and track 3 isn't in the table.
+        let sectors = HashMap::from([(1, 7500), (2, 9000)]);
+        assert_eq!(
+            with_toc_lengths(vec![(1, 99.0), (3, 60.0)], &sectors),
+            vec![(1, 100.0), (3, 60.0)]
+        );
+        let unchanged = vec![(1, 180.0)];
+        assert_eq!(
+            with_toc_lengths(unchanged.clone(), &HashMap::new()),
+            unchanged
+        );
     }
 }
