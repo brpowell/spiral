@@ -138,23 +138,6 @@ export interface CdBurnSpeed {
   actual: number;
 }
 
-export type CdBurnLogEvent =
-  | { kind: "pass"; pass: CdBurnPass }
-  | { kind: "phase"; phase: CdBurnPhase }
-  | ({ kind: "speed" } & CdBurnSpeed)
-  | ({ kind: "downgrade" } & CdBurnDowngrade)
-  | { kind: "underrunPauses"; count: number }
-  | { kind: "discEjected" }
-  | { kind: "discReturned" }
-  | ({ kind: "error" } & CdBurnError)
-  | ({ kind: "verified" } & CdBurnVerification);
-
-export interface CdBurnLogLine {
-  /** Milliseconds since the burn was started. */
-  atMs: number;
-  event: CdBurnLogEvent;
-}
-
 export interface CdBurnState {
   id: string;
   /** Can change while the drive works. */
@@ -186,5 +169,4 @@ export interface CdBurnState {
   discProblem: CdBurnError | null;
   error: CdBurnError | null;
   verification: CdBurnVerification | null;
-  log: CdBurnLogLine[];
 }

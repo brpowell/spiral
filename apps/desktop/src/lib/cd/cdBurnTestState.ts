@@ -26,7 +26,6 @@ export function burnState(change: Partial<CdBurnState> = {}): CdBurnState {
     discProblem: null,
     error: null,
     verification: null,
-    log: [],
     ...change,
   };
 }

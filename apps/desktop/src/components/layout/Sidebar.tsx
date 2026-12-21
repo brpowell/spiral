@@ -89,19 +89,23 @@ export function Sidebar() {
   const playlistId = useNavigationStore((s) => s.playlistId);
   const cdDriveId = useNavigationStore((s) => s.cdDriveId);
   const deviceId = useNavigationStore((s) => s.deviceId);
-  const cdBurnOpen = useNavigationStore((s) => s.cdBurnOpen);
-  const isBurning = useCdBurnStore((s) => isBurnActive(s.burn));
+  const burningDriveId = useCdBurnStore((s) =>
+    isBurnActive(s.burn) ? (s.burn?.driveId ?? null) : null,
+  );
+  const isBurning = burningDriveId != null;
   const setView = useNavigationStore((s) => s.setView);
   const playlists = usePlaylistStore((s) => s.playlists);
   const reorderPlaylists = usePlaylistStore((s) => s.reorderPlaylists);
   const cdDrives = useCdStore((s) => s.drives);
   const discsByDriveId = useCdStore((s) => s.discsByDriveId);
   const cdtextAttemptedDriveIds = useCdStore((s) => s.cdtextAttemptedDriveIds);
-  const readyCdDrives = cdDrives.filter((drive) =>
-    isCdSidebarDiscReady(
-      discsByDriveId[drive.id],
-      cdtextAttemptedDriveIds.has(drive.id),
-    ),
+  const readyCdDrives = cdDrives.filter(
+    (drive) =>
+      drive.id !== burningDriveId &&
+      isCdSidebarDiscReady(
+        discsByDriveId[drive.id],
+        cdtextAttemptedDriveIds.has(drive.id),
+      ),
   );
   const pairedDevices = usePairedDevices(useDevicesAvailable());
   const openPlaylistEditor = usePlaylistStore((s) => s.openPlaylistEditor);
@@ -119,8 +123,7 @@ export function Sidebar() {
               item.view === view &&
               playlistId == null &&
               cdDriveId == null &&
-              deviceId == null &&
-              !cdBurnOpen;
+              deviceId == null;
             return (
               <li key={item.view}>
                 <SidebarItem

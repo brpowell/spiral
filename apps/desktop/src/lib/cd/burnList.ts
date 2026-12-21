@@ -1,6 +1,6 @@
 import type { Album } from "@/types/album";
 import type { CdWriteCapabilities } from "@/types/cd";
-import type { CdBurnDiscText } from "@/types/cdBurn";
+import type { CdBurnDiscText, CdBurnState } from "@/types/cdBurn";
 import type { Playlist } from "@/types/playlist";
 import type { Track } from "@/types/track";
 
@@ -479,4 +479,58 @@ export function burnDowngrade(
   if (!capabilities.sessionAtOnce) return "trackAtOnce";
   if (!capabilities.cdText) return "noCdText";
   return "none";
+}
+
+export interface BurnRowProgress {
+  /** Still to be written, the one being written included. */
+  pendingIds?: ReadonlySet<string>;
+  /** Being written, or next. */
+  activeId: string | null;
+  writtenIds?: ReadonlySet<string>;
+}
+
+/**
+ * How far a burn got through the list, row by row, marked as a rip marks a
+ * CD's tracks. Nothing is marked when the list isn't the one being burned, or
+ * when the burn didn't make it.
+ */
+export function burnRowProgress(
+  burn: CdBurnState,
+  rowIds: string[],
+): BurnRowProgress {
+  const none: BurnRowProgress = { activeId: null };
+  if (rowIds.length !== burn.trackCount || rowIds.length === 0) return none;
+  const all = new Set(rowIds);
+  switch (burn.status) {
+    case "failed":
+    case "cancelled":
+      return none;
+    case "finished":
+      return { activeId: null, writtenIds: all };
+    case "needsDisc":
+      // The test burn is done; the real one starts from the top.
+      return { pendingIds: all, activeId: rowIds[0] };
+    case "running":
+      break;
+  }
+  const { phase } = burn;
+  switch (phase.name) {
+    case "track": {
+      const index = Math.min(
+        Math.max((phase.number ?? 1) - 1, 0),
+        rowIds.length - 1,
+      );
+      return {
+        pendingIds: new Set(rowIds.slice(index)),
+        activeId: rowIds[index],
+        writtenIds: index > 0 ? new Set(rowIds.slice(0, index)) : undefined,
+      };
+    }
+    case "leadOut":
+    case "finishing":
+    case "verifying":
+      return { activeId: null, writtenIds: all };
+    default:
+      return { pendingIds: all, activeId: rowIds[0] };
+  }
 }

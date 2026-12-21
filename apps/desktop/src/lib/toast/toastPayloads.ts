@@ -9,7 +9,6 @@ import {
   burnNeedsAttention,
   burnVerificationLines,
 } from "@/lib/cd/cdBurnText";
-import { useNavigationStore } from "@/store/useNavigationStore";
 import type { CdBurnError, CdBurnErrorCode, CdBurnState } from "@/types/cdBurn";
 import type { ReconcileSummary } from "@/types/source";
 import type {
@@ -671,7 +670,11 @@ export function cdBurnShowAction(): BackgroundTaskAction {
     label: t("toasts:burn.show"),
     variant: "secondary",
     dismissOnClick: false,
-    onClick: () => useNavigationStore.getState().openCdBurn(),
+    // Not imported up front: the burn store makes these toasts.
+    onClick: () =>
+      void import("@/store/useCdBurnStore").then(({ useCdBurnStore }) =>
+        useCdBurnStore.getState().show(),
+      ),
   };
 }
 

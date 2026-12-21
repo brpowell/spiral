@@ -5,6 +5,7 @@ use std::time::Duration;
 use serde::Serialize;
 
 use super::verify::Verification;
+use crate::activity_log::{self, LogLevel};
 use crate::cd::burn::writer::error::BurnError;
 use crate::cd::burn::writer::events::{BurnEvent, BurnPhase, Downgrade};
 use crate::cd::cd_text_encode::CdTextChange;
@@ -51,7 +52,7 @@ impl BurnSpeed {
     }
 }
 
-/// A line of the burn screen's log.
+/// A line of the burn's log. It goes to the activity log; the tests read it here.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(
     tag = "kind",
@@ -111,6 +112,8 @@ pub struct BurnState {
     pub disc_problem: Option<BurnError>,
     pub error: Option<BurnError>,
     pub verification: Option<Verification>,
+    /// Not for the burn screen: it reads in the activity log.
+    #[serde(skip)]
     pub log: Vec<LogLine>,
 }
 
@@ -211,10 +214,61 @@ impl BurnState {
     }
 
     pub fn push_log(&mut self, at: Duration, event: LogEvent) {
+        log_to_activity(&event, self.pass);
         self.log.push(LogLine {
             at_ms: at.as_millis() as u64,
             event,
         });
+    }
+}
+
+/// The ending has its own entry, with the details: see the job's `finish`.
+fn log_to_activity(event: &LogEvent, pass: BurnPass) {
+    let test = pass == BurnPass::Test;
+    let (level, message) = match event {
+        LogEvent::Pass {
+            pass: BurnPass::Test,
+        } => (LogLevel::Info, "Test burn, with the laser off".to_string()),
+        LogEvent::Pass {
+            pass: BurnPass::Burn,
+        } => (LogLevel::Info, "Burning the disc".to_string()),
+        LogEvent::Phase { phase } => (LogLevel::Info, phase_text(*phase, test)),
+        LogEvent::Speed(speed) => (
+            LogLevel::Info,
+            match speed.requested {
+                None => format!("Writing at {}x, the drive's maximum", speed.times()),
+                Some(_) => format!("Writing at {}x", speed.times()),
+            },
+        ),
+        LogEvent::Downgrade(downgrade) => (LogLevel::Warn, downgrade.message.clone()),
+        LogEvent::UnderrunPauses { count } => (
+            LogLevel::Warn,
+            format!("The drive waited for audio {count} times without spoiling the disc"),
+        ),
+        LogEvent::DiscEjected => (
+            LogLevel::Info,
+            "The drive pushed the disc out; waiting for it to be put back".to_string(),
+        ),
+        LogEvent::DiscReturned => (LogLevel::Info, "The disc is back in the drive".to_string()),
+        LogEvent::Error(_) | LogEvent::Verified(_) => return,
+    };
+    activity_log::log(level, "cd", message, None);
+}
+
+fn phase_text(phase: BurnPhase, test: bool) -> String {
+    match phase {
+        BurnPhase::Checking => "Checking the drive and the disc".to_string(),
+        BurnPhase::PreparingAudio => "Preparing the audio".to_string(),
+        BurnPhase::Calibrating => "Calibrating the laser".to_string(),
+        BurnPhase::LeadIn if test => "Test writing the lead-in".to_string(),
+        BurnPhase::LeadIn => "Writing the lead-in".to_string(),
+        BurnPhase::Track { number, of } if test => format!("Test writing track {number} of {of}"),
+        BurnPhase::Track { number, of } => format!("Writing track {number} of {of}"),
+        BurnPhase::LeadOut if test => "Test writing the lead-out".to_string(),
+        BurnPhase::LeadOut => "Writing the lead-out".to_string(),
+        BurnPhase::Finishing if test => "Finishing the test".to_string(),
+        BurnPhase::Finishing => "Closing the disc".to_string(),
+        BurnPhase::Verifying => "Reading the disc back".to_string(),
     }
 }
 
@@ -288,5 +342,22 @@ mod tests {
         assert_eq!(pace.seconds_left(1.0, at(110)), Some(0));
         pace.restart();
         assert_eq!(pace.seconds_left(0.5, at(200)), None);
+    }
+
+    #[test]
+    fn its_log_goes_to_the_activity_log() {
+        let track = LogEvent::Phase {
+            phase: BurnPhase::Track { number: 2, of: 9 },
+        };
+        log_to_activity(&track, BurnPass::Test);
+        log_to_activity(&track, BurnPass::Burn);
+        // Other tests write to the same log at the same time.
+        let messages: Vec<_> = activity_log::get_recent(500, Some("cd"))
+            .into_iter()
+            .map(|entry| entry.message)
+            .collect();
+        for message in ["Test writing track 2 of 9", "Writing track 2 of 9"] {
+            assert!(messages.iter().any(|m| m == message), "{message}");
+        }
     }
 }

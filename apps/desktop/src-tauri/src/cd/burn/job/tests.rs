@@ -533,20 +533,21 @@ fn the_ui_gets_the_state_in_its_own_terms() {
     assert_eq!(json["phase"]["name"], "verifying");
     assert_eq!(json["verification"]["trackList"], "passed");
     assert_eq!(json["textChanges"][0]["kind"], "transliterated");
-    let kinds: Vec<_> = json["log"]
-        .as_array()
-        .unwrap()
+    assert_eq!(json["downgrades"][0]["reason"], "cueSheetRejected");
+    // The log is for the activity log, not the screen.
+    assert!(json.get("log").is_none());
+}
+
+#[test]
+fn the_burn_logs_what_it_does() {
+    let done = Setup::faulty(Fault::RejectCueSheet(1)).run();
+    let kinds: Vec<_> = done
+        .state
+        .log
         .iter()
-        .map(|line| line["event"]["kind"].as_str().unwrap())
+        .map(|line| serde_json::to_value(&line.event).unwrap()["kind"].clone())
         .collect();
     for kind in ["pass", "phase", "speed", "downgrade", "verified"] {
-        assert!(kinds.contains(&kind), "{kind} in {kinds:?}");
+        assert!(kinds.iter().any(|k| k == kind), "{kind} in {kinds:?}");
     }
-    let downgrade = json["log"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|line| line["event"]["kind"] == "downgrade")
-        .unwrap();
-    assert_eq!(downgrade["event"]["reason"], "cueSheetRejected");
 }

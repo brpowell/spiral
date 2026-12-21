@@ -5,7 +5,6 @@ import type {
   CdBurnDowngrade,
   CdBurnError,
   CdBurnErrorCode,
-  CdBurnLogEvent,
   CdBurnPass,
   CdBurnPhase,
   CdBurnState,
@@ -180,19 +179,6 @@ function burnTextChangeNote(change: CdBurnTextChange): string | null {
     : t(note.dropped);
 }
 
-/** A line per changed field, saying whose it is. */
-export function burnTextChangeLines(changes: CdBurnTextChange[]): string[] {
-  return changes.flatMap((change) => {
-    const note = burnTextChangeNote(change);
-    if (note == null) return [];
-    const what =
-      change.track === 0
-        ? t("library:cd.burn.textNote.disc")
-        : t("library:cd.burn.textNote.track", { track: change.track });
-    return [t("library:cd.burn.textNote.line", { what, note })];
-  });
-}
-
 /** The remark for each burn list entry whose text changes on the disc. */
 export function burnTitleNotes(
   changes: CdBurnTextChange[],
@@ -207,42 +193,4 @@ export function burnTitleNotes(
     notes.set(entryId, before == null ? note : `${before}. ${note}`);
   }
   return notes;
-}
-
-export function burnLogText(event: CdBurnLogEvent, pass: CdBurnPass): string {
-  switch (event.kind) {
-    case "pass":
-      return t(
-        event.pass === "test"
-          ? "library:cd.burn.log.testBurn"
-          : "library:cd.burn.log.realBurn",
-      );
-    case "phase":
-      return burnPhaseText(event.phase, pass);
-    case "speed": {
-      const actual = burnSpeedLabel(event.actual);
-      return event.requested == null
-        ? t("library:cd.burn.log.speedMax", { actual })
-        : t("library:cd.burn.log.speed", {
-            actual,
-            requested: burnSpeedLabel(event.requested),
-          });
-    }
-    case "downgrade":
-      return burnDowngradeText(event);
-    case "underrunPauses":
-      return t("library:cd.burn.log.underrun");
-    case "discEjected":
-      return t("library:cd.burn.log.discEjected");
-    case "discReturned":
-      return t("library:cd.burn.log.discReturned");
-    case "error":
-      return burnErrorText(event);
-    case "verified":
-      return t(
-        burnVerified(event)
-          ? "library:cd.burn.log.verified"
-          : "library:cd.burn.log.notVerified",
-      );
-  }
 }

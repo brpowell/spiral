@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { burnState } from "@/lib/cd/cdBurnTestState";
 import { useCdBurnListStore } from "@/store/useCdBurnListStore";
 import { usePlayerStore } from "@/store/usePlayerStore";
 import type { Track } from "@/types/track";
@@ -66,6 +67,19 @@ describe("CdBurnTrackList", () => {
     fireEvent.contextMenu(row("Song 1"), { clientX: 10, clientY: 10 });
     fireEvent.click(screen.getByRole("menuitem", { name: "Remove 2 from CD" }));
     expect(titles()).toEqual(["3"]);
+  });
+
+  it("shows how far a burn got, and can't be changed meanwhile", () => {
+    render(<CdBurnTrackList burn={burnState()} />);
+    expect(
+      within(row("Song 1")).getByLabelText("Imported"),
+    ).toBeInTheDocument();
+    expect(row("Song 2")).toHaveClass("track-list__row--importing");
+    expect(row("Song 3")).toHaveClass("track-list__row--importing");
+    fireEvent.keyDown(row("Song 2"), { key: "Delete" });
+    fireEvent.contextMenu(row("Song 1"), { clientX: 10, clientY: 10 });
+    expect(screen.queryByRole("menuitem")).toBeNull();
+    expect(titles()).toEqual(["1", "2", "3"]);
   });
 
   it("asks for tracks when the list is empty", () => {

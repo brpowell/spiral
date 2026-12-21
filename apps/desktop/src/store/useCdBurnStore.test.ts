@@ -65,8 +65,9 @@ beforeEach(() => {
 });
 
 describe("starting", () => {
-  it("sends the list with its groups, text and options, and shows the burn", async () => {
+  it("sends the list with its groups, text and options, and stays on the page", async () => {
     tauri.startCdBurn.mockResolvedValue(burnState());
+    useNavigationStore.getState().openCdDrive("disk6");
     // Moved since it was put on the list.
     usePlayerStore.setState({
       library: [{ ...track("2"), filePath: "/moved/2.flac" }],
@@ -95,7 +96,7 @@ describe("starting", () => {
       verifyAudio: true,
       speed: 4234,
     });
-    expect(useNavigationStore.getState().cdBurnOpen).toBe(true);
+    expect(useNavigationStore.getState().cdDriveId).toBe("disk6");
     expect(store().burn?.id).toBe("burn-1");
   });
 
@@ -119,7 +120,6 @@ describe("starting", () => {
       detail:
         "The drive is in use. Close other apps that use it, then try again.",
     });
-    expect(useNavigationStore.getState().cdBurnOpen).toBe(false);
     expect(store().starting).toBe(false);
   });
 });
@@ -173,7 +173,16 @@ describe("the toast", () => {
       detail: "Album",
     });
     toast().actions?.[0].onClick();
-    expect(useNavigationStore.getState().cdBurnOpen).toBe(true);
+    await vi.waitFor(() =>
+      expect(useNavigationStore.getState().cdDriveId).toBe("disk6"),
+    );
+  });
+
+  it("stays on the drive's page when the drive gets a new id", () => {
+    store().receive(burnState());
+    useNavigationStore.getState().openCdDrive("disk6");
+    store().receive(burnState({ driveId: "disk7" }));
+    expect(useNavigationStore.getState().cdDriveId).toBe("disk7");
   });
 
   it("ends as a warning, not a failure, when the disc differs", async () => {

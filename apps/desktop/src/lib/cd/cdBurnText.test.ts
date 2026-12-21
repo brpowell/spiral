@@ -7,7 +7,6 @@ import {
   burnNeedsAttention,
   burnPhaseText,
   burnSpeedLabel,
-  burnTextChangeLines,
   burnTimeLeftText,
   burnTitleNotes,
 } from "./cdBurnText";
@@ -82,14 +81,6 @@ describe("changed CD-Text", () => {
     { track: 2, field: "performer", kind: "droppedForSpace" },
     { track: 1, field: "isrc", kind: "droppedInvalid" },
   ] as const;
-
-  it("lists what the disc says instead", () => {
-    expect(burnTextChangeLines([...changes])).toEqual([
-      "Disc: The title goes on the disc as “Uber”.",
-      "Track 2: The title goes on the disc as “Long”.",
-      "Track 2: The artist can't be written on a CD, or doesn't fit, so it's left out.",
-    ]);
-  });
 
   it("marks the tracks it is about", () => {
     const notes = burnTitleNotes([...changes], ["a", "b"]);

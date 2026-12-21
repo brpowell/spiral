@@ -57,6 +57,8 @@ interface CdBurnStoreState {
   dismiss: () => Promise<void>;
   openQuitPrompt: () => void;
   resolveQuitPrompt: (quit: boolean) => Promise<void>;
+  /** Opens the page of the drive that is burning, or just burned. */
+  show: () => void;
 }
 
 export function isBurnActive(burn: CdBurnState | null): boolean {
@@ -85,7 +87,18 @@ export const useCdBurnStore = create<CdBurnStoreState>((set, get) => ({
   },
 
   receive: (burn) => {
+    const before = get().burn;
     set({ burn });
+    // The drive can get a new id while it works: stay on its page.
+    const nav = useNavigationStore.getState();
+    if (
+      burn != null &&
+      before?.id === burn.id &&
+      before.driveId !== burn.driveId &&
+      nav.cdDriveId === before.driveId
+    ) {
+      nav.openCdDrive(burn.driveId);
+    }
     if (isBurnActive(burn)) {
       showCdBurnToast();
       if (!burn?.cancelSpoilsDisc || !burn.canCancel || burn.cancelling) {
@@ -126,8 +139,8 @@ export const useCdBurnStore = create<CdBurnStoreState>((set, get) => ({
             : null,
       });
       // The job reports from its own thread, and may have got here first.
+      // The page it was started from shows it.
       if (get().burn?.id !== burn.id) get().receive(burn);
-      useNavigationStore.getState().openCdBurn();
     } catch (error) {
       useBackgroundTasksStore
         .getState()
@@ -163,6 +176,11 @@ export const useCdBurnStore = create<CdBurnStoreState>((set, get) => ({
 
   openQuitPrompt: () => {
     if (isBurnActive(get().burn)) set({ quitPromptOpen: true });
+  },
+
+  show: () => {
+    const { burn } = get();
+    if (burn) useNavigationStore.getState().openCdDrive(burn.driveId);
   },
 
   resolveQuitPrompt: async (quit) => {

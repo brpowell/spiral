@@ -14,7 +14,6 @@ import { MenuButton } from "@/components/MenuButton/MenuButton";
 import { burnSpeedLabel } from "@/lib/cd/cdBurnText";
 import { t } from "@/lib/i18n/i18n";
 import { isBurnActive, useCdBurnStore } from "@/store/useCdBurnStore";
-import { useNavigationStore } from "@/store/useNavigationStore";
 import { useUpdaterStore } from "@/store/useUpdaterStore";
 import type { CdBurnerCheck } from "@/types/cdBurn";
 
@@ -39,11 +38,11 @@ export function CdBurnButton({
   const start = useCdBurnStore((s) => s.start);
   // The restart at the end of an update would ruin the disc.
   const updating = useUpdaterStore((s) => s.status === "downloading");
-  const openCdBurn = useNavigationStore((s) => s.openCdBurn);
+  const show = useCdBurnStore((s) => s.show);
 
   if (active) {
     return (
-      <Button variant="secondary" size="sm" onClick={openCdBurn}>
+      <Button variant="secondary" size="sm" onClick={show}>
         <IconDisc2 />
         {t("library:cd.burn.burning")}
       </Button>

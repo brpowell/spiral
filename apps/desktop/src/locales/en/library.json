@@ -82,10 +82,7 @@
         "changedTitle": "The title goes on the disc as “{{written}}”",
         "changedPerformer": "The artist goes on the disc as “{{written}}”",
         "droppedTitle": "The title can't be written on a CD, so it's left out",
-        "droppedPerformer": "The artist can't be written on a CD, or doesn't fit, so it's left out",
-        "disc": "Disc",
-        "track": "Track {{track}}",
-        "line": "{{what}}: {{note}}."
+        "droppedPerformer": "The artist can't be written on a CD, or doesn't fit, so it's left out"
       },
       "screen": {
         "title": "Burning {{disc}}",
@@ -105,12 +102,7 @@
         "cancel": "Cancel",
         "cancelling": "Cancelling…",
         "continue": "Continue",
-        "done": "Done",
-        "details": "Details",
-        "speed": "Speed",
-        "speedUnknown": "Not known yet",
-        "changedText": "Changed text",
-        "log": "Log"
+        "done": "Done"
       },
       "phase": {
         "checking": "Checking the drive…",
@@ -154,17 +146,6 @@
           "unreadable": "The audio couldn't be read back."
         },
         "advice": "Play the disc to hear if it's all right, or burn a new one at a lower speed."
-      },
-      "log": {
-        "testBurn": "Test burn, with the laser off",
-        "realBurn": "Burn",
-        "speedMax": "Writing at {{actual}} (maximum)",
-        "speed": "Writing at {{actual}} (asked for {{requested}})",
-        "underrun": "The buffer ran dry and the drive waited",
-        "discEjected": "The drive pushed the disc out",
-        "discReturned": "The disc is back in",
-        "verified": "The disc is as it should be",
-        "notVerified": "The disc isn't all as it should be"
       },
       "errors": {
         "unavailable": "This version of Spiral can't burn CDs.",

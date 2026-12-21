@@ -772,7 +772,6 @@ impl Job<'_> {
         let at = self.start.elapsed();
         self.handle
             .update(|state| state.apply(BurnEvent::Phase { phase }, at, &mut self.pace));
-        log_event(&BurnEvent::Phase { phase });
     }
 
     fn log_line(&self, event: LogEvent) {
@@ -876,17 +875,8 @@ fn log_result(level: LogLevel, message: &str, details: &impl Serialize) {
 
 fn log_event(event: &BurnEvent) {
     match event {
-        BurnEvent::Phase { phase } => log_debug(match phase {
-            BurnPhase::Track { number, of } => format!("Writing track {number} of {of}"),
-            phase => format!("Burn phase: {phase:?}"),
-        }),
-        BurnEvent::Downgrade(downgrade) => {
-            log_result(LogLevel::Warn, &downgrade.message, downgrade);
-        }
-        BurnEvent::Speed { requested, actual } => log_debug(format!(
-            "Write speed: {actual} kB/s (asked for {})",
-            requested.map_or("the maximum".to_string(), |speed| speed.to_string())
-        )),
+        // The burn's own log puts these in the activity log, once each.
+        BurnEvent::Phase { .. } | BurnEvent::Downgrade(_) | BurnEvent::Speed { .. } => {}
         BurnEvent::Command {
             name, cdb, result, ..
         } => {

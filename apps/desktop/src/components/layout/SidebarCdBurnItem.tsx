@@ -1,18 +1,22 @@
 import { SidebarItem } from "./SidebarItem/SidebarItem";
 import { ImportIndicator } from "@/components/import/ImportIndicator/ImportIndicator";
 import { t } from "@/lib/i18n/i18n";
+import { useCdBurnStore } from "@/store/useCdBurnStore";
 import { useNavigationStore } from "@/store/useNavigationStore";
 
-/** The running burn. Its drive leaves the sidebar while Spiral has it to itself. */
+/** Stands in for the drive while it burns: its disc can't be read meanwhile. */
 export function SidebarCdBurnItem() {
-  const active = useNavigationStore((s) => s.cdBurnOpen);
-  const openCdBurn = useNavigationStore((s) => s.openCdBurn);
+  const driveId = useCdBurnStore((s) => s.burn?.driveId ?? null);
+  const show = useCdBurnStore((s) => s.show);
+  const active = useNavigationStore(
+    (s) => driveId != null && s.cdDriveId === driveId,
+  );
   return (
     <li>
       <SidebarItem
         icon={<ImportIndicator inline />}
         active={active}
-        onClick={openCdBurn}
+        onClick={show}
       >
         {t("library:cd.burn.burning")}
       </SidebarItem>

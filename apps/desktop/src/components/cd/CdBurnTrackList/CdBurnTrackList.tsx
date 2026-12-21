@@ -16,6 +16,7 @@ import { useTagGroupKeys } from "@/hooks/useTagGroupKeys";
 import {
   burnDropTargetFromOrder,
   burnListRows,
+  burnRowProgress,
   movedBurnEntryId,
 } from "@/lib/cd/burnList";
 import { burnTitleNotes } from "@/lib/cd/cdBurnText";
@@ -23,7 +24,7 @@ import { t } from "@/lib/i18n/i18n";
 import { tracksForContextAction } from "@/lib/tracks/trackSelection";
 import { useCdBurnListStore } from "@/store/useCdBurnListStore";
 import { usePlayerStore } from "@/store/usePlayerStore";
-import type { CdBurnTextChange } from "@/types/cdBurn";
+import type { CdBurnState, CdBurnTextChange } from "@/types/cdBurn";
 import type { Track } from "@/types/track";
 
 const noAlbumLinks = () => false;
@@ -98,10 +99,27 @@ function CdBurnRowMenu({
   );
 }
 
+/** While the list burns: no menu, since nothing can change. */
+function CdBurnRowWithoutMenu({
+  className = "",
+  children,
+}: {
+  track: Track;
+  className?: string;
+  children: ReactNode;
+}) {
+  return <div className={`track-row-menu ${className}`.trim()}>{children}</div>;
+}
+
 interface CdBurnTrackListProps {
   pageScrollRef?: RefObject<HTMLElement | null>;
   /** Names that can't go on the disc as they are; their tracks get a mark. */
   textChanges?: CdBurnTextChange[];
+  /**
+   * The burn of this list, running or done: the list can't be changed then,
+   * and its rows show how far the burn got.
+   */
+  burn?: CdBurnState | null;
 }
 
 const NO_CHANGES: CdBurnTextChange[] = [];
@@ -113,6 +131,7 @@ const NO_CHANGES: CdBurnTextChange[] = [];
 export function CdBurnTrackList({
   pageScrollRef,
   textChanges = NO_CHANGES,
+  burn = null,
 }: CdBurnTrackListProps) {
   const groups = useCdBurnListStore((s) => s.groups);
   const moveTrack = useCdBurnListStore((s) => s.moveTrack);
@@ -123,9 +142,15 @@ export function CdBurnTrackList({
 
   const rows = useMemo(() => burnListRows(groups), [groups]);
   const rowIds = useMemo(() => rows.map((row) => row.id), [rows]);
+  // The burn knows what really went on the disc.
+  const shownChanges = burn?.textChanges ?? textChanges;
   const titleNotes = useMemo(
-    () => burnTitleNotes(textChanges, rowIds),
-    [textChanges, rowIds],
+    () => burnTitleNotes(shownChanges, rowIds),
+    [shownChanges, rowIds],
+  );
+  const progress = useMemo(
+    () => (burn ? burnRowProgress(burn, rowIds) : null),
+    [burn, rowIds],
   );
   // The rows aren't library tracks: Rust keys their tags, as for a CD's.
   const groupKeys = useTagGroupKeys(rows);
@@ -168,6 +193,7 @@ export function CdBurnTrackList({
   );
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (burn) return;
     if (event.key !== "Delete" && event.key !== "Backspace") return;
     const row = (event.target as HTMLElement).closest(".track-list__row");
     if (!row) return;
@@ -196,9 +222,12 @@ export function CdBurnTrackList({
         playbackState="stopped"
         onSelectTrack={handleSelectTrack}
         onPlayTrack={handlePlayTrack}
-        reorderable
+        reorderable={burn == null}
         onReorderTracks={handleReorder}
-        rowMenu={CdBurnRowMenu}
+        rowMenu={burn ? CdBurnRowWithoutMenu : CdBurnRowMenu}
+        cdImportingTrackIds={progress?.pendingIds}
+        cdImportingActiveTrackId={progress?.activeId}
+        cdImportCompletedTrackIds={progress?.writtenIds}
         titleNotes={titleNotes}
         canNavigateAlbum={noAlbumLinks}
         groupKeys={groupKeys}

@@ -28,8 +28,6 @@ interface NavigationState {
   cdDriveId: string | null;
   /** A paired device's page, opened from the sidebar. */
   deviceId: string | null;
-  /** The page of the CD being burned, or just burned. */
-  cdBurnOpen: boolean;
   albumReturnContext: DetailReturnContext | null;
   artistReturnContext: DetailReturnContext | null;
   playlistReturnContext: DetailReturnContext | null;
@@ -48,7 +46,6 @@ interface NavigationState {
   closeCdDrive: () => void;
   openDevice: (id: string) => void;
   closeDevice: () => void;
-  openCdBurn: () => void;
 }
 
 function playlistsForCapture() {
@@ -65,7 +62,6 @@ export const useNavigationStore = create<NavigationState>((set) => ({
   playlistId: null,
   cdDriveId: null,
   deviceId: null,
-  cdBurnOpen: false,
   albumReturnContext: null,
   artistReturnContext: null,
   playlistReturnContext: null,
@@ -81,7 +77,6 @@ export const useNavigationStore = create<NavigationState>((set) => ({
       playlistId: null,
       cdDriveId: null,
       deviceId: null,
-      cdBurnOpen: false,
       albumReturnContext: null,
       artistReturnContext: null,
       playlistReturnContext: null,
@@ -102,7 +97,6 @@ export const useNavigationStore = create<NavigationState>((set) => ({
       genreTitle: null,
       cdDriveId: null,
       deviceId: null,
-      cdBurnOpen: false,
       albumReturnContext: captureReturnContext(state, playlistsForCapture()),
     })),
 
@@ -123,7 +117,6 @@ export const useNavigationStore = create<NavigationState>((set) => ({
       playlistId: null,
       cdDriveId: null,
       deviceId: null,
-      cdBurnOpen: false,
       artistReturnContext: captureReturnContext(state, playlistsForCapture()),
     })),
 
@@ -144,7 +137,6 @@ export const useNavigationStore = create<NavigationState>((set) => ({
       playlistId: null,
       cdDriveId: null,
       deviceId: null,
-      cdBurnOpen: false,
       albumReturnContext: null,
       artistReturnContext: null,
     }),
@@ -160,7 +152,6 @@ export const useNavigationStore = create<NavigationState>((set) => ({
       genreTitle: null,
       cdDriveId: null,
       deviceId: null,
-      cdBurnOpen: false,
       albumReturnContext: null,
       artistReturnContext: null,
       playlistReturnContext: { kind: "sidebar", view: state.view },
@@ -173,7 +164,6 @@ export const useNavigationStore = create<NavigationState>((set) => ({
     set((state) => ({
       cdDriveId,
       deviceId: null,
-      cdBurnOpen: false,
       albumKey: null,
       artistKey: null,
       genreKey: null,
@@ -187,7 +177,6 @@ export const useNavigationStore = create<NavigationState>((set) => ({
   openDevice: (deviceId) =>
     set({
       deviceId,
-      cdBurnOpen: false,
       albumKey: null,
       artistKey: null,
       genreKey: null,
@@ -202,21 +191,4 @@ export const useNavigationStore = create<NavigationState>((set) => ({
 
   // Only the sidebar opens it, so closing goes back to the sidebar view.
   closeDevice: () => set({ deviceId: null }),
-
-  // Not the drive's page: the drive comes and goes while it burns.
-  openCdBurn: () =>
-    set({
-      cdBurnOpen: true,
-      deviceId: null,
-      albumKey: null,
-      artistKey: null,
-      genreKey: null,
-      genreTitle: null,
-      playlistId: null,
-      cdDriveId: null,
-      albumReturnContext: null,
-      artistReturnContext: null,
-      playlistReturnContext: null,
-      cdReturnContext: null,
-    }),
 }));

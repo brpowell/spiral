@@ -84,6 +84,6 @@ describe("CdBurnButton", () => {
     render(<CdBurnButton driveId="disk7" check={check} canBurn />);
     fireEvent.click(screen.getByRole("button", { name: "Burning…" }));
     expect(start).not.toHaveBeenCalled();
-    expect(useNavigationStore.getState().cdBurnOpen).toBe(true);
+    expect(useNavigationStore.getState().cdDriveId).toBe("disk6");
   });
 });

@@ -4,10 +4,8 @@ import { CdBurnCancelDialog } from "@/components/cd/CdBurnCancelDialog/CdBurnCan
 import { CdBurnQuitDialog } from "@/components/cd/CdBurnQuitDialog/CdBurnQuitDialog";
 import { burnError, burnState } from "@/lib/cd/cdBurnTestState";
 import { useCdBurnStore } from "@/store/useCdBurnStore";
-import { useCdStore } from "@/store/useCdStore";
-import { useNavigationStore } from "@/store/useNavigationStore";
 import type { CdBurnState } from "@/types/cdBurn";
-import { CdBurnView } from "./CdBurnView";
+import { burnHeading, CdBurnStatus } from "./CdBurnStatus";
 
 const tauri = vi.hoisted(() => ({
   cancelCdBurn: vi.fn(async () => {}),
@@ -23,12 +21,19 @@ vi.mock("@/lib/tauri", async (original) => ({
 const show = (change: Partial<CdBurnState> = {}) =>
   act(() => useCdBurnStore.setState({ burn: burnState(change) }));
 
+const onDone = vi.fn();
+
+/** As the CD page has it: the store's burn. */
+function Status() {
+  const burn = useCdBurnStore((s) => s.burn);
+  return burn ? <CdBurnStatus burn={burn} onDone={onDone} /> : null;
+}
+
 function open(change: Partial<CdBurnState> = {}) {
   useCdBurnStore.setState({ burn: burnState(change) });
-  useNavigationStore.getState().openCdBurn();
   return render(
     <>
-      <CdBurnView />
+      <Status />
       <CdBurnCancelDialog />
       <CdBurnQuitDialog />
     </>,
@@ -38,15 +43,11 @@ function open(change: Partial<CdBurnState> = {}) {
 beforeEach(() => {
   vi.clearAllMocks();
   useCdBurnStore.setState(useCdBurnStore.getInitialState());
-  useCdStore.setState({ drives: [] });
 });
 
-describe("CdBurnView", () => {
-  it("shows the step, progress, time left and buffer", () => {
+describe("CdBurnStatus", () => {
+  it("shows the step, progress, time left, speed and buffer", () => {
     open();
-    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(
-      "Burning Album",
-    );
     expect(screen.getByRole("status")).toHaveTextContent(
       "Writing track 2 of 3…",
     );
@@ -54,28 +55,8 @@ describe("CdBurnView", () => {
       "aria-valuenow",
       "50",
     );
-    expect(screen.getByText("About 2m left")).toBeInTheDocument();
+    expect(screen.getByText("About 2m left · 24x")).toBeInTheDocument();
     expect(screen.getByText(/Buffer: Healthy/)).toBeInTheDocument();
-  });
-
-  it("has the speed, changed names and log under Details", () => {
-    open({
-      textChanges: [
-        { track: 1, field: "title", kind: "transliterated", written: "Uber" },
-      ],
-      log: [
-        { atMs: 0, event: { kind: "pass", pass: "test" } },
-        {
-          atMs: 65_000,
-          event: { kind: "phase", phase: { name: "track", number: 1, of: 3 } },
-        },
-      ],
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Details" }));
-    expect(screen.getByText("24x")).toBeInTheDocument();
-    expect(screen.getByText(/goes on the disc as “Uber”/)).toBeInTheDocument();
-    expect(screen.getByText("1:05")).toBeInTheDocument();
-    expect(screen.getByText("Testing track 1 of 3…")).toBeInTheDocument();
   });
 
   it("warns before cancelling ruins the disc", async () => {
@@ -126,36 +107,52 @@ describe("CdBurnView", () => {
       status: "finished",
       verification: { trackList: "passed", cdText: "passed", audio: "failed" },
     });
-    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(
-      "Album is burned, but check it",
-    );
     expect(
       screen.getByText("The audio on the disc differs from your files."),
     ).toBeInTheDocument();
   });
 
-  it("goes to the drive the disc ended up in", () => {
-    useCdStore.setState({
-      drives: [{ id: "disk9", name: "Test Burner", hasDisc: true }],
-    });
-    open({ status: "finished", driveId: "disk9" });
-    fireEvent.click(screen.getByRole("button", { name: "Done" }));
-    expect(useNavigationStore.getState()).toMatchObject({
-      cdBurnOpen: false,
-      cdDriveId: "disk9",
-    });
-    expect(tauri.dismissCdBurn).toHaveBeenCalledOnce();
-  });
-
-  it("goes back to the library when the disc is gone", () => {
+  it("is done when the user says so", () => {
     open({ status: "cancelled", error: burnError({ code: "cancelled" }) });
+    expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Done" }));
-    expect(useNavigationStore.getState()).toMatchObject({
-      cdBurnOpen: false,
-      cdDriveId: null,
-      view: "library",
-    });
+    expect(onDone).toHaveBeenCalledOnce();
   });
+});
+
+describe("the page's title", () => {
+  it.each([
+    [{}, "Burning Album"],
+    [{ pass: "test" }, "Testing Album"],
+    [
+      {
+        status: "finished",
+        verification: {
+          trackList: "passed",
+          cdText: "passed",
+          audio: "passed",
+        },
+      },
+      "Album is ready",
+    ],
+    [
+      {
+        status: "finished",
+        verification: {
+          trackList: "passed",
+          cdText: "passed",
+          audio: "failed",
+        },
+      },
+      "Album is burned, but check it",
+    ],
+    [{ status: "failed", discTitle: "" }, "Couldn't burn your CD"],
+  ] as [Partial<CdBurnState>, string][])(
+    "says how it went (%#)",
+    (change, title) => {
+      expect(burnHeading(burnState(change))).toBe(title);
+    },
+  );
 });
 
 describe("quitting mid-burn", () => {
