@@ -55,3 +55,25 @@ it("puts a regular bar's percentage on the line above it", () => {
   );
   expect(lineOf()).toBe("Track 5 of 1145%");
 });
+
+it("gives Cancel the row under the bar, also when it's the only button", () => {
+  act(() =>
+    useBackgroundTasksStore.setState({
+      tasks: [
+        {
+          id: "1",
+          label: "Importing CD",
+          status: "running",
+          createdAt: 0,
+          cancellable: true,
+          progressDisplay: "bar",
+          progress: { current: 45, total: 100 },
+        },
+      ],
+    }),
+  );
+  const row = screen.getByRole("button", { name: "Cancel" }).parentElement;
+  expect(row?.previousElementSibling).toBe(
+    screen.getByRole("progressbar").parentElement,
+  );
+});

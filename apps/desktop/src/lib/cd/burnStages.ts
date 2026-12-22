@@ -52,7 +52,6 @@ export function trackBurnStages(): (burn: CdBurnState) => ProgressStage[] {
         // What's left of a test is too short for a stage of its own.
         return testing ? ["test", 1] : ["finish", null];
       case "verifying":
-      case "comparing":
         return [burn.verifyAudio ? "verify" : "finish", burn.progress];
     }
   };

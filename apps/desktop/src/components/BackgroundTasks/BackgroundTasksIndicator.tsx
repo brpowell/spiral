@@ -25,7 +25,6 @@ import {
   useBackgroundTasksStore,
   type BackgroundTask,
   type BackgroundTaskAction,
-  type BackgroundTaskActionsPlacement,
 } from "@/store/useBackgroundTasksStore";
 import "./BackgroundTasksIndicator.css";
 
@@ -133,35 +132,16 @@ function resolveActions(
   return [...(task.actions ?? []), ...(cancel ? [cancel] : [])];
 }
 
-function resolveActionsPlacement(
-  task: BackgroundTask,
-  actions: BackgroundTaskAction[],
-): BackgroundTaskActionsPlacement {
-  if (task.actionsPlacement) return task.actionsPlacement;
-  // Cancellable-only toasts default to a trailing action column.
-  if (
-    actions.length > 0 &&
-    actions.every((action) => action.id === "cancel" || action.align === "end")
-  ) {
-    return "end";
-  }
-  return "bottom";
-}
-
 function TaskActions({
   actions,
-  placement,
   onAction,
 }: {
   actions: BackgroundTaskAction[];
-  placement: BackgroundTaskActionsPlacement;
   onAction: (action: BackgroundTaskAction) => void;
 }) {
   if (actions.length === 0) return null;
   return (
-    <div
-      className={`background-tasks__actions background-tasks__actions--${placement}`}
-    >
+    <div className="background-tasks__actions">
       {actions.map((action) => (
         <Button
           key={action.id}
@@ -243,12 +223,10 @@ function BackgroundTaskItem({ task }: { task: BackgroundTask }) {
     handleCancel,
     isCdBurn && !burnCanCancel,
   );
-  const actionsPlacement = resolveActionsPlacement(task, actions);
-  const hasBottomActions = actions.length > 0 && actionsPlacement === "bottom";
-  const hasEndActions = actions.length > 0 && actionsPlacement === "end";
+  const hasActions = actions.length > 0;
   const hasBar = showProgressBar || task.stages != null;
-  const hasFooter = Boolean(meta) || hasBar || hasBottomActions;
-  const actionsOnlyFooter = hasBottomActions && !meta && !hasBar;
+  const hasFooter = Boolean(meta) || hasBar || hasActions;
+  const actionsOnlyFooter = hasActions && !meta && !hasBar;
 
   const onAction = (action: BackgroundTaskAction) => {
     if (action.dismissOnClick !== false) {
@@ -312,19 +290,12 @@ function BackgroundTaskItem({ task }: { task: BackgroundTask }) {
                 size="sm"
               />
             ) : null}
-            {hasBottomActions ? (
-              <TaskActions
-                actions={actions}
-                placement="bottom"
-                onAction={onAction}
-              />
+            {hasActions ? (
+              <TaskActions actions={actions} onAction={onAction} />
             ) : null}
           </div>
         )}
       </div>
-      {hasEndActions ? (
-        <TaskActions actions={actions} placement="end" onAction={onAction} />
-      ) : null}
       {isDone && (
         <Button
           variant="ghost"

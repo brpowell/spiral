@@ -542,12 +542,12 @@ const HELD_BURN_STAGES: { id: string; label: string; stage: BurnStage }[] = [
   },
   {
     id: "verifying",
-    label: "Checking the disc",
+    label: "Verifying · starting",
     stage: { phase: { name: "verifying" }, progress: null },
   },
   {
-    id: "comparing",
-    label: "Comparing the audio",
+    id: "verifying-audio",
+    label: "Verifying · audio",
     stage: { phase: { name: "verifying" }, progress: 0.5 },
   },
   { id: "cancelling", label: "Cancelling", stage: { cancelling: true } },

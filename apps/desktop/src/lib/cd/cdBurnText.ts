@@ -63,11 +63,10 @@ type BurnStep =
   | "starting"
   | "tracks"
   | "finalizing"
-  | "verifying"
-  | "comparing";
+  | "verifying";
 
 /** The steps worth telling apart: the drive's own phases are finer. */
-export function burnStep({ phase, progress }: CdBurnState): BurnStep {
+export function burnStep({ phase }: CdBurnState): BurnStep {
   switch (phase.name) {
     case "calibrating":
     case "leadIn":
@@ -77,8 +76,6 @@ export function burnStep({ phase, progress }: CdBurnState): BurnStep {
     case "leadOut":
     case "finishing":
       return "finalizing";
-    case "verifying":
-      return progress == null ? "verifying" : "comparing";
     default:
       return phase.name;
   }
@@ -98,7 +95,7 @@ export function burnStepText(burn: CdBurnState): string {
         });
   }
   if (
-    (step === "preparingAudio" || step === "comparing") &&
+    (step === "preparingAudio" || step === "verifying") &&
     burn.secondsLeft != null
   ) {
     return t(`library:cd.burn.phase.${step}TimeLeft`, {
@@ -120,7 +117,6 @@ export function discWritten(burn: CdBurnState): number {
       return burn.progress ?? 0;
     case "finalizing":
     case "verifying":
-    case "comparing":
       return 1;
     default:
       return 0;

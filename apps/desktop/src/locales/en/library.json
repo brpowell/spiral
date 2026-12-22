@@ -102,9 +102,8 @@
         "tracks": "Writing tracks…",
         "tracksTimeLeft": "Writing tracks, about {{time}} left",
         "finalizing": "Finalizing the disc…",
-        "verifying": "Checking the disc…",
-        "comparing": "Comparing the audio…",
-        "comparingTimeLeft": "Comparing audio, about {{time}} left"
+        "verifying": "Verifying result…",
+        "verifyingTimeLeft": "Verifying result, about {{time}} left"
       },
       "testPhase": {
         "starting": "Starting the test…",

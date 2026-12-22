@@ -9,9 +9,6 @@ import { withLogLinkAction } from "@/lib/toast/toastLogLink";
 export type BackgroundTaskStatus =
   "running" | "success" | "warning" | "error" | "cancelled" | "info";
 
-/** Where the toast renders its action buttons. */
-export type BackgroundTaskActionsPlacement = "bottom" | "end";
-
 /** How running-task progress is presented in the toast. */
 export type BackgroundTaskProgressDisplay = "text" | "bar";
 
@@ -45,8 +42,6 @@ export interface BackgroundTask {
   cancelRequested?: boolean;
   /** Confirmation / choice buttons (e.g. Update / What's New). */
   actions?: BackgroundTaskAction[];
-  /** Defaults to `bottom`; cancellable-only toasts default to `end`. */
-  actionsPlacement?: BackgroundTaskActionsPlacement;
   createdAt: number;
 }
 
@@ -58,7 +53,6 @@ export interface BackgroundTaskSettleAsOptions {
   label?: string;
   detail?: string;
   actions?: BackgroundTaskAction[];
-  actionsPlacement?: BackgroundTaskActionsPlacement;
   logLink?: boolean;
   /**
    * Auto-dismiss delay. `null` keeps the toast until the user acts or dismisses.
@@ -91,7 +85,6 @@ interface RunInBackgroundOptions {
   cancellable?: boolean;
   /** Shown while the task runs; settling replaces them. */
   actions?: BackgroundTaskAction[];
-  actionsPlacement?: BackgroundTaskActionsPlacement;
   /** Defaults to `text`. Use `bar` for determinate download-style progress. */
   progressDisplay?: BackgroundTaskProgressDisplay;
   run: (ctx: BackgroundTaskRunContext) => Promise<void>;
@@ -113,7 +106,6 @@ interface ShowToastOptions {
     "success" | "warning" | "error" | "info" | "cancelled"
   >;
   actions?: BackgroundTaskAction[];
-  actionsPlacement?: BackgroundTaskActionsPlacement;
   /** When set, synthesizes a View logs action that reveals this target. */
   logLink?: boolean;
 }
@@ -256,7 +248,6 @@ export const useBackgroundTasksStore = create<BackgroundTasksState>(
       key,
       cancellable,
       actions,
-      actionsPlacement,
       progressDisplay,
       run,
     }) => {
@@ -275,7 +266,6 @@ export const useBackgroundTasksStore = create<BackgroundTasksState>(
         status: "running",
         cancellable,
         actions,
-        actionsPlacement,
         progressDisplay,
         createdAt: Date.now(),
       };
@@ -319,7 +309,6 @@ export const useBackgroundTasksStore = create<BackgroundTasksState>(
                   label: settle.label ?? current?.label ?? label,
                   detail: settle.detail,
                   actions,
-                  actionsPlacement: settle.actionsPlacement,
                   progress: undefined,
                   stages: undefined,
                   cancellable: undefined,
@@ -399,7 +388,6 @@ export const useBackgroundTasksStore = create<BackgroundTasksState>(
       key,
       status = "success",
       actions: explicitActions,
-      actionsPlacement,
       logLink,
       dismissMs,
     }) => {
@@ -417,7 +405,6 @@ export const useBackgroundTasksStore = create<BackgroundTasksState>(
         detail,
         status,
         actions,
-        actionsPlacement,
         createdAt: Date.now(),
       };
 
