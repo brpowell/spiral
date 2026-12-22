@@ -50,7 +50,6 @@ const track = (id: string) =>
 beforeEach(() => {
   vi.clearAllMocks();
   useCdBurnStore.setState(useCdBurnStore.getInitialState());
-  useBackgroundTasksStore.setState({ tasks: [] });
   useNavigationStore.getState().setView("library");
   usePlayerStore.setState({ library: [] });
   const list = useCdBurnListStore.getState();
@@ -62,6 +61,8 @@ beforeEach(() => {
     tracks: [track("1"), track("2")],
   });
   list.addTracks([track("3")]);
+  // Filling the list shows a toast of its own.
+  useBackgroundTasksStore.setState({ tasks: [] });
 });
 
 describe("starting", () => {

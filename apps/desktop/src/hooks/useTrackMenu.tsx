@@ -231,6 +231,11 @@ export function useTrackMenu(
         />
       ) : null}
       <ContextMenuSeparator />
+      <AddToPlaylistSubmenu
+        trackIds={contextTrackIds}
+        closeMenu={closeMenu}
+        panelRef={submenuPanelRef}
+      />
       {canAddToCd ? (
         <ContextMenuItem
           icon={<IconDisc2 />}
@@ -243,11 +248,6 @@ export function useTrackMenu(
           }}
         />
       ) : null}
-      <AddToPlaylistSubmenu
-        trackIds={contextTrackIds}
-        closeMenu={closeMenu}
-        panelRef={submenuPanelRef}
-      />
       {playlistId != null ? (
         <ContextMenuItem
           icon={<IconRemoveFromPlaylist />}

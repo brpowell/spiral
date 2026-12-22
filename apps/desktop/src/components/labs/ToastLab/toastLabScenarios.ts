@@ -10,6 +10,7 @@ import {
   availableUpdatePayload,
   availableUpdateActions,
   bulkTrackMetadataSavePayload,
+  cdAddedPayload,
   cdBurnFailedPayload,
   cdBurnFinishedSettleOptions,
   cdBurnShowAction,
@@ -540,6 +541,29 @@ export const TOAST_LAB_SCENARIOS: ToastLabScenario[] = [
     },
   },
   // —— CD burning ——
+  {
+    id: "cd-added-one",
+    group: "CD burning",
+    buttonLabel: "Add to CD · 1 track",
+    source: "cdAddedToast.ts",
+    fire: ({ showToast, dismissMs }) => {
+      const payload = cdAddedPayload([EXAMPLE_TRACK], { dismissMs });
+      if (payload) showToast(payload);
+    },
+  },
+  {
+    id: "cd-added-many",
+    group: "CD burning",
+    buttonLabel: "Add to CD · N tracks",
+    source: "cdAddedToast.ts",
+    fire: ({ showToast, dismissMs }) => {
+      const payload = cdAddedPayload(
+        Array.from({ length: 12 }, () => EXAMPLE_TRACK),
+        { dismissMs },
+      );
+      if (payload) showToast(payload);
+    },
+  },
   {
     id: "cd-burn-finished",
     group: "CD burning",

@@ -76,6 +76,25 @@ export function playlistAddedPayload(
   );
 }
 
+// —— Burn list ——
+
+export function cdAddedPayload(
+  tracks: Array<{ title: string }>,
+  options?: { dismissMs?: number | null },
+): ToastPayload | null {
+  if (tracks.length === 0) return null;
+  const count = tracks.length;
+  return withOptionalDismiss(
+    {
+      key: "cd-added",
+      label: t("toasts:cd.added"),
+      detail:
+        count === 1 ? tracks[0].title : t("toasts:cd.addedDetail", { count }),
+    },
+    options?.dismissMs,
+  );
+}
+
 // —— Library ——
 
 /**

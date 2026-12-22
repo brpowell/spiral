@@ -16,6 +16,11 @@
     "added_one": "Added to {{playlist}}",
     "added_other": "{{count}} tracks added to {{playlist}}"
   },
+  "cd": {
+    "added": "Added to CD",
+    "addedDetail_one": "{{count}} track",
+    "addedDetail_other": "{{count}} tracks"
+  },
   "playback": {
     "fileMissing": "File not found",
     "sourceOffline": "Music folder offline",

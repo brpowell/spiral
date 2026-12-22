@@ -5,6 +5,7 @@ import {
   setCdBurningAvailableForTests,
 } from "@/store/useCdBurningAvailableStore";
 import { burnState } from "@/lib/cd/cdBurnTestState";
+import { useBackgroundTasksStore } from "@/store/useBackgroundTasksStore";
 import { useCdBurnListStore } from "@/store/useCdBurnListStore";
 import { useCdBurnStore } from "@/store/useCdBurnStore";
 import { useCdStore } from "@/store/useCdStore";
@@ -86,6 +87,13 @@ function shape() {
     .groups.map((group) => group.tracks.map((t) => t.trackId));
 }
 
+function toast() {
+  const task = useBackgroundTasksStore
+    .getState()
+    .tasks.find((item) => item.key === "cd-added");
+  return task && [task.label, task.detail];
+}
+
 /** A drive with a disc in it, blank unless said otherwise. */
 function insert(state: CdDisc["state"] = "blank") {
   useCdStore.setState({
@@ -100,6 +108,7 @@ beforeEach(() => {
   usePlayerStore.setState({ library: tracks, selectedTrackIds: [] });
   useCdBurnListStore.getState().clear();
   useCdBurnStore.setState({ burn: null });
+  useBackgroundTasksStore.setState({ tasks: [] });
   insert();
 });
 
@@ -146,6 +155,19 @@ describe("Add to CD", () => {
     openMenu();
     fireEvent.click(screen.getByRole("menuitem", { name: "Add to CD" }));
     expect(shape()).toEqual([["1"]]);
+    expect(toast()).toEqual(["Added to CD", "One"]);
+  });
+
+  it("comes after Add to Playlist on the track menu", () => {
+    setCdBurningAvailableForTests(true);
+    render(<TrackHarness />);
+    openMenu();
+    const names = screen
+      .getAllByRole("menuitem")
+      .map((item) => item.textContent);
+    expect(names.indexOf("Add to CD")).toBe(
+      names.indexOf("Add to Playlist") + 1,
+    );
   });
 
   it("adds an album whole, as one group", () => {
@@ -154,6 +176,7 @@ describe("Add to CD", () => {
     openMenu();
     fireEvent.click(screen.getByRole("menuitem", { name: "Add to CD" }));
     expect(shape()).toEqual([["1", "2"]]);
+    expect(toast()).toEqual(["Added to CD", "2 tracks"]);
     expect(useCdBurnListStore.getState().groups[0]).toMatchObject({
       kind: "album",
       title: "A",
@@ -167,6 +190,7 @@ describe("Add to CD", () => {
     openMenu();
     fireEvent.click(screen.getByRole("menuitem", { name: "Add to CD" }));
     expect(shape()).toEqual([["2", "1"]]);
+    expect(toast()).toEqual(["Added to CD", "2 tracks"]);
     expect(useCdBurnListStore.getState().groups[0]).toMatchObject({
       kind: "playlist",
       title: "Mix",
