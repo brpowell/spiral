@@ -200,7 +200,6 @@ function BackgroundTaskItem({ task }: { task: BackgroundTask }) {
   const progressText = showProgressBar ? null : formatProgress(task);
   const rawMeta = progressText ?? task.detail;
   const meta = rawMeta?.trim() ? rawMeta : null;
-  const progressLabel = showProgressBar ? progressPercentLabel(task) : null;
   const isDone = task.status !== "running";
   const cancelRequested =
     task.key === "cd-import"
@@ -209,7 +208,15 @@ function BackgroundTaskItem({ task }: { task: BackgroundTask }) {
         ? burnCancelling
         : Boolean(task.cancelRequested);
 
-  const stagePercent = cancelRequested ? null : stagePercentLabel(task);
+  const percentLabel = showProgressBar
+    ? progressPercentLabel(task)
+    : cancelRequested
+      ? null
+      : stagePercentLabel(task);
+  // It goes at the end of whichever line is right above the bar.
+  const percent = percentLabel ? (
+    <span className="background-tasks__percent">{percentLabel}</span>
+  ) : null;
 
   const handleCancel = () => {
     if (task.key === "cd-import") {
@@ -270,6 +277,7 @@ function BackgroundTaskItem({ task }: { task: BackgroundTask }) {
           <span className="background-tasks__label" title={task.label}>
             {task.label}
           </span>
+          {meta ? null : percent}
         </div>
         {hasFooter && (
           <div
@@ -281,15 +289,17 @@ function BackgroundTaskItem({ task }: { task: BackgroundTask }) {
               .join(" ")}
           >
             {meta ? (
-              <span className="background-tasks__meta" title={meta}>
-                {meta}
-              </span>
+              <div className="background-tasks__meta-row">
+                <span className="background-tasks__meta" title={meta}>
+                  {meta}
+                </span>
+                {percent}
+              </div>
             ) : null}
             {task.stages ? (
               <StagedProgressBar
                 className="background-tasks__progress"
                 label={task.label}
-                percent={stagePercent}
                 stages={task.stages}
               />
             ) : null}
@@ -299,7 +309,6 @@ function BackgroundTaskItem({ task }: { task: BackgroundTask }) {
                 value={task.progress.current}
                 max={task.progress.total}
                 size="sm"
-                label={progressLabel ?? undefined}
               />
             ) : null}
             {hasBottomActions ? (

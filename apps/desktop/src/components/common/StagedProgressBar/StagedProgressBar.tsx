@@ -1,5 +1,4 @@
 import type { CSSProperties } from "react";
-import "@/components/common/ProgressBar/ProgressBar.css";
 import "./StagedProgressBar.css";
 
 export interface ProgressStage {
@@ -18,8 +17,6 @@ export interface StagedProgressBarProps {
   label: string;
   /** In order. Keep them the same from start to end so the bar holds still. */
   stages: readonly ProgressStage[];
-  /** Shown after the bar, as `ProgressBar` does. Its room is kept without one. */
-  percent?: string | null;
   className?: string;
 }
 
@@ -27,40 +24,34 @@ export interface StagedProgressBarProps {
 export function StagedProgressBar({
   label,
   stages,
-  percent,
   className,
 }: StagedProgressBarProps) {
   return (
-    <div className={["progress-bar", className].filter(Boolean).join(" ")}>
-      <div
-        className="staged-progress"
-        role="progressbar"
-        aria-label={label}
-        aria-valuemin={0}
-        aria-valuemax={stages.length}
-        aria-valuenow={stages.filter(({ done }) => done >= 1).length}
-      >
-        {stages.map(({ id, weight, done, waiting }) => (
-          <div
-            key={id}
-            className={[
-              "staged-progress__stage",
-              waiting ? "staged-progress__stage--waiting" : null,
-            ]
-              .filter(Boolean)
-              .join(" ")}
-            style={
-              {
-                "--stage-weight": weight,
-                "--stage-done": `${Math.min(1, Math.max(0, done)) * 100}%`,
-              } as CSSProperties
-            }
-          />
-        ))}
-      </div>
-      <span className="progress-bar__label staged-progress__percent">
-        {percent}
-      </span>
+    <div
+      className={["staged-progress", className].filter(Boolean).join(" ")}
+      role="progressbar"
+      aria-label={label}
+      aria-valuemin={0}
+      aria-valuemax={stages.length}
+      aria-valuenow={stages.filter(({ done }) => done >= 1).length}
+    >
+      {stages.map(({ id, weight, done, waiting }) => (
+        <div
+          key={id}
+          className={[
+            "staged-progress__stage",
+            waiting ? "staged-progress__stage--waiting" : null,
+          ]
+            .filter(Boolean)
+            .join(" ")}
+          style={
+            {
+              "--stage-weight": weight,
+              "--stage-done": `${Math.min(1, Math.max(0, done)) * 100}%`,
+            } as CSSProperties
+          }
+        />
+      ))}
     </div>
   );
 }

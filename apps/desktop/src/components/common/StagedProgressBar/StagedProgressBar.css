@@ -1,15 +1,8 @@
 .staged-progress {
   display: flex;
-  flex: 1;
   gap: 0.2rem;
+  width: 100%;
   min-width: 0;
-}
-
-/* As big as "99%", so nothing moves when the number comes and goes. */
-.staged-progress__percent {
-  min-width: 2.2em;
-  min-height: 1em;
-  text-align: right;
 }
 
 .staged-progress__stage {

@@ -35,3 +35,23 @@ it("says how far along the current stage is, but only if that's known", () => {
   show([prepare, { id: "burn", weight: 4, done: 0.456 }], true);
   expect(screen.queryByText(/%$/)).toBeNull();
 });
+
+it("puts a regular bar's percentage on the line above it", () => {
+  const task = {
+    id: "1",
+    label: "Importing CD",
+    status: "running" as const,
+    createdAt: 0,
+    progressDisplay: "bar" as const,
+    progress: { current: 45, total: 100 },
+  };
+  act(() => useBackgroundTasksStore.setState({ tasks: [task] }));
+  const lineOf = () => screen.getByText("45%").parentElement?.textContent;
+  expect(lineOf()).toBe("Importing CD45%");
+  act(() =>
+    useBackgroundTasksStore.setState({
+      tasks: [{ ...task, detail: "Track 5 of 11" }],
+    }),
+  );
+  expect(lineOf()).toBe("Track 5 of 1145%");
+});

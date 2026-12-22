@@ -177,8 +177,33 @@
   overflow: hidden;
 }
 
+.background-tasks__meta-row {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 0.6rem;
+  min-width: 0;
+}
+
+.background-tasks__percent {
+  flex-shrink: 0;
+  /* As wide as "100%", so counting up doesn't resize the toast. */
+  min-width: 2.8em;
+  text-align: right;
+  align-self: flex-end;
+  font-size: 0.72rem;
+  line-height: 1.35;
+  color: var(--color-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
 .background-tasks__progress {
   margin-top: 0.1rem;
+}
+
+/* Title → bar with no subtitle. */
+.background-tasks__progress:first-child {
+  margin-top: 0.3rem;
 }
 
 .background-tasks__actions {

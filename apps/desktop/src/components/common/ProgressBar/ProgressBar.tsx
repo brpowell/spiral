@@ -12,8 +12,6 @@ export type ProgressBarProps = Omit<
   /** Maximum value (defaults to 100). */
   max?: number;
   size?: ProgressBarSize;
-  /** Optional visible label (e.g. "42%"). */
-  label?: string;
 };
 
 function clampPercent(value: number, max: number): number {
@@ -25,7 +23,6 @@ export function ProgressBar({
   value,
   max = 100,
   size = "md",
-  label,
   className,
   style,
   ...props
@@ -52,9 +49,6 @@ export function ProgressBar({
       >
         <div className="progress-bar__fill" />
       </div>
-      {label != null && label !== "" ? (
-        <span className="progress-bar__label">{label}</span>
-      ) : null}
     </div>
   );
 }

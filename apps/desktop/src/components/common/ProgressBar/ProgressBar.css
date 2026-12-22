@@ -2,7 +2,6 @@
   --progress-bar-fill: 0%;
   display: flex;
   align-items: center;
-  gap: 0.45rem;
   min-width: 0;
   width: 100%;
 }
@@ -29,12 +28,4 @@
 
 .progress-bar--md .progress-bar__track {
   height: 0.35rem;
-}
-
-.progress-bar__label {
-  flex-shrink: 0;
-  font-size: 0.72rem;
-  font-variant-numeric: tabular-nums;
-  color: var(--color-text-secondary);
-  line-height: 1;
 }
