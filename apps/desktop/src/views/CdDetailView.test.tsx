@@ -43,7 +43,7 @@ beforeEach(() => {
   useCdBurnStore.setState(useCdBurnStore.getInitialState());
 });
 
-const alert = () => screen.queryByText(/couldn't be detected as an audio CD/);
+const alert = () => screen.queryByText(/isn't a usable audio CD/);
 
 describe("CdDetailView", () => {
   it.each([

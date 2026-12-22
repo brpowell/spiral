@@ -22,6 +22,7 @@ import {
   IconPencil,
   IconPlay,
   IconRefresh,
+  IconWarning,
 } from "@/components/icons";
 import {
   discMetadataOverrideHasEdits,
@@ -423,11 +424,6 @@ export function CdDetailView({ driveId, albums, artists }: CdDetailViewProps) {
                   artistKey={heroArtistKey}
                 />
               ) : null}
-              {isUnusable ? (
-                <Alert variant="warning" className="cd-detail__alert">
-                  {t("library:cd.status.notAudioCd")}
-                </Alert>
-              ) : null}
               {hasTracks ? (
                 <p className="cd-detail__stats">
                   {[
@@ -604,6 +600,15 @@ export function CdDetailView({ driveId, albums, artists }: CdDetailViewProps) {
                   </MenuButton>
                 )}
               </div>
+              {isUnusable ? (
+                <Alert
+                  variant="warning"
+                  icon={<IconWarning />}
+                  className="cd-detail__alert"
+                >
+                  {t("library:cd.status.notAudioCd")}
+                </Alert>
+              ) : null}
               {showBurnList ? (
                 <CdBurnAlerts
                   usedSeconds={burnTotalSeconds}

@@ -20,7 +20,7 @@
     "status": {
       "readingDisc": "Reading disc…",
       "noAudioCd": "No audio CD detected in this drive.",
-      "notAudioCd": "This disc couldn't be detected as an audio CD. It may hold other data, or a burn that didn't finish.",
+      "notAudioCd": "This disc isn't a usable audio CD. It may contain other data, or be an incomplete burn.",
       "couldNotReadTracks": "Could not read tracks from this disc.",
       "readingTrackTitles": "Reading track titles…",
       "emptyDisc": "No tracks on this disc."
