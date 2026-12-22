@@ -38,6 +38,11 @@
   align-items: flex-start;
 }
 
+/* The text changes with every stage; the toast shouldn't change size with it. */
+.background-tasks__item--staged {
+  width: 18rem;
+}
+
 .background-tasks__content {
   display: flex;
   flex-direction: column;
@@ -211,6 +216,11 @@
   flex-wrap: wrap;
   gap: 0.35rem;
   align-items: center;
+}
+
+/* A line of text has room under its letters, a bar doesn't: make them look even. */
+.background-tasks__progress + .background-tasks__actions {
+  margin-top: 0.25rem;
 }
 
 .background-tasks__actions--bottom {

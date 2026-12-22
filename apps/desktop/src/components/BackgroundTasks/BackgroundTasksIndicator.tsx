@@ -264,6 +264,7 @@ function BackgroundTaskItem({ task }: { task: BackgroundTask }) {
         "background-tasks__item",
         `background-tasks__item--${task.status}`,
         hasFooter ? "background-tasks__item--multiline" : null,
+        task.stages ? "background-tasks__item--staged" : null,
       ]
         .filter(Boolean)
         .join(" ")}

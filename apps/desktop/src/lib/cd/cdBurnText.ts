@@ -97,8 +97,11 @@ export function burnStepText(burn: CdBurnState): string {
           time: roughTime(burn.secondsLeft),
         });
   }
-  if (step === "preparingAudio" && burn.secondsLeft != null) {
-    return t("library:cd.burn.phase.preparingAudioTimeLeft", {
+  if (
+    (step === "preparingAudio" || step === "comparing") &&
+    burn.secondsLeft != null
+  ) {
+    return t(`library:cd.burn.phase.${step}TimeLeft`, {
       time: roughTime(burn.secondsLeft),
     });
   }

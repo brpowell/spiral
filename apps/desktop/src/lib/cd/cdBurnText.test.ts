@@ -87,11 +87,11 @@ describe("burn progress", () => {
     expect(text({ secondsLeft: null })).toBe("Writing tracks…");
   });
 
-  it("says the time left while preparing the audio", () => {
-    const phase = { name: "preparingAudio" } as const;
-    expect(text({ phase, secondsLeft: 42 })).toBe(
-      "Preparing audio, about 50s left",
-    );
+  it("says the time left while preparing and comparing the audio", () => {
+    const left = (name: "preparingAudio" | "verifying") =>
+      text({ phase: { name }, secondsLeft: 42 });
+    expect(left("preparingAudio")).toBe("Preparing audio, about 50s left");
+    expect(left("verifying")).toBe("Comparing audio, about 50s left");
   });
 
   it("knows how much of the disc is written", () => {
