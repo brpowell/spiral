@@ -72,7 +72,7 @@ describe("burn progress", () => {
 
   it("groups the drive's short phases", () => {
     const step = (name: CdBurnState["phase"]["name"]) =>
-      text({ phase: { name } });
+      text({ phase: { name }, secondsLeft: null });
     expect(step("preparingAudio")).toBe("Preparing the audio…");
     expect(step("calibrating")).toBe("Starting the write…");
     expect(step("leadIn")).toBe("Starting the write…");
@@ -83,7 +83,15 @@ describe("burn progress", () => {
   it("says the time left while writing tracks, rounded up", () => {
     expect(text({ secondsLeft: 95 })).toBe("Writing tracks, about 2m left");
     expect(text({ secondsLeft: 42 })).toBe("Writing tracks, about 50s left");
+    expect(text({ secondsLeft: 0 })).toBe("Writing tracks, about 10s left");
     expect(text({ secondsLeft: null })).toBe("Writing tracks…");
+  });
+
+  it("says the time left while preparing the audio", () => {
+    const phase = { name: "preparingAudio" } as const;
+    expect(text({ phase, secondsLeft: 42 })).toBe(
+      "Preparing audio, about 50s left",
+    );
   });
 
   it("knows how much of the disc is written", () => {

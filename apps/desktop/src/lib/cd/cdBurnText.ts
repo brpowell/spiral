@@ -97,6 +97,11 @@ export function burnStepText(burn: CdBurnState): string {
           time: roughTime(burn.secondsLeft),
         });
   }
+  if (step === "preparingAudio" && burn.secondsLeft != null) {
+    return t("library:cd.burn.phase.preparingAudioTimeLeft", {
+      time: roughTime(burn.secondsLeft),
+    });
+  }
   if (testing && (step === "starting" || step === "finalizing")) {
     return t(`library:cd.burn.testPhase.${step}`);
   }
@@ -121,8 +126,11 @@ export function discWritten(burn: CdBurnState): number {
 
 /** Counting single seconds promises more than the estimate can hold. */
 function roughTime(seconds: number): string {
+  // Right before a step ends the estimate is 0, which reads as done.
   return formatDurationNatural(
-    seconds < 60 ? Math.ceil(seconds / 10) * 10 : Math.ceil(seconds / 60) * 60,
+    seconds < 60
+      ? Math.max(1, Math.ceil(seconds / 10)) * 10
+      : Math.ceil(seconds / 60) * 60,
   );
 }
 

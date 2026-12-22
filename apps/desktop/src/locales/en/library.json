@@ -97,6 +97,7 @@
       "phase": {
         "checking": "Checking the drive…",
         "preparingAudio": "Preparing the audio…",
+        "preparingAudioTimeLeft": "Preparing audio, about {{time}} left",
         "starting": "Starting the write…",
         "tracks": "Writing tracks…",
         "tracksTimeLeft": "Writing tracks, about {{time}} left",
