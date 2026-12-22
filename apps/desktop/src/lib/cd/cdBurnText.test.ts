@@ -25,7 +25,7 @@ describe("burn errors", () => {
     expect(
       burnErrorText(burnError({ code: "driveGone", retry: "checkDrive" })),
     ).toBe(
-      "The drive was disconnected. The disc can't be used anymore. Check the drive's cable, then try again.",
+      "The drive was disconnected. The disc can no longer be used. Check the drive's cable, then try again.",
     );
   });
 

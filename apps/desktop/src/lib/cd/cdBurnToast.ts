@@ -74,13 +74,11 @@ export function showCdBurnToast(): void {
       const ended = await followBurn(ctx);
       if (!ended) ctx.dismissSilently();
       else if (ended.status === "cancelled") {
-        throw new BackgroundTaskCancelledError(
-          t(
-            ended.error?.discSpoiled
-              ? "toasts:burn.cancelledSpoiled"
-              : "toasts:burn.cancelled",
-          ),
-        );
+        throw new BackgroundTaskCancelledError(t("toasts:burn.cancelled"), {
+          detail: ended.error?.discSpoiled
+            ? t("library:cd.burn.spoiled.other")
+            : undefined,
+        });
       } else if (ended.status === "failed") {
         ctx.settleAs(
           cdBurnFailedPayload(ended.error, { actions: [cdBurnShowAction()] }),

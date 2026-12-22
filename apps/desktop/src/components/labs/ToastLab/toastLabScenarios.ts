@@ -693,10 +693,10 @@ export const TOAST_LAB_SCENARIOS: ToastLabScenario[] = [
     source: "cdBurnToast.ts",
     fire: (lab) => {
       runBurnStages(lab, [{}, { cancelling: true }], () => {
-        throw new BackgroundTaskCancelledError(
-          t("toasts:burn.cancelledSpoiled"),
-          { dismissMs: lab.dismissMs },
-        );
+        throw new BackgroundTaskCancelledError(t("toasts:burn.cancelled"), {
+          detail: t("library:cd.burn.spoiled.other"),
+          dismissMs: lab.dismissMs,
+        });
       });
     },
   },

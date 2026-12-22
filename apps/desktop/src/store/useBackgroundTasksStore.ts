@@ -353,7 +353,7 @@ export const useBackgroundTasksStore = create<BackgroundTasksState>(
               tasks: patchTask(state.tasks, id, {
                 status: "cancelled",
                 label: err.toastLabel,
-                detail: undefined,
+                detail: err.toastDetail,
                 actions: undefined,
                 progress: undefined,
               }),

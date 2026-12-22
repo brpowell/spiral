@@ -242,9 +242,23 @@ describe("the toast", () => {
     await settled();
     expect(toast()).toMatchObject({
       status: "cancelled",
-      label: "Burn cancelled. The disc can't be used anymore.",
+      label: "Burn cancelled",
+      detail: "The disc can no longer be used.",
       actions: undefined,
     });
+  });
+
+  it("says nothing about the disc when cancelling left it blank", async () => {
+    store().receive(burnState());
+    store().receive(
+      burnState({
+        status: "cancelled",
+        error: burnError({ code: "cancelled", discSpoiled: false }),
+      }),
+    );
+    await settled();
+    expect(toast().label).toBe("Burn cancelled");
+    expect(toast().detail).toBeUndefined();
   });
 });
 
