@@ -61,11 +61,7 @@
         "trackAtOnce": "This drive can't burn gapless discs or CD-Text."
       },
       "empty": "Right-click a track, album, or playlist to add it to a CD for burning.",
-      "needsBlankDisc": "Insert a blank CD-R to burn this list.",
       "notWritable": "This disc can't be written. Insert a blank CD-R to burn your list.",
-      "showList_one": "Burn List ({{count}} track)",
-      "showList_other": "Burn List ({{count}} tracks)",
-      "showDisc": "Show Disc Tracks",
       "burning": "Burning…",
       "options": {
         "aria": "Burn options",
