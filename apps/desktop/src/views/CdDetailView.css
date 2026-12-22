@@ -35,6 +35,10 @@
   flex-shrink: 0;
 }
 
+.cd-detail__disc {
+  aspect-ratio: 1;
+}
+
 .cd-detail__meta {
   flex: 1;
   min-width: 0;

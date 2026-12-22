@@ -1,6 +1,7 @@
 import { useReducedMotion } from "framer-motion";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import { IconSmartphone } from "@/components/icons";
+import { useScene3d } from "@/hooks/useScene3d";
 import { useThemeAccent } from "@/hooks/useThemeAccent";
 import { deviceModel } from "@/lib/devices/deviceModel";
 import type { DeviceShape } from "@/types/libraryHost";
@@ -26,13 +27,8 @@ export function DeviceRender({
 }) {
   const accent = useThemeAccent() ?? "#7b8cde";
   const reduceMotion = useReducedMotion() === true;
-  const hostRef = useRef<HTMLDivElement>(null);
-  const sceneRef = useRef<DeviceScene | null>(null);
   const percentRef = useRef(syncPercent);
   const connectedRef = useRef(connected);
-  const [failed, setFailed] = useState(
-    () => typeof WebGL2RenderingContext === "undefined",
-  );
 
   // The device list reloads often, with equal shapes.
   const shapeKey = JSON.stringify(shape);
@@ -41,52 +37,32 @@ export function DeviceRender({
     [shapeKey],
   );
 
-  useEffect(() => {
-    percentRef.current = syncPercent;
-    sceneRef.current?.setSyncPercent(syncPercent);
-  }, [syncPercent]);
-
-  useEffect(() => {
-    connectedRef.current = connected;
-    sceneRef.current?.setAwake(connected);
-  }, [connected]);
-
-  useEffect(() => {
-    const host = hostRef.current;
-    if (!host || typeof WebGL2RenderingContext === "undefined") return;
-    setFailed(false);
-    let cancelled = false;
-    const drop = () => {
-      sceneRef.current?.dispose();
-      sceneRef.current = null;
-    };
-    const fail = () => {
-      drop();
-      setFailed(true);
-    };
-    // three.js is large, and only a device's page needs it.
-    import("./deviceScene")
-      .then(({ mountDeviceScene }) => {
-        if (cancelled) return;
-        sceneRef.current = mountDeviceScene(host, {
+  const { hostRef, sceneRef, failed } = useScene3d<DeviceScene>(
+    useCallback(
+      async (host, onLost) => {
+        const { mountDeviceScene } = await import("./deviceScene");
+        return mountDeviceScene(host, {
           model,
           accent,
           reduceMotion,
           syncPercent: percentRef.current,
           awake: connectedRef.current,
-          onLost: fail,
+          onLost,
         });
-        if (!sceneRef.current) fail();
-      })
-      .catch((error: unknown) => {
-        console.error("Couldn't draw the device:", error);
-        if (!cancelled) fail();
-      });
-    return () => {
-      cancelled = true;
-      drop();
-    };
-  }, [model, accent, reduceMotion]);
+      },
+      [model, accent, reduceMotion],
+    ),
+  );
+
+  useEffect(() => {
+    percentRef.current = syncPercent;
+    sceneRef.current?.setSyncPercent(syncPercent);
+  }, [syncPercent, sceneRef]);
+
+  useEffect(() => {
+    connectedRef.current = connected;
+    sceneRef.current?.setAwake(connected);
+  }, [connected, sceneRef]);
 
   return (
     <div className="device-render" ref={hostRef}>

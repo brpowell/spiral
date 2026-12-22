@@ -8,6 +8,7 @@ import {
   burnStepText,
   burnSpeedLabel,
   burnTitleNotes,
+  discWritten,
 } from "./cdBurnText";
 import type { CdBurnErrorCode, CdBurnState } from "@/types/cdBurn";
 
@@ -87,6 +88,17 @@ describe("burn progress", () => {
     expect(text({ secondsLeft: 95 })).toBe("Writing tracks, about 2m left");
     expect(text({ secondsLeft: 42 })).toBe("Writing tracks, about 50s left");
     expect(text({ secondsLeft: null })).toBe("Writing tracks…");
+  });
+
+  it("knows how much of the disc is written", () => {
+    const written = (change: Parameters<typeof burnState>[0]) =>
+      discWritten(burnState(change));
+    expect(written({ phase: { name: "preparingAudio" } })).toBe(0);
+    expect(written({ phase: { name: "leadIn" } })).toBe(0);
+    expect(written({ progress: 0.4 })).toBe(0.4);
+    expect(written({ progress: 0.4, pass: "test" })).toBe(0);
+    expect(written({ phase: { name: "finishing" }, progress: null })).toBe(1);
+    expect(written({ phase: { name: "verifying" }, progress: 0.1 })).toBe(1);
   });
 
   it("names speeds as drives do", () => {

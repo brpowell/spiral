@@ -110,6 +110,21 @@ export function burnStepProgress(burn: CdBurnState): number | null {
   return step === "starting" || step === "finalizing" ? null : burn.progress;
 }
 
+/** How much of the disc is written, from 0 to 1. A test burn writes nothing. */
+export function discWritten(burn: CdBurnState): number {
+  if (burn.pass === "test") return 0;
+  switch (burnStep(burn)) {
+    case "tracks":
+      return burn.progress ?? 0;
+    case "finalizing":
+    case "verifying":
+    case "comparing":
+      return 1;
+    default:
+      return 0;
+  }
+}
+
 /** Counting single seconds promises more than the estimate can hold. */
 function roughTime(seconds: number): string {
   return formatDurationNatural(

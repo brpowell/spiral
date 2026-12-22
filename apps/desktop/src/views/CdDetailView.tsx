@@ -3,6 +3,7 @@ import { CdBurnButton } from "@/components/cd/CdBurnButton/CdBurnButton";
 import { CdBurnAlerts } from "@/components/cd/CdBurnAlerts/CdBurnAlerts";
 import { CdBurnStorageBar } from "@/components/cd/CdBurnStorageBar/CdBurnStorageBar";
 import { CdBurnTrackList } from "@/components/cd/CdBurnTrackList/CdBurnTrackList";
+import { CdRender } from "@/components/cd/CdRender/CdRender";
 import { DetailArtistLink } from "@/components/DetailArtistLink/DetailArtistLink";
 import { EntityArt } from "@/components/EntityArt/EntityArt";
 import { Alert } from "@/components/common/Alert/Alert";
@@ -391,6 +392,14 @@ export function CdDetailView({ driveId, albums, artists }: CdDetailViewProps) {
     ? t("library:cd.import.toLibrary")
     : t("library:cd.import.tracks", { count: checkedCount });
 
+  const heroArt = (
+    <EntityArt
+      artPath={heroArtPath}
+      alt={title}
+      className="album-art--hero cd-detail__art"
+    />
+  );
+
   return (
     <div className="cd-detail detail-view">
       <div className="detail-view__body" ref={scrollRef}>
@@ -410,11 +419,15 @@ export function CdDetailView({ driveId, albums, artists }: CdDetailViewProps) {
           ) : null}
 
           <section className="cd-detail__hero">
-            <EntityArt
-              artPath={heroArtPath}
-              alt={title}
-              className="album-art--hero cd-detail__art"
-            />
+            {isBlank || burn ? (
+              <CdRender
+                burn={burn}
+                className="cd-detail__art cd-detail__disc"
+                fallback={heroArt}
+              />
+            ) : (
+              heroArt
+            )}
             <div className="cd-detail__meta">
               <h1 className="cd-detail__title">{title}</h1>
               {artistLine ? (
