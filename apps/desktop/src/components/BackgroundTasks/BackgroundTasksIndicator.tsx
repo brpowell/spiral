@@ -44,6 +44,12 @@ function progressPercentLabel(task: BackgroundTask): string | null {
   return `${pct}%`;
 }
 
+/** How far along the current stage is, while there's a way to tell. */
+function stagePercentLabel(task: BackgroundTask): string | null {
+  const stage = task.stages?.find(({ done }) => done > 0 && done < 1);
+  return stage ? `${Math.floor(stage.done * 100)}%` : null;
+}
+
 function TaskStatusIcon({ status }: { status: BackgroundTask["status"] }) {
   if (status === "running") {
     return <span className="background-tasks__spinner" aria-hidden />;
@@ -203,6 +209,8 @@ function BackgroundTaskItem({ task }: { task: BackgroundTask }) {
         ? burnCancelling
         : Boolean(task.cancelRequested);
 
+  const stagePercent = cancelRequested ? null : stagePercentLabel(task);
+
   const handleCancel = () => {
     if (task.key === "cd-import") {
       requestCancelImport();
@@ -273,9 +281,16 @@ function BackgroundTaskItem({ task }: { task: BackgroundTask }) {
               .join(" ")}
           >
             {meta ? (
-              <span className="background-tasks__meta" title={meta}>
-                {meta}
-              </span>
+              <div className="background-tasks__meta-row">
+                <span className="background-tasks__meta" title={meta}>
+                  {meta}
+                </span>
+                {stagePercent ? (
+                  <span className="background-tasks__percent">
+                    {stagePercent}
+                  </span>
+                ) : null}
+              </div>
             ) : null}
             {task.stages ? (
               <StagedProgressBar

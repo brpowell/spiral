@@ -177,6 +177,23 @@
   overflow: hidden;
 }
 
+.background-tasks__meta-row {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 0.6rem;
+  min-width: 0;
+}
+
+/* The current stage's progress, over the end of the bar. */
+.background-tasks__percent {
+  flex-shrink: 0;
+  font-size: 0.72rem;
+  line-height: 1.35;
+  color: var(--color-text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
 .background-tasks__progress {
   margin-top: 0.1rem;
 }
