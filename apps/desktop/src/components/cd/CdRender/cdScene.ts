@@ -14,6 +14,7 @@ import {
   mountTurntable,
   type Approach,
 } from "@/lib/scene3d/turntable";
+import { spinDown } from "./spinDown";
 
 export interface CdSceneState {
   /** It spins while the drive works on it. */
@@ -63,11 +64,10 @@ const PX = TEXTURE_SIZE / (OUTER * 2);
  * Burning is several times that, which would look no different.
  */
 const SPIN = 63;
-/** How fast it gets up to speed and brakes, in radians a second, each second. */
+/** How fast it gets up to speed, in radians a second, each second. */
 const SPIN_UP = 24;
-const BRAKE = 26;
-/** What it brakes from at least, so the last stretch to upright isn't a crawl. */
-const SLOWEST_BRAKE = 4;
+/** What it stops from at least, so the way round to upright isn't a crawl. */
+const SLOWEST_STOP = 4;
 /** How long the eye holds on to what passes, in seconds: it blurs the print. */
 const EXPOSURE = 0.03;
 const BLUR_SAMPLES = 48;
@@ -105,9 +105,9 @@ export function mountCdScene(
   let angle = 0;
   // Already at it when the page opens in the middle of a burn.
   let speed = spinning && !reduceMotion ? SPIN : 0;
-  /** While it brakes: how far it still turns, to stop upright, and how hard it brakes. */
-  let left = 0;
-  let braking = 0;
+  /** While it slows down: where that has it, and for how long it has been. */
+  let stopping: ReturnType<typeof spinDown> | null = null;
+  let stoppingFor = 0;
 
   const label = createCanvas();
   const texture = asTexture(label);
@@ -134,29 +134,21 @@ export function mountCdScene(
     }
     if (reduceMotion) return true;
     if (spinning) {
-      left = 0;
+      stopping = null;
       speed = Math.min(SPIN, speed + SPIN_UP * seconds);
       angle = (angle + speed * seconds) % FULL_TURN;
       return false;
     }
     if (speed === 0) return true;
-    if (left === 0) {
-      // As far as braking takes, and on round to upright.
-      speed = Math.max(speed, SLOWEST_BRAKE);
-      const stop = angle + speed ** 2 / (2 * BRAKE);
-      left = Math.ceil(stop / FULL_TURN) * FULL_TURN - angle;
-      braking = speed ** 2 / (2 * left);
+    if (!stopping) {
+      stopping = spinDown(angle, Math.max(speed, SLOWEST_STOP), SPIN);
+      stoppingFor = 0;
     }
-    speed = Math.sqrt(2 * braking * left);
-    const turned = Math.min(left, speed * seconds);
-    left -= turned;
-    angle = (angle + turned) % FULL_TURN;
-    if (left < 0.002) {
-      angle = 0;
-      speed = 0;
-      left = 0;
-    }
-    return speed === 0;
+    stoppingFor += seconds;
+    const at = stopping(stoppingFor);
+    ({ angle, speed } = at);
+    if (at.done) stopping = null;
+    return at.done;
   };
 
   const table = mountTurntable(host, {
