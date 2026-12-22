@@ -17,7 +17,7 @@
     "added_other": "{{count}} tracks added to {{playlist}}"
   },
   "cd": {
-    "added": "Added to CD",
+    "added": "Added to CD for burning",
     "addedDetail_one": "{{count}} track",
     "addedDetail_other": "{{count}} tracks"
   },

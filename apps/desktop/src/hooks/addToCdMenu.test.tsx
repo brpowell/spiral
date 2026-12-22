@@ -155,7 +155,7 @@ describe("Add to CD", () => {
     openMenu();
     fireEvent.click(screen.getByRole("menuitem", { name: "Add to CD" }));
     expect(shape()).toEqual([["1"]]);
-    expect(toast()).toEqual(["Added to CD", "One"]);
+    expect(toast()).toEqual(["Added to CD for burning", "One"]);
   });
 
   it("comes after Add to Playlist on the track menu", () => {
@@ -176,7 +176,7 @@ describe("Add to CD", () => {
     openMenu();
     fireEvent.click(screen.getByRole("menuitem", { name: "Add to CD" }));
     expect(shape()).toEqual([["1", "2"]]);
-    expect(toast()).toEqual(["Added to CD", "2 tracks"]);
+    expect(toast()).toEqual(["Added to CD for burning", "2 tracks"]);
     expect(useCdBurnListStore.getState().groups[0]).toMatchObject({
       kind: "album",
       title: "A",
@@ -190,7 +190,7 @@ describe("Add to CD", () => {
     openMenu();
     fireEvent.click(screen.getByRole("menuitem", { name: "Add to CD" }));
     expect(shape()).toEqual([["2", "1"]]);
-    expect(toast()).toEqual(["Added to CD", "2 tracks"]);
+    expect(toast()).toEqual(["Added to CD for burning", "2 tracks"]);
     expect(useCdBurnListStore.getState().groups[0]).toMatchObject({
       kind: "playlist",
       title: "Mix",
