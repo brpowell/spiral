@@ -131,6 +131,7 @@ function createCtx(): BackgroundTaskRunContext & {
     clearProgress: () => {
       progress.push({ current: -1, total: -1 });
     },
+    setStages: () => {},
     dismissSilently: () => {
       dismissedSilently = true;
     },

@@ -67,7 +67,7 @@ type BurnStep =
   | "comparing";
 
 /** The steps worth telling apart: the drive's own phases are finer. */
-function burnStep({ phase, progress }: CdBurnState): BurnStep {
+export function burnStep({ phase, progress }: CdBurnState): BurnStep {
   switch (phase.name) {
     case "calibrating":
     case "leadIn":
@@ -101,13 +101,6 @@ export function burnStepText(burn: CdBurnState): string {
     return t(`library:cd.burn.testPhase.${step}`);
   }
   return t(`library:cd.burn.phase.${step}`);
-}
-
-/** How far along the step is, from 0 to 1; null when it's short or unknown. */
-export function burnStepProgress(burn: CdBurnState): number | null {
-  if (burn.cancelling || burn.status === "needsDisc") return null;
-  const step = burnStep(burn);
-  return step === "starting" || step === "finalizing" ? null : burn.progress;
 }
 
 /** How much of the disc is written, from 0 to 1. A test burn writes nothing. */

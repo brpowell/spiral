@@ -55,7 +55,7 @@ import {
 } from "@/lib/import/import";
 import { libraryRefreshSettleOptions } from "@/lib/refreshLibraryMetadata";
 import { burnError, burnState } from "@/lib/cd/cdBurnTestState";
-import { showBurnStep } from "@/lib/cd/cdBurnToast";
+import { burnStepShower } from "@/lib/cd/cdBurnToast";
 import type { CdBurnState } from "@/types/cdBurn";
 import { ACTIVITY_LOG_DOMAINS } from "@/types/activityLog";
 import type { LyricsSearchCandidate } from "@/types/lyrics";
@@ -468,6 +468,18 @@ const BURN_TEST_STAGES: BurnStage[] = [
   },
 ];
 
+/** The options a burn that goes through these stages was started with. */
+function burnOptions(stages: BurnStage[]): BurnStage {
+  return {
+    testFirst: stages.some(
+      ({ pass, status }) => pass === "test" || status === "needsDisc",
+    ),
+    verifyAudio: stages.some(
+      ({ phase, progress }) => phase?.name === "verifying" && progress != null,
+    ),
+  };
+}
+
 /** Shows each stage long enough to read, then ends as `end` says. */
 function runBurnStages(
   { runInBackground, sleep }: ToastLabFireContext,
@@ -477,12 +489,13 @@ function runBurnStages(
   void runInBackground({
     key: "cd-burn",
     label: t("toasts:burn.running"),
-    progressDisplay: "bar",
     actions: [cdBurnShowAction()],
     run: async (ctx) => {
+      const showStep = burnStepShower(ctx);
+      const options = burnOptions(stages);
       for (const stage of stages) {
-        const burn = burnState(stage);
-        showBurnStep(ctx, burn);
+        const burn = burnState({ ...options, ...stage });
+        showStep(burn);
         await sleep(burn.status === "needsDisc" ? 5000 : 1800);
       }
       end(ctx);
@@ -545,15 +558,14 @@ function holdBurnStage(
   { runInBackground, dismissMs, sleep }: ToastLabFireContext,
   stage: BurnStage,
 ) {
-  const burn = burnState(stage);
+  const burn = burnState({ ...burnOptions([stage]), ...stage });
   const id = runInBackground({
     key: "cd-burn",
     label: t("toasts:burn.running"),
     cancellable: true,
-    progressDisplay: "bar",
     actions: [cdBurnShowAction()],
     run: async (ctx) => {
-      showBurnStep(ctx, burn);
+      burnStepShower(ctx)(burn);
       const isUp = () =>
         useBackgroundTasksStore.getState().tasks.some((task) => task.id === id);
       const end = dismissMs == null ? Infinity : Date.now() + dismissMs;

@@ -2,6 +2,7 @@ import { AnimatePresence, motion } from "framer-motion";
 import { createPortal } from "react-dom";
 import { Button } from "@/components/common/Button/Button";
 import { ProgressBar } from "@/components/common/ProgressBar/ProgressBar";
+import { StagedProgressBar } from "@/components/common/StagedProgressBar/StagedProgressBar";
 import {
   IconCancel,
   IconCheck,
@@ -186,6 +187,7 @@ function BackgroundTaskItem({ task }: { task: BackgroundTask }) {
   const burnCanCancel = useCdBurnStore((s) => s.burn?.canCancel ?? false);
   const isCdBurn = task.key === CD_BURN_TASK_KEY;
   const showProgressBar =
+    task.stages == null &&
     task.progressDisplay === "bar" &&
     task.progress != null &&
     task.progress.total > 1;
@@ -229,8 +231,9 @@ function BackgroundTaskItem({ task }: { task: BackgroundTask }) {
   const actionsPlacement = resolveActionsPlacement(task, actions);
   const hasBottomActions = actions.length > 0 && actionsPlacement === "bottom";
   const hasEndActions = actions.length > 0 && actionsPlacement === "end";
-  const hasFooter = Boolean(meta) || showProgressBar || hasBottomActions;
-  const actionsOnlyFooter = hasBottomActions && !meta && !showProgressBar;
+  const hasBar = showProgressBar || task.stages != null;
+  const hasFooter = Boolean(meta) || hasBar || hasBottomActions;
+  const actionsOnlyFooter = hasBottomActions && !meta && !hasBar;
 
   const onAction = (action: BackgroundTaskAction) => {
     if (action.dismissOnClick !== false) {
@@ -273,6 +276,13 @@ function BackgroundTaskItem({ task }: { task: BackgroundTask }) {
               <span className="background-tasks__meta" title={meta}>
                 {meta}
               </span>
+            ) : null}
+            {task.stages ? (
+              <StagedProgressBar
+                className="background-tasks__progress background-tasks__progress--staged"
+                label={task.label}
+                stages={task.stages}
+              />
             ) : null}
             {showProgressBar && task.progress ? (
               <ProgressBar

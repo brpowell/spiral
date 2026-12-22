@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import type { ProgressStage } from "@/components/common/StagedProgressBar/StagedProgressBar";
 import { isBackgroundTaskCancelledError } from "@/lib/activity/backgroundTaskCancel";
 import { isCdImportCancelledError } from "@/lib/cd/cdImport";
 import { t } from "@/lib/i18n/i18n";
@@ -38,6 +39,8 @@ export interface BackgroundTask {
   progress?: { current: number; total: number };
   /** Defaults to `text` (`current / total`). */
   progressDisplay?: BackgroundTaskProgressDisplay;
+  /** Every stage of the job, shown as one bar while it runs. Replaces `progress`. */
+  stages?: ProgressStage[];
   cancellable?: boolean;
   cancelRequested?: boolean;
   /** Confirmation / choice buttons (e.g. Update / What's New). */
@@ -70,6 +73,8 @@ export interface BackgroundTaskRunContext {
   clearDetail: () => void;
   setProgress: (current: number, total: number) => void;
   clearProgress: () => void;
+  /** For a job with stages known up front: one bar that stays up throughout. */
+  setStages: (stages: ProgressStage[]) => void;
   /** Remove the task when it completes instead of showing a success toast. */
   dismissSilently: () => void;
   /**
@@ -221,6 +226,8 @@ function createRunContext(
         tasks: patchTask(state.tasks, id, { progress: undefined }),
       }));
     },
+    setStages: (stages) =>
+      set((state) => ({ tasks: patchTask(state.tasks, id, { stages }) })),
     dismissSilently: () => {
       dismissSilently = true;
       settleAs = null;
@@ -314,6 +321,7 @@ export const useBackgroundTasksStore = create<BackgroundTasksState>(
                   actions,
                   actionsPlacement: settle.actionsPlacement,
                   progress: undefined,
+                  stages: undefined,
                   cancellable: undefined,
                   cancelRequested: undefined,
                 }),
@@ -330,6 +338,7 @@ export const useBackgroundTasksStore = create<BackgroundTasksState>(
               status: "success",
               actions: undefined,
               progress: undefined,
+              stages: undefined,
             }),
           }));
           scheduleAutoDismiss(get, id, SUCCESS_DISMISS_MS, "success");
@@ -342,6 +351,7 @@ export const useBackgroundTasksStore = create<BackgroundTasksState>(
                 detail: undefined,
                 actions: undefined,
                 progress: undefined,
+                stages: undefined,
               }),
             }));
             scheduleAutoDismiss(get, id, SUCCESS_DISMISS_MS, "cancelled");
@@ -356,6 +366,7 @@ export const useBackgroundTasksStore = create<BackgroundTasksState>(
                 detail: err.toastDetail,
                 actions: undefined,
                 progress: undefined,
+                stages: undefined,
               }),
             }));
             const resolvedDismissMs =
@@ -373,6 +384,7 @@ export const useBackgroundTasksStore = create<BackgroundTasksState>(
               detail: message,
               actions: undefined,
               progress: undefined,
+              stages: undefined,
             }),
           }));
         }

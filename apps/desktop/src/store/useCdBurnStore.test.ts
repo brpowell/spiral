@@ -134,7 +134,7 @@ describe("the toast", () => {
       expect(toast()).toMatchObject({
         label: "Burning CD",
         detail: "Writing tracks, about 2m left",
-        progress: { current: 75, total: 100 },
+        stages: [{ done: 1 }, { id: "burn", done: 0.75 }, { done: 0 }],
       }),
     );
     store().receive(
@@ -142,7 +142,11 @@ describe("the toast", () => {
     );
     expect(toast().label).toBe("Burning CD");
     expect(toast().detail).toBe("Finalizing the disc…");
-    expect(toast().progress).toBeUndefined();
+    expect(toast().stages).toMatchObject([
+      { done: 1 },
+      { done: 1 },
+      { id: "finish", waiting: true },
+    ]);
   });
 
   it("says why the disc is wanted back, which the CD page doesn't", async () => {
@@ -196,6 +200,7 @@ describe("the toast", () => {
       detail: "Album",
     });
     expect(toast().actions ?? []).toHaveLength(0);
+    expect(toast().stages).toBeUndefined();
     await vi.advanceTimersByTimeAsync(5000);
     expect(useBackgroundTasksStore.getState().tasks).toHaveLength(0);
   });

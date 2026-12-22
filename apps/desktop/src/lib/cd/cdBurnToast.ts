@@ -1,9 +1,6 @@
 import { BackgroundTaskCancelledError } from "@/lib/activity/backgroundTaskCancel";
-import {
-  burnErrorText,
-  burnStepProgress,
-  burnStepText,
-} from "@/lib/cd/cdBurnText";
+import { trackBurnStages } from "@/lib/cd/burnStages";
+import { burnErrorText, burnStepText } from "@/lib/cd/cdBurnText";
 import { t } from "@/lib/i18n/i18n";
 import {
   cdBurnFailedPayload,
@@ -19,8 +16,18 @@ import type { CdBurnState } from "@/types/cdBurn";
 
 export const CD_BURN_TASK_KEY = "cd-burn";
 
-/** Puts the step a burn is at on its toast. */
-export function showBurnStep(ctx: BackgroundTaskRunContext, burn: CdBurnState) {
+/** Puts each step of one burn on its toast. */
+export function burnStepShower(
+  ctx: BackgroundTaskRunContext,
+): (burn: CdBurnState) => void {
+  const stages = trackBurnStages();
+  return (burn) => {
+    showBurnText(ctx, burn);
+    ctx.setStages(stages(burn));
+  };
+}
+
+function showBurnText(ctx: BackgroundTaskRunContext, burn: CdBurnState) {
   if (burn.status === "needsDisc") {
     // The CD page has only Continue for it: the toast says why.
     ctx.setLabel(t("library:cd.burn.screen.needsDisc"));
@@ -35,19 +42,17 @@ export function showBurnStep(ctx: BackgroundTaskRunContext, burn: CdBurnState) {
     ctx.setLabel(t("toasts:burn.running"));
     ctx.setDetail(burnStepText(burn));
   }
-  const progress = burnStepProgress(burn);
-  if (progress == null) ctx.clearProgress();
-  else ctx.setProgress(Math.round(progress * 100), 100);
 }
 
 /** Resolves with the burn as it ended. */
 function followBurn(
   ctx: BackgroundTaskRunContext,
 ): Promise<CdBurnState | null> {
+  const showStep = burnStepShower(ctx);
   return new Promise((resolve) => {
     const follow = (burn: CdBurnState | null) => {
       if (burn && isBurnActive(burn)) {
-        showBurnStep(ctx, burn);
+        showStep(burn);
         return false;
       }
       resolve(burn);
@@ -68,7 +73,6 @@ export function showCdBurnToast(): void {
     key: CD_BURN_TASK_KEY,
     label: t("toasts:burn.running"),
     cancellable: true,
-    progressDisplay: "bar",
     actions: [cdBurnShowAction()],
     run: async (ctx) => {
       const ended = await followBurn(ctx);

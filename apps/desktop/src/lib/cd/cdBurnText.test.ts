@@ -4,7 +4,6 @@ import { burnError, burnState } from "./cdBurnTestState";
 import {
   burnErrorText,
   burnNeedsAttention,
-  burnStepProgress,
   burnStepText,
   burnSpeedLabel,
   burnTitleNotes,
@@ -71,17 +70,14 @@ describe("burn progress", () => {
     }
   });
 
-  it("groups the drive's short phases, without progress", () => {
-    const step = (name: CdBurnState["phase"]["name"]) => {
-      const burn = burnState({ phase: { name }, progress: 0.5 });
-      return [burnStepText(burn), burnStepProgress(burn)];
-    };
-    expect(step("preparingAudio")).toEqual(["Preparing the audio…", 0.5]);
-    expect(step("calibrating")).toEqual(["Starting the write…", null]);
-    expect(step("leadIn")).toEqual(["Starting the write…", null]);
-    expect(step("track")[1]).toBe(0.5);
-    expect(step("leadOut")).toEqual(["Finalizing the disc…", null]);
-    expect(step("finishing")).toEqual(["Finalizing the disc…", null]);
+  it("groups the drive's short phases", () => {
+    const step = (name: CdBurnState["phase"]["name"]) =>
+      text({ phase: { name } });
+    expect(step("preparingAudio")).toBe("Preparing the audio…");
+    expect(step("calibrating")).toBe("Starting the write…");
+    expect(step("leadIn")).toBe("Starting the write…");
+    expect(step("leadOut")).toBe("Finalizing the disc…");
+    expect(step("finishing")).toBe("Finalizing the disc…");
   });
 
   it("says the time left while writing tracks, rounded up", () => {
