@@ -14,6 +14,7 @@ import {
   mountTurntable,
   type Approach,
 } from "@/lib/scene3d/turntable";
+import { flick } from "./flick";
 import { spinDown } from "./spinDown";
 
 export interface CdSceneState {
@@ -21,6 +22,8 @@ export interface CdSceneState {
   spinning: boolean;
   /** How much of it the laser has written, from 0 to 1. */
   written: number;
+  /** Burned, and all is well. It whirls round once when it gets there. */
+  done: boolean;
 }
 
 /** What's printed on it. */
@@ -100,7 +103,7 @@ export function mountCdScene(
   const stage = stages.take();
   if (!stage) return null;
   const { materials } = stage;
-  let { spinning, written } = state;
+  let { spinning, written, done } = state;
   let shown = written;
   let angle = 0;
   // Already at it when the page opens in the middle of a burn.
@@ -108,6 +111,9 @@ export function mountCdScene(
   /** While it slows down: where that has it, and for how long it has been. */
   let stopping: ReturnType<typeof spinDown> | null = null;
   let stoppingFor = 0;
+  /** How long ago it was flicked, while it's still whirling. */
+  let flickedFor: number | null = null;
+  let whirl = 0;
 
   const label = createCanvas();
   const texture = asTexture(label);
@@ -125,7 +131,7 @@ export function mountCdScene(
   };
   setPrint(print);
 
-  const { object, disc, sheens } = buildCd(materials);
+  const { object, whirling, disc, sheens } = buildCd(materials);
 
   const animate = (_now: number, seconds: number, approach: Approach) => {
     if (shown !== written) {
@@ -133,13 +139,20 @@ export function mountCdScene(
       paint();
     }
     if (reduceMotion) return true;
+    if (flickedFor != null) {
+      flickedFor += seconds;
+      const at = flick(flickedFor);
+      whirl = at.angle;
+      if (at.done) flickedFor = null;
+    }
+    const facing = flickedFor == null;
     if (spinning) {
       stopping = null;
       speed = Math.min(SPIN, speed + SPIN_UP * seconds);
       angle = (angle + speed * seconds) % FULL_TURN;
       return false;
     }
-    if (speed === 0) return true;
+    if (speed === 0) return facing;
     if (!stopping) {
       stopping = spinDown(angle, Math.max(speed, SLOWEST_STOP), SPIN);
       stoppingFor = 0;
@@ -148,7 +161,7 @@ export function mountCdScene(
     const at = stopping(stoppingFor);
     ({ angle, speed } = at);
     if (at.done) stopping = null;
-    return at.done;
+    return at.done && facing;
   };
 
   const table = mountTurntable(host, {
@@ -160,9 +173,11 @@ export function mountCdScene(
     reduceMotion,
     animate,
     draw: ({ yaw, pitch }) => {
+      whirling.rotation.y = whirl;
       disc.rotation.z = -angle;
       materials.print.userData.blur.value = speed * EXPOSURE;
-      const swing = yaw * SHEEN_PER_YAW + pitch * SHEEN_PER_PITCH;
+      // Whole turns of the whirl leave the sheen, which has two halves, as it was.
+      const swing = (yaw + whirl) * SHEEN_PER_YAW + pitch * SHEEN_PER_PITCH;
       for (const sheen of sheens) sheen.rotation.z = swing;
     },
     onLost,
@@ -176,6 +191,12 @@ export function mountCdScene(
   return {
     update(next) {
       spinning = next.spinning;
+      if (next.done && !done) flickedFor = 0;
+      else if (!next.done) {
+        flickedFor = null;
+        whirl = 0;
+      }
+      done = next.done;
       // A new disc is clean at once; the laser's work is eased.
       if (next.written < shown || !table.isReady()) {
         shown = next.written;
@@ -272,8 +293,10 @@ function buildCd({
   edge,
 }: ReturnType<typeof createMaterials>) {
   const object = new Group();
+  const whirling = new Group();
   const disc = new Group();
-  object.add(disc);
+  object.add(whirling);
+  whirling.add(disc);
   const face = THICKNESS / 2;
   const ring = (material: MeshBasicMaterial, z: number, order: number) => {
     const mesh = new Mesh(new RingGeometry(HOLE, OUTER, 128, 1), material);
@@ -299,8 +322,8 @@ function buildCd({
     ring(sheen, face + 0.05, 2),
     ring(dataSheen, -face - 0.05, 2),
   ];
-  object.add(...sheens);
-  return { object, disc, sheens };
+  whirling.add(...sheens);
+  return { object, whirling, disc, sheens };
 }
 
 function createCanvas(): HTMLCanvasElement {

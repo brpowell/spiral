@@ -35,21 +35,45 @@ it("spins and fills up with the burn, without being drawn again", async () => {
   await drawn();
   expect(mountCdScene).toHaveBeenCalledWith(
     expect.anything(),
-    expect.objectContaining({ state: { spinning: false, written: 0 } }),
+    expect.objectContaining({
+      state: { spinning: false, written: 0, done: false },
+    }),
   );
   rerender(disc(burnState({ progress: 0.5 })));
   expect(scene.update).toHaveBeenLastCalledWith({
     spinning: true,
     written: 0.5,
+    done: false,
   });
   rerender(disc(burnState({ status: "needsDisc", pass: "test" })));
   expect(scene.update).toHaveBeenLastCalledWith({
     spinning: false,
     written: 0,
+    done: false,
   });
   expect(mountCdScene).toHaveBeenCalledTimes(1);
   unmount();
   expect(scene.dispose).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  ["passed", true],
+  ["failed", false],
+] as const)("celebrates only a good disc (%s)", async (trackList, done) => {
+  const { rerender } = render(disc(burnState()));
+  await drawn();
+  const verification = { trackList, cdText: trackList, audio: "skipped" };
+  rerender(
+    disc(
+      burnState({
+        status: "finished",
+        verification: verification as CdBurnState["verification"],
+      }),
+    ),
+  );
+  expect(scene.update).toHaveBeenLastCalledWith(
+    expect.objectContaining({ spinning: false, done }),
+  );
 });
 
 it("prints the disc's own type and size, and keeps them while it burns", async () => {

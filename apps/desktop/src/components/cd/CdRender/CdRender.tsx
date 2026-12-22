@@ -2,7 +2,7 @@ import { useReducedMotion } from "framer-motion";
 import { useCallback, useEffect, useRef, type ReactNode } from "react";
 import { useScene3d } from "@/hooks/useScene3d";
 import { useThemeAccent } from "@/hooks/useThemeAccent";
-import { discWritten } from "@/lib/cd/cdBurnText";
+import { burnNeedsAttention, discWritten } from "@/lib/cd/cdBurnText";
 import { discCapacity } from "@/lib/cd/cdDiscState";
 import { t } from "@/lib/i18n/i18n";
 import type { CdBurnState } from "@/types/cdBurn";
@@ -23,7 +23,7 @@ function discPrint(sectors: number | null, rewritable: boolean): CdPrint {
 /**
  * A 3D blank CD, with its type and size printed on it. While it burns it
  * spins, and the theme's accent spreads from the middle as far as the laser
- * has got. Dragging turns it, and it swings back when let go. Shows `fallback`
+ * has got. Once it's burned it whirls round. Dragging turns it, and it swings back when let go. Shows `fallback`
  * where WebGL isn't available.
  */
 export function CdRender({
@@ -45,7 +45,8 @@ export function CdRender({
   const reduceMotion = useReducedMotion() === true;
   const spinning = burn?.status === "running";
   const written = burn ? discWritten(burn) : 0;
-  const stateRef = useRef({ spinning, written });
+  const done = burn?.status === "finished" && !burnNeedsAttention(burn);
+  const stateRef = useRef({ spinning, written, done });
   const printRef = useRef(discPrint(capacitySectors, rewritable));
   const burning = burn != null;
 
@@ -66,9 +67,9 @@ export function CdRender({
   );
 
   useEffect(() => {
-    stateRef.current = { spinning, written };
+    stateRef.current = { spinning, written, done };
     sceneRef.current?.update(stateRef.current);
-  }, [spinning, written, sceneRef]);
+  }, [spinning, written, done, sceneRef]);
 
   useEffect(() => {
     // The disc doesn't change under a burn: keep what it said.
