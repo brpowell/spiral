@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { burnError, burnState } from "@/lib/cd/cdBurnTestState";
 import type { Track } from "@/types/track";
 
@@ -175,7 +175,9 @@ describe("the toast", () => {
     expect(useBackgroundTasksStore.getState().tasks).toHaveLength(0);
   });
 
-  it("ends as finished", async () => {
+  it("ends as finished, and goes away on its own", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
     store().receive(burnState());
     store().receive(
       burnState({
@@ -190,13 +192,12 @@ describe("the toast", () => {
     await settled();
     expect(toast()).toMatchObject({
       status: "success",
-      label: "CD burned",
+      label: "CD burned successfully!",
       detail: "Album",
     });
-    toast().actions?.[0].onClick();
-    await vi.waitFor(() =>
-      expect(useNavigationStore.getState().cdDriveId).toBe("disk6"),
-    );
+    expect(toast().actions ?? []).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(useBackgroundTasksStore.getState().tasks).toHaveLength(0);
   });
 
   it("stays on the drive's page when the drive gets a new id", () => {
@@ -223,6 +224,10 @@ describe("the toast", () => {
       status: "warning",
       detail: "The track names on the disc don't match the list.",
     });
+    toast().actions?.[0].onClick();
+    await vi.waitFor(() =>
+      expect(useNavigationStore.getState().cdDriveId).toBe("disk6"),
+    );
   });
 
   it("ends as failed, with the reason and the disc's fate", async () => {

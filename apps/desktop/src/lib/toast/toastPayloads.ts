@@ -693,24 +693,26 @@ export function cdBurnShowAction(): BackgroundTaskAction {
   };
 }
 
+/** Longer than a brief toast: a burn takes minutes, so nobody is watching for it. */
+const CD_BURNED_DISMISS_MS = 5000;
+
 export function cdBurnFinishedSettleOptions(
   burn: CdBurnState,
 ): BackgroundTaskSettleAsOptions {
-  const actions = [{ ...cdBurnShowAction(), dismissOnClick: true }];
   const problem = burnAttentionText(burn);
   if (problem != null) {
     return {
       status: "warning",
       label: t("toasts:burn.finishedUnsure"),
       detail: problem,
-      actions,
+      actions: [{ ...cdBurnShowAction(), dismissOnClick: true }],
     };
   }
   return {
     status: "success",
     label: t("toasts:burn.finished"),
     detail: burn.discTitle || undefined,
-    actions,
+    dismissMs: CD_BURNED_DISMISS_MS,
   };
 }
 
