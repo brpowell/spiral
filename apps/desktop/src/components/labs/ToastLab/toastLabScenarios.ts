@@ -61,9 +61,9 @@ import type { CdBurnState } from "@/types/cdBurn";
 import { ACTIVITY_LOG_DOMAINS } from "@/types/activityLog";
 import type { LyricsSearchCandidate } from "@/types/lyrics";
 import type { Track, TrackId } from "@/types/track";
-import type {
-  BackgroundTaskRunContext,
+import {
   useBackgroundTasksStore,
+  type BackgroundTaskRunContext,
 } from "@/store/useBackgroundTasksStore";
 import { useLyricsFetchStore } from "@/store/useLyricsFetchStore";
 import { usePlayerStore } from "@/store/usePlayerStore";
@@ -493,6 +493,104 @@ function runBurnStages(
   });
 }
 
+const HELD_BURN_STAGES: { id: string; label: string; stage: BurnStage }[] = [
+  {
+    id: "checking",
+    label: "Checking the drive",
+    stage: { phase: { name: "checking" }, progress: null },
+  },
+  {
+    id: "preparing",
+    label: "Preparing the audio",
+    stage: { phase: { name: "preparingAudio" }, progress: 0.5 },
+  },
+  {
+    id: "calibrating",
+    label: "Adjusting the laser",
+    stage: { phase: { name: "calibrating" }, progress: null },
+  },
+  ...(["burn", "test"] as const).flatMap((pass) => {
+    const prefix = pass === "test" ? "Test burn · " : "Writing · ";
+    return [
+      {
+        id: `${pass}-lead-in`,
+        label: `${prefix}start`,
+        stage: {
+          pass,
+          phase: { name: "leadIn" as const },
+          progress: 0,
+          secondsLeft: 200,
+        },
+      },
+      { id: `${pass}-track`, label: `${prefix}track`, stage: { pass } },
+      {
+        id: `${pass}-lead-out`,
+        label: `${prefix}end`,
+        stage: {
+          pass,
+          phase: { name: "leadOut" as const },
+          progress: 0.95,
+          secondsLeft: 10,
+        },
+      },
+      {
+        id: `${pass}-finishing`,
+        label: `${prefix}finishing`,
+        stage: {
+          pass,
+          phase: { name: "finishing" as const },
+          progress: null,
+        },
+      },
+    ];
+  }),
+  {
+    id: "needs-disc",
+    label: "Put the disc back in",
+    stage: { status: "needsDisc", progress: null },
+  },
+  {
+    id: "needs-disc-problem",
+    label: "Put the disc back in · not blank",
+    stage: BURN_TEST_STAGES[BURN_TEST_STAGES.length - 1],
+  },
+  {
+    id: "verifying",
+    label: "Checking the disc",
+    stage: { phase: { name: "verifying" }, progress: null },
+  },
+  {
+    id: "comparing",
+    label: "Comparing the audio",
+    stage: { phase: { name: "verifying" }, progress: 0.5 },
+  },
+  { id: "cancelling", label: "Cancelling", stage: { cancelling: true } },
+];
+
+/** Keeps one stage up until its Cancel, "Dismiss all" or the auto-dismiss. */
+function holdBurnStage(
+  { runInBackground, dismissMs, sleep }: ToastLabFireContext,
+  stage: BurnStage,
+) {
+  const burn = burnState(stage);
+  const id = runInBackground({
+    key: "cd-burn",
+    label: burnStepText(burn),
+    cancellable: true,
+    progressDisplay: "bar",
+    actions: [cdBurnShowAction()],
+    run: async (ctx) => {
+      showBurnStep(ctx, burn);
+      const isUp = () =>
+        useBackgroundTasksStore.getState().tasks.some((task) => task.id === id);
+      const end = dismissMs == null ? Infinity : Date.now() + dismissMs;
+      do await sleep(200);
+      while (isUp() && !ctx.isCancelRequested() && Date.now() < end);
+      ctx.dismissSilently();
+    },
+  });
+}
+
 const EXAMPLE_TRACK = { title: "Example Track Title" };
 const EXAMPLE_FOLDER = "Music";
 
@@ -709,6 +807,53 @@ export const TOAST_LAB_SCENARIOS: ToastLabScenario[] = [
       showToast({ ...updateBlockedByBurnPayload(), dismissMs });
     },
   },
+  // —— CD burning, one toast at a time ——
+  ...HELD_BURN_STAGES.map(({ id, label, stage }) => ({
+    id: `cd-burn-stage-${id}`,
+    group: "CD burning · single toasts",
+    buttonLabel: label,
+    source: "cdBurnToast.ts",
+    fire: (lab: ToastLabFireContext) => holdBurnStage(lab, stage),
+  })),
+  {
+    id: "cd-burn-single-finished",
+    group: "CD burning · single toasts",
+    buttonLabel: "Burned",
+    source: "cdBurnToast.ts",
+    fire: ({ showToast, dismissMs }) => {
+      const { label, ...options } = cdBurnFinishedSettleOptions(EXAMPLE_BURN);
+      showToast({ ...options, label: label ?? "", dismissMs });
+    },
+  },
+  {
+    id: "cd-burn-single-failed-disc-fine",
+    group: "CD burning · single toasts",
+    buttonLabel: "Failed · disc still fine",
+    source: "cdBurnToast.ts",
+    fire: ({ showErrorToast, dismissMs }) => {
+      showErrorToast(
+        cdBurnFailedPayload(burnError({ discSpoiled: false }), {
+          actions: [cdBurnShowAction()],
+          dismissMs,
+        }),
+      );
+    },
+  },
+  ...[true, false].map((spoiled) => ({
+    id: `cd-burn-single-cancelled-${spoiled ? "spoiled" : "fine"}`,
+    group: "CD burning · single toasts",
+    buttonLabel: spoiled ? "Cancelled · disc ruined" : "Cancelled · disc fine",
+    source: "cdBurnToast.ts",
+    fire: ({ showToast, dismissMs }: ToastLabFireContext) => {
+      showToast({
+        key: "cd-burn",
+        status: "cancelled",
+        label: t("toasts:burn.cancelled"),
+        detail: spoiled ? t("library:cd.burn.spoiled.other") : undefined,
+        dismissMs,
+      });
+    },
+  })),
   {
     id: "cd-disconnected",
     group: "Playback",
