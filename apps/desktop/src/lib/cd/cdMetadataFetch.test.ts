@@ -122,6 +122,7 @@ describe("startCdHeroArtFetch", () => {
       setProgress: vi.fn(),
       clearProgress: vi.fn(),
       setStages: vi.fn(),
+      setActions: vi.fn(),
       isCancelRequested: () => false,
     };
   }
@@ -246,6 +247,7 @@ describe("startCdMetadataFetch", () => {
       setProgress: vi.fn(),
       clearProgress: vi.fn(),
       setStages: vi.fn(),
+      setActions: vi.fn(),
       isCancelRequested: () => false,
     };
   }

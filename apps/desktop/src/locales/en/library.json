@@ -87,9 +87,9 @@
         "droppedPerformer": "The artist can't be written on a CD, or doesn't fit, so it's left out"
       },
       "screen": {
-        "needsDisc": "Put the disc back in",
-        "needsDiscBody": "The test burn went well. The drive pushed the disc out, and it's still blank. Put it back in, then continue.",
-        "needsDiscProblem": "That didn't work: {{problem}}",
+        "needsDisc": "Test burn succeeded",
+        "needsDiscBody": "Please put the disc back in to continue burning.",
+        "needsDiscNotBlank": "The disc you put back in isn't blank, try another.",
         "cancel": "Cancel",
         "cancelling": "Cancelling…",
         "continue": "Continue"

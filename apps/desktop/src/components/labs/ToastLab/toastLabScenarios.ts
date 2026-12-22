@@ -532,12 +532,12 @@ const HELD_BURN_STAGES: { id: string; label: string; stage: BurnStage }[] = [
   }),
   {
     id: "needs-disc",
-    label: "Put the disc back in",
+    label: "Test burn succeeded · disc out",
     stage: { status: "needsDisc", progress: null },
   },
   {
     id: "needs-disc-problem",
-    label: "Put the disc back in · not blank",
+    label: "Test burn succeeded · not blank",
     stage: BURN_TEST_STAGES[BURN_TEST_STAGES.length - 1],
   },
   {

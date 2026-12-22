@@ -69,6 +69,8 @@ export interface BackgroundTaskRunContext {
   clearProgress: () => void;
   /** For a job with stages known up front: one bar that stays up throughout. */
   setStages: (stages: ProgressStage[]) => void;
+  /** Replaces the buttons shown while the task runs. */
+  setActions: (actions: BackgroundTaskAction[]) => void;
   /** Remove the task when it completes instead of showing a success toast. */
   dismissSilently: () => void;
   /**
@@ -220,6 +222,8 @@ function createRunContext(
     },
     setStages: (stages) =>
       set((state) => ({ tasks: patchTask(state.tasks, id, { stages }) })),
+    setActions: (actions) =>
+      set((state) => ({ tasks: patchTask(state.tasks, id, { actions }) })),
     dismissSilently: () => {
       dismissSilently = true;
       settleAs = null;

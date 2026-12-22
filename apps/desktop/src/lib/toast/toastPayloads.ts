@@ -1,3 +1,4 @@
+import { ejectCdDisc } from "@/lib/tauri";
 import { t, type TranslationKey } from "@/lib/i18n/i18n";
 import { isMissingFileErrorDetail } from "@/lib/tracks/missingFileTrack";
 import { lyricsAmbiguousSettleOptions } from "@/lib/lyrics/lyricsFetchToastSettle";
@@ -689,6 +690,22 @@ export function cdBurnShowAction(): BackgroundTaskAction {
     onClick: () =>
       void import("@/store/useCdBurnStore").then(({ useCdBurnStore }) =>
         useCdBurnStore.getState().show(),
+      ),
+  };
+}
+
+/** Pushes out a disc that can't be burned, so another can go in. */
+export function cdBurnEjectAction(driveId: string): BackgroundTaskAction {
+  return {
+    id: "eject-burn",
+    label: t("toasts:burn.eject"),
+    variant: "secondary",
+    dismissOnClick: false,
+    // Not through the CD store, which would close the page of the burn. If it
+    // fails, the toast keeps asking.
+    onClick: () =>
+      void ejectCdDisc(driveId).catch((error: unknown) =>
+        console.error("Couldn't eject the disc:", error),
       ),
   };
 }

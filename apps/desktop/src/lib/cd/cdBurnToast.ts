@@ -3,6 +3,7 @@ import { trackBurnStages } from "@/lib/cd/burnStages";
 import { burnErrorText, burnStepText } from "@/lib/cd/cdBurnText";
 import { t } from "@/lib/i18n/i18n";
 import {
+  cdBurnEjectAction,
   cdBurnFailedPayload,
   cdBurnFinishedSettleOptions,
   cdBurnShowAction,
@@ -12,7 +13,7 @@ import {
   type BackgroundTaskRunContext,
 } from "@/store/useBackgroundTasksStore";
 import { isBurnActive, useCdBurnStore } from "@/store/useCdBurnStore";
-import type { CdBurnState } from "@/types/cdBurn";
+import type { CdBurnError, CdBurnState } from "@/types/cdBurn";
 
 export const CD_BURN_TASK_KEY = "cd-burn";
 
@@ -21,21 +22,41 @@ export function burnStepShower(
   ctx: BackgroundTaskRunContext,
 ): (burn: CdBurnState) => void {
   const stages = trackBurnStages();
+  let ejectable: string | null = null;
   return (burn) => {
     showBurnText(ctx, burn);
+    const wrongDiscIn = refusedDisc(burn) ? burn.driveId : null;
+    if (wrongDiscIn !== ejectable) {
+      ejectable = wrongDiscIn;
+      ctx.setActions([
+        ...(ejectable != null ? [cdBurnEjectAction(ejectable)] : []),
+        cdBurnShowAction(),
+      ]);
+    }
     ctx.setStages(stages(burn));
   };
+}
+
+/** Why the disc in the drive can't be burned after the test burn, if there is one. */
+function refusedDisc(burn: CdBurnState): CdBurnError | null {
+  if (burn.status !== "needsDisc") return null;
+  return burn.discProblem?.code === "noDisc" ? null : burn.discProblem;
+}
+
+function refusedDiscText(problem: CdBurnError): string {
+  return problem.code === "discNotBlank"
+    ? t("library:cd.burn.screen.needsDiscNotBlank")
+    : burnErrorText(problem);
 }
 
 function showBurnText(ctx: BackgroundTaskRunContext, burn: CdBurnState) {
   if (burn.status === "needsDisc") {
     // The CD page has only Continue for it: the toast says why.
+    const problem = refusedDisc(burn);
     ctx.setLabel(t("library:cd.burn.screen.needsDisc"));
     ctx.setDetail(
-      burn.discProblem
-        ? t("library:cd.burn.screen.needsDiscProblem", {
-            problem: burnErrorText(burn.discProblem),
-          })
+      problem
+        ? refusedDiscText(problem)
         : t("library:cd.burn.screen.needsDiscBody"),
     );
   } else {

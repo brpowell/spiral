@@ -30,7 +30,7 @@ use tauri::{AppHandle, Emitter};
 use super::audio::layout::{LayoutError, GROUP_GAP_FRAMES};
 use super::audio::{prepare_disc_audio, BurnGroup, BurnTrack, PrepareError, PreparedDisc};
 use super::writer::capabilities::DriveReport;
-use super::writer::error::{BurnError, BurnErrorCode, Position};
+use super::writer::error::{BurnError, BurnErrorCode, Position, RetryHint};
 use super::writer::events::{BurnEvent, BurnPhase, Downgrade};
 use super::writer::mode::{choose_mode, BurnMode};
 use super::writer::{minutes, sectors_needed, BurnOptions, BurnOutcome, BurnPlan};
@@ -53,6 +53,8 @@ const LOG_DOMAIN: &str = "cd";
 const REPORT_INTERVAL: Duration = Duration::from_millis(250);
 /// How long a disc that was just put in, or just burned, gets to become readable.
 const DISC_WAIT: Duration = Duration::from_secs(45);
+/// How often to look whether the disc is back.
+const DISC_POLL: Duration = Duration::from_millis(if cfg!(test) { 5 } else { 2000 });
 const READ_ATTEMPTS: u32 = 6;
 const READ_RETRY: Duration = Duration::from_secs(3);
 /// Puts every command sent to the drive in the activity log.
@@ -265,17 +267,15 @@ impl Handle {
         self.changed.notify_all();
     }
 
-    /// Blocks until the user says the disc is back. `false` if they cancelled.
-    fn wait_for_user(&self) -> bool {
-        let mut returned = lock(&self.disc_returned);
-        while !*returned && !self.is_cancelled() {
-            returned = self
-                .changed
-                .wait(returned)
-                .unwrap_or_else(PoisonError::into_inner);
-        }
-        *returned = false;
-        !self.is_cancelled()
+    /// Waits up to `limit` for the user to say the disc is back, or to cancel. Whether they said so.
+    fn wait_for_user(&self, limit: Duration) -> bool {
+        let (mut returned, _) = self
+            .changed
+            .wait_timeout_while(lock(&self.disc_returned), limit, |returned| {
+                !*returned && !self.is_cancelled()
+            })
+            .unwrap_or_else(PoisonError::into_inner);
+        std::mem::take(&mut *returned)
     }
 }
 
@@ -604,6 +604,10 @@ impl Job<'_> {
         }
         self.log_line(LogEvent::DiscEjected);
         loop {
+            // Nothing new can be learned from this disc until it has been taken out.
+            let refused = problem
+                .as_ref()
+                .is_some_and(|problem| problem.code != BurnErrorCode::NoDisc);
             self.handle.update(|state| {
                 state.status = BurnStatus::NeedsDisc;
                 state.can_cancel = true;
@@ -612,7 +616,7 @@ impl Job<'_> {
                 state.seconds_left = None;
                 true
             });
-            let returned = self.handle.wait_for_user();
+            let returned = self.wait_for_return(refused);
             self.handle.update(|state| {
                 state.status = BurnStatus::Running;
                 state.disc_problem = None;
@@ -632,25 +636,71 @@ impl Job<'_> {
         Ok(())
     }
 
+    /// Blocks until a disc is put in, or the user says there is one. `false` if they cancelled.
+    /// A `refused` disc has to come out first.
+    fn wait_for_return(&mut self, mut refused: bool) -> bool {
+        loop {
+            let told = self.handle.wait_for_user(DISC_POLL);
+            if self.handle.is_cancelled() {
+                return false;
+            }
+            if told {
+                return true;
+            }
+            let present = self.find_disc(Duration::ZERO).is_some();
+            if present && !refused {
+                // Pressing Continue at the same moment says nothing about a later disc.
+                self.handle.wait_for_user(Duration::ZERO);
+                return !self.handle.is_cancelled();
+            }
+            if !present && refused {
+                refused = false;
+                self.handle.update(|state| {
+                    state.disc_problem = None;
+                    true
+                });
+            }
+        }
+    }
+
     fn cancelled(&self) -> BurnError {
         early_failure(BurnErrorCode::Cancelled, "The burn was cancelled.")
     }
 
     /// Finds the drive with the disc back in, and makes sure it can be burned.
     fn take_disc(&mut self) -> Result<(), BurnError> {
-        let drive_id = self.find_disc().ok_or_else(|| {
-            early_failure(BurnErrorCode::NoDisc, "There is no disc in the drive.")
-        })?;
-        let report = self.burner.check(&drive_id)?;
-        BurnerCheck::new(&report)?;
-        self.move_to(drive_id);
-        Ok(())
+        let mut attempt = 1;
+        loop {
+            let drive_id = self.find_disc(DISC_WAIT).ok_or_else(|| {
+                early_failure(BurnErrorCode::NoDisc, "There is no disc in the drive.")
+            })?;
+            // Even if the disc is no good: it is ejected by this id.
+            self.move_to(drive_id);
+            let checked = self
+                .burner
+                .check(&self.drive_id)
+                .and_then(|report| BurnerCheck::new(&report));
+            match checked {
+                Ok(_) => return Ok(()),
+                // The system may still be looking at a disc that was only just put in.
+                Err(err)
+                    if err.retry != RetryHint::NewDisc
+                        && attempt < READ_ATTEMPTS
+                        && !self.handle.is_cancelled() =>
+                {
+                    log_debug(format!("The disc can't be checked yet: {err}"));
+                }
+                Err(err) => return Err(err),
+            }
+            attempt += 1;
+            self.burner.pause(READ_RETRY);
+        }
     }
 
-    fn find_disc(&mut self) -> Option<String> {
+    fn find_disc(&mut self, limit: Duration) -> Option<String> {
         let name = self.handle.snapshot().drive_name;
         self.burner
-            .find_disc(&self.drive_id, &name, DISC_WAIT, &self.handle.cancel)
+            .find_disc(&self.drive_id, &name, limit, &self.handle.cancel)
     }
 
     /// Reads the finished disc back. The disc is burned by now, so nothing in here fails the job,
@@ -695,7 +745,7 @@ impl Job<'_> {
             if self.handle.is_cancelled() {
                 return None;
             }
-            let drive_id = self.find_disc()?;
+            let drive_id = self.find_disc(DISC_WAIT)?;
             self.move_to(drive_id);
             match self.burner.read_disc(&self.drive_id) {
                 Ok(Some(disc)) if disc.state == CdDiscState::Audio => return Some(disc),

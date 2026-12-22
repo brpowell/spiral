@@ -122,7 +122,8 @@
     "cdTrackDamaged": "{{title}} couldn't be imported: the disc might be damaged, try cleaning it."
   },
   "burn": {
-    "show": "Show",
+    "show": "View CD",
+    "eject": "Eject",
     "running": "Burning CD",
     "finished": "CD burned successfully!",
     "finishedUnsure": "CD burned, but check it",

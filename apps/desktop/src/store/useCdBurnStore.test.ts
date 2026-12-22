@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { burnError, burnState } from "@/lib/cd/cdBurnTestState";
+import type { CdBurnState } from "@/types/cdBurn";
 import type { Track } from "@/types/track";
 
 const tauri = vi.hoisted(() => ({
@@ -154,8 +155,8 @@ describe("the toast", () => {
     store().receive(burnState({ status: "needsDisc", pass: "test" }));
     await vi.waitFor(() =>
       expect(toast()).toMatchObject({
-        label: "Put the disc back in",
-        detail: expect.stringContaining("Put it back in, then continue"),
+        label: "Test burn succeeded",
+        detail: "Please put the disc back in to continue burning.",
       }),
     );
     store().receive(burnState());
@@ -164,6 +165,47 @@ describe("the toast", () => {
         label: "Burning CD",
         detail: "Writing tracks, about 2m left",
       }),
+    );
+  });
+
+  it("offers to eject a disc that isn't blank, until it is out", async () => {
+    const buttons = () => toast().actions?.map((action) => action.label);
+    const needsDisc = (discProblem: CdBurnState["discProblem"]) =>
+      store().receive(
+        burnState({
+          status: "needsDisc",
+          pass: "test",
+          driveId: "disk7",
+          discProblem,
+        }),
+      );
+    needsDisc(burnError({ code: "discNotBlank", discSpoiled: false }));
+    await vi.waitFor(() =>
+      expect(toast()).toMatchObject({
+        label: "Test burn succeeded",
+        detail: "The disc you put back in isn't blank, try another.",
+      }),
+    );
+    expect(buttons()).toEqual(["Eject", "View CD"]);
+    const invoke = vi.fn(async () => {});
+    vi.stubGlobal("__TAURI_INTERNALS__", { invoke });
+    toast().actions?.[0].onClick();
+    vi.stubGlobal("__TAURI_INTERNALS__", undefined);
+    expect(invoke).toHaveBeenCalledWith(
+      "eject_cd_disc",
+      { driveId: "disk7" },
+      undefined,
+    );
+
+    needsDisc(null);
+    await vi.waitFor(() => expect(buttons()).toEqual(["View CD"]));
+    expect(toast().detail).toBe(
+      "Please put the disc back in to continue burning.",
+    );
+    needsDisc(burnError({ code: "noDisc", discSpoiled: false }));
+    expect(buttons()).toEqual(["View CD"]);
+    expect(toast().detail).toBe(
+      "Please put the disc back in to continue burning.",
     );
   });
 

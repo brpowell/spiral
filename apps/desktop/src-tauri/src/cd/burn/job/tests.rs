@@ -457,6 +457,27 @@ fn an_ejected_test_disc_is_waited_for() {
 }
 
 #[test]
+fn the_burn_goes_on_by_itself_once_the_right_disc_is_in() {
+    let mut setup = Setup::faulty(Fault::BelievesTestBurn);
+    setup.request.test_first = true;
+    let done = setup.run_with(|world, _, prompt| {
+        // A used disc goes in, comes out, and then the blank one goes in. Nobody presses anything.
+        let mut world = lock(world);
+        world.loaded = prompt != 1;
+        world.config.disc_status = Some(if prompt == 0 { 0x0E } else { 0 });
+    });
+    assert_eq!(done.verification(), ALL_PASSED);
+    assert_eq!(setup.burns(), [false, true]);
+    let problems: Vec<_> = done
+        .reports
+        .iter()
+        .filter(|state| state.status == BurnStatus::NeedsDisc)
+        .map(|state| state.disc_problem.as_ref().map(|problem| problem.code))
+        .collect();
+    assert_eq!(problems, [None, Some(BurnErrorCode::DiscNotBlank), None]);
+}
+
+#[test]
 fn a_burn_can_be_given_up_while_the_disc_is_out() {
     let mut setup = Setup::faulty(Fault::BelievesTestBurn);
     setup.request.test_first = true;
