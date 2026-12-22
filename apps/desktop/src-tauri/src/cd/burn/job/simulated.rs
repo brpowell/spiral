@@ -16,9 +16,7 @@ use crate::cd::burn::writer::events::{BurnEvent, BurnPhase};
 use crate::cd::burn::writer::fake::{FakeClock, FakeConfig, FakeDrive, Fault, Recording};
 use crate::cd::burn::writer::{burn_with_clock, check_drive, BurnOptions, BurnPlan};
 use crate::cd::platform::cd_text_packs::parse_cd_text_response;
-use crate::cd::types::{
-    CdDisc, CdDiscCdText, CdDiscState, CdDrive, CdTrack, CdTrackTitle, CdWriteCapabilities,
-};
+use crate::cd::types::{CdDisc, CdDiscCdText, CdDiscState, CdDrive, CdTrack, CdWriteCapabilities};
 
 pub const DRIVE_ID: &str = "simulated-cd";
 pub const DRIVE_NAME: &str = "Simulated CD Burner";
@@ -333,19 +331,7 @@ fn text_from_lead_in(lead_in: &[u8]) -> Option<CdDiscCdText> {
     let mut response = (packs.len() as u16 + 2).to_be_bytes().to_vec();
     response.extend([0, 0]);
     response.extend(packs);
-    let parsed = parse_cd_text_response(&response);
-    let mut track_titles: Vec<CdTrackTitle> = parsed
-        .track_titles
-        .into_iter()
-        .map(|(number, title)| CdTrackTitle { number, title })
-        .collect();
-    track_titles.sort_by_key(|track| track.number);
-    Some(CdDiscCdText {
-        drive_id: DRIVE_ID.to_string(),
-        album: parsed.album,
-        artist: parsed.artist,
-        track_titles,
-    })
+    parse_cd_text_response(&response).into_disc_text(DRIVE_ID)
 }
 
 /// The drive a developer build shows, once it has been plugged in.

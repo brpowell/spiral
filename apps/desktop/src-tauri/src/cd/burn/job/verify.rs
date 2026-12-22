@@ -112,8 +112,7 @@ pub fn check_track_list(disc: &CdDisc, expected: &[ExpectedTrack]) -> Check {
     }
 }
 
-/// Compares the titles and the album artist, the only text that is read back on every platform,
-/// with what the encoder said it would write.
+/// Compares the titles and the album artist with what the encoder said it would write.
 pub fn check_cd_text(
     read: Option<&CdDiscCdText>,
     album: &CdTextAlbum,
@@ -327,6 +326,7 @@ mod tests {
                     title: title.to_string(),
                 })
                 .collect(),
+            track_artists: Vec::new(),
         }
     }
 

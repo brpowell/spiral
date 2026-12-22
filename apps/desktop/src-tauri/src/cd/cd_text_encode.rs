@@ -948,6 +948,8 @@ mod tests {
             for (i, t) in album.tracks.iter().enumerate() {
                 let n = (i + 1) as u32;
                 assert_eq!(parsed.track_titles.get(&n), Some(&t.title), "track {n}");
+                let artist = Some(&t.performer).filter(|s| !s.is_empty());
+                assert_eq!(parsed.track_artists.get(&n), artist, "track {n}");
             }
         }
     }

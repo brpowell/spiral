@@ -2167,6 +2167,8 @@ function normalizeCdDiscCdText(raw: Record<string, unknown>): CdDiscCdText {
       number: entry.number as number,
       title: entry.title as string,
     })),
+    trackArtists:
+      (raw.trackArtists as CdDiscCdText["trackArtists"] | undefined) ?? [],
   };
 }
 

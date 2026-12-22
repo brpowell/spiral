@@ -3,12 +3,12 @@
 #![cfg(target_os = "macos")]
 #![allow(non_snake_case)]
 
+use crate::cd::types::ParsedCdText;
 use objc2::exception::catch;
 use objc2::rc::{autoreleasepool, Retained};
 use objc2::runtime::AnyObject;
 use objc2::{extern_class, extern_methods};
 use objc2_foundation::{NSArray, NSData, NSDictionary, NSObject, NSString};
-use std::collections::HashMap;
 use std::ffi::c_void;
 use std::panic::AssertUnwindSafe;
 
@@ -19,12 +19,6 @@ type DRDeviceRef = *mut c_void;
 #[repr(C)]
 struct DRSenseBuffer {
     bytes: [u8; 32],
-}
-
-pub struct CdTextData {
-    pub album: Option<String>,
-    pub artist: Option<String>,
-    pub track_titles: HashMap<u32, String>,
 }
 
 extern_class!(
@@ -104,44 +98,43 @@ fn release_device_ref(device: DRDeviceRef) {
     }
 }
 
-fn cdtext_from_block(block: &DRCDTextBlock) -> Option<CdTextData> {
+fn cdtext_from_block(block: &DRCDTextBlock) -> Option<ParsedCdText> {
     let track_dicts = block.trackDictionaries();
     if track_dicts.count() == 0 {
         return None;
     }
 
-    let mut album = None;
-    let mut artist = None;
-    let mut track_titles = HashMap::new();
-
-    let disc_dict = track_dicts.objectAtIndex(0);
-    if let Some(disc_dict) = disc_dict.downcast_ref::<NSDictionary>() {
-        album = dict_string(disc_dict, unsafe { DRCDTextTitleKey });
-        artist = dict_string(disc_dict, unsafe { DRCDTextPerformerKey });
-    }
-
-    for index in 1..track_dicts.count() {
+    let mut text = ParsedCdText::default();
+    for index in 0..track_dicts.count() {
         let track_dict = track_dicts.objectAtIndex(index);
         let Some(track_dict) = track_dict.downcast_ref::<NSDictionary>() else {
             continue;
         };
-        if let Some(title) = dict_string(track_dict, unsafe { DRCDTextTitleKey }) {
-            track_titles.insert(index as u32, title);
+        let title = dict_string(track_dict, unsafe { DRCDTextTitleKey });
+        let artist = dict_string(track_dict, unsafe { DRCDTextPerformerKey });
+        // The first one is about the disc itself.
+        if index == 0 {
+            (text.album, text.artist) = (title, artist);
+            continue;
         }
+        let number = index as u32;
+        text.track_titles.extend(title.map(|title| (number, title)));
+        text.track_artists
+            .extend(artist.map(|artist| (number, artist)));
     }
-
-    if album.is_none() && artist.is_none() && track_titles.is_empty() {
-        None
-    } else {
-        Some(CdTextData {
-            album,
-            artist,
-            track_titles,
-        })
-    }
+    (!text.is_empty()).then_some(text)
 }
 
-fn read_cdtext_inner(drive_id: &str) -> Option<CdTextData> {
+fn cdtext_from_packs(packs: &[u8]) -> Option<ParsedCdText> {
+    let blocks = DRCDTextBlock::arrayOfCDTextBlocksFromPacks(&NSData::with_bytes(packs))?;
+    if blocks.count() == 0 {
+        return None;
+    }
+    let block_obj = blocks.objectAtIndex(0);
+    cdtext_from_block(block_obj.downcast_ref::<DRCDTextBlock>()?)
+}
+
+fn read_cdtext_inner(drive_id: &str) -> Option<ParsedCdText> {
     autoreleasepool(|_| {
         let device = device_ref_for_bsd_name(drive_id)?;
         if !unsafe { DRDeviceIsValid(device) } {
@@ -165,19 +158,53 @@ fn read_cdtext_inner(drive_id: &str) -> Option<CdTextData> {
             return None;
         }
 
-        let packs = NSData::with_bytes(&buffer[..size as usize]);
-        let blocks = DRCDTextBlock::arrayOfCDTextBlocksFromPacks(&packs)?;
-        if blocks.count() == 0 {
-            return None;
-        }
-
-        let block_obj = blocks.objectAtIndex(0);
-        let block = block_obj.downcast_ref::<DRCDTextBlock>()?;
-        cdtext_from_block(block)
+        cdtext_from_packs(&buffer[..size as usize])
     })
 }
 
 /// Read CD-Text in-process via DiscRecording (no subprocess).
-pub fn read_cdtext(drive_id: &str) -> Option<CdTextData> {
+pub fn read_cdtext(drive_id: &str) -> Option<ParsedCdText> {
     catch_cdtext("read_cdtext", || read_cdtext_inner(drive_id)).flatten()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cd::cd_text_encode::{encode_cd_text, CdTextAlbum, CdTextTrack};
+
+    #[test]
+    fn reads_the_artists_of_a_mix_as_we_write_them() {
+        let artists = [
+            "Maroon 5",
+            "Bj\u{f6}rk",
+            "Bj\u{f6}rk",
+            "Bj\u{f6}rk",
+            "Gorillaz",
+        ];
+        let album = CdTextAlbum {
+            title: "Shop Mix".into(),
+            tracks: artists
+                .iter()
+                .map(|artist| CdTextTrack {
+                    title: "Song".into(),
+                    performer: artist.to_string(),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let packs = encode_cd_text(&album).unwrap().packs;
+        // As the drive answers: a length, two reserved bytes, then the packs.
+        let mut response = (packs.len() as u16 + 2).to_be_bytes().to_vec();
+        response.extend([0, 0]);
+        response.extend(packs);
+        let text = catch_cdtext("test", || autoreleasepool(|_| cdtext_from_packs(&response)))
+            .flatten()
+            .expect("CD-Text");
+        assert_eq!(text.album.as_deref(), Some("Shop Mix"));
+        assert_eq!(text.artist.filter(|artist| !artist.is_empty()), None);
+        for (artist, number) in artists.iter().zip(1..) {
+            assert_eq!(text.track_artists[&number], *artist, "track {number}");
+        }
+    }
 }

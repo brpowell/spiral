@@ -1,6 +1,7 @@
 //! Parse MMC CD-Text packs (Format = CDTEXT / READ TOC Format 5).
 //! Shared by Windows IOCTL and Linux SG_IO paths.
 
+use crate::cd::types::ParsedCdText;
 use std::collections::HashMap;
 
 const PACK_LEN: usize = 18;
@@ -9,20 +10,6 @@ const HEADER_LEN: usize = 4;
 
 const PACK_TITLE: u8 = 0x80;
 const PACK_PERFORMER: u8 = 0x81;
-
-#[derive(Debug, Default, Clone)]
-pub struct ParsedCdText {
-    pub album: Option<String>,
-    pub artist: Option<String>,
-    pub track_titles: HashMap<u32, String>,
-}
-
-impl ParsedCdText {
-    #[cfg(any(target_os = "windows", target_os = "linux", test))]
-    pub fn is_empty(&self) -> bool {
-        self.album.is_none() && self.artist.is_none() && self.track_titles.is_empty()
-    }
-}
 
 /// Parse a full CD-Text TOC response (Length + reserved + packs).
 pub fn parse_cd_text_response(raw: &[u8]) -> ParsedCdText {
@@ -46,7 +33,7 @@ fn parse_cd_text_packs(packs: &[u8]) -> ParsedCdText {
     }
 
     let mut titles: HashMap<u32, String> = HashMap::new();
-    let mut artist: Option<String> = None;
+    let mut performers: HashMap<u32, String> = HashMap::new();
 
     let mut buffer: Vec<u8> = Vec::new();
     let mut tab_buffer: Vec<u8> = Vec::new();
@@ -73,6 +60,7 @@ fn parse_cd_text_packs(packs: &[u8]) -> ParsedCdText {
 
         if prev_type != Some(pack_type) {
             buffer.clear();
+            tab_buffer.clear();
             prev_type = Some(pack_type);
         }
 
@@ -95,23 +83,17 @@ fn parse_cd_text_packs(packs: &[u8]) -> ParsedCdText {
                 }
                 decode_latin1(&tab_buffer)
             } else {
-                if !buffer.is_empty() {
-                    tab_buffer = buffer.clone();
-                }
+                tab_buffer.clone_from(&buffer);
                 decode_latin1(&buffer)
             };
 
             if !value.is_empty() {
-                match pack_type {
-                    PACK_TITLE => {
-                        titles.insert(u32::from(cur_track), value);
-                    }
-                    PACK_PERFORMER if cur_track == 0 => {
-                        // Disc-level only — matches macOS CdDiscCdText.
-                        artist = Some(value);
-                    }
-                    _ => {}
-                }
+                let texts = if pack_type == PACK_TITLE {
+                    &mut titles
+                } else {
+                    &mut performers
+                };
+                texts.insert(u32::from(cur_track), value);
             }
 
             buffer.clear();
@@ -120,16 +102,12 @@ fn parse_cd_text_packs(packs: &[u8]) -> ParsedCdText {
         }
     }
 
-    let album = titles.remove(&0).filter(|s| !s.is_empty());
-    let track_titles: HashMap<u32, String> = titles
-        .into_iter()
-        .filter(|(n, s)| *n >= 1 && !s.is_empty())
-        .collect();
-
+    // Number 0 is the disc itself.
     ParsedCdText {
-        album,
-        artist: artist.filter(|s| !s.is_empty()),
-        track_titles,
+        album: titles.remove(&0),
+        artist: performers.remove(&0),
+        track_titles: titles,
+        track_artists: performers,
     }
 }
 
@@ -181,6 +159,25 @@ mod tests {
             parsed.track_titles.get(&2).map(String::as_str),
             Some("Second")
         );
+    }
+
+    #[test]
+    fn parse_track_artists() {
+        // Track 2 repeats track 1's with a tab, track 3 has none, and track 4 repeats that.
+        let mut packs = Vec::new();
+        packs.extend_from_slice(&pack(PACK_TITLE, 0, 0, 0, &text12("Mix\0A\0B\0C\0D\0")));
+        packs.extend_from_slice(&pack(PACK_PERFORMER, 0, 1, 0, &text12("\0Zed\0\t\0\0\t\0")));
+
+        let parsed = parse_cd_text_packs(&packs);
+        assert_eq!(parsed.artist, None);
+        let text = parsed.into_disc_text("disk6").unwrap();
+        let artists: Vec<_> = text
+            .track_artists
+            .iter()
+            .map(|track| (track.number, track.artist.as_str()))
+            .collect();
+        assert_eq!(artists, [(1, "Zed"), (2, "Zed")]);
+        assert_eq!(text.track_titles.len(), 4);
     }
 
     #[test]

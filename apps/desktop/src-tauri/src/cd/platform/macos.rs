@@ -11,9 +11,8 @@ use super::session::{
 use crate::cd::burn::drive::query_drive;
 use crate::cd::gate::cd_burning_available;
 use crate::cd::types::{
-    CdDisc, CdDiscCdText, CdDiscState, CdDrive, CdTrackTitle, CdWriteCapabilities,
+    CdDisc, CdDiscCdText, CdDiscState, CdDrive, CdWriteCapabilities, ParsedCdText,
 };
-use std::collections::HashMap;
 use std::process::Command;
 use std::sync::Mutex;
 use std::thread;
@@ -219,32 +218,24 @@ fn decode_xml_entities(value: &str) -> String {
         .replace("&apos;", "'")
 }
 
-fn parse_cdtext(cdtext: &str) -> (Option<String>, Option<String>, HashMap<u32, String>) {
-    let mut album = None;
-    let mut artist = None;
-    let mut track_titles = HashMap::new();
-
-    if !cdtext.contains("<key>Tracks</key>") {
-        return (album, artist, track_titles);
-    }
-
-    let tracks_section = cdtext.split("<key>Tracks</key>").nth(1).unwrap_or("");
-    for (index, dict) in tracks_section.split("<dict>").enumerate().skip(1) {
+fn parse_cdtext(cdtext: &str) -> ParsedCdText {
+    let mut text = ParsedCdText::default();
+    let Some(tracks) = cdtext.split("<key>Tracks</key>").nth(1) else {
+        return text;
+    };
+    for (number, dict) in (0..).zip(tracks.split("<dict>").skip(1)) {
         let title = plist_string_value(dict, "DRCDTextTitleKey");
-        let performer = plist_string_value(dict, "DRCDTextPerformerKey");
-        if index == 1 {
-            album = title;
-            artist = performer;
+        let artist = plist_string_value(dict, "DRCDTextPerformerKey");
+        // The first one is about the disc itself.
+        if number == 0 {
+            (text.album, text.artist) = (title, artist);
             continue;
         }
-        if index >= 2 {
-            if let Some(title) = title {
-                track_titles.insert((index - 1) as u32, title);
-            }
-        }
+        text.track_titles.extend(title.map(|title| (number, title)));
+        text.track_artists
+            .extend(artist.map(|artist| (number, artist)));
     }
-
-    (album, artist, track_titles)
+    text
 }
 
 /// The drives DiscRecording lists, plus those it can't see because we are burning with them.
@@ -448,24 +439,13 @@ fn read_write_capabilities(drive_id: &str) -> Option<CdWriteCapabilities> {
     })
 }
 
-fn cdtext_tuple(
-    data: disc_recording::CdTextData,
-) -> (Option<String>, Option<String>, HashMap<u32, String>) {
-    (data.album, data.artist, data.track_titles)
-}
-
-fn read_cdtext_in_process(
-    drive_id: &str,
-) -> Option<(Option<String>, Option<String>, HashMap<u32, String>)> {
+fn read_cdtext_in_process(drive_id: &str) -> Option<ParsedCdText> {
     with_drive_lock(|| disc_recording::read_cdtext(drive_id))
         .ok()
         .flatten()
-        .map(cdtext_tuple)
 }
 
-fn read_cdtext_drutil(
-    drive_id: &str,
-) -> Option<(Option<String>, Option<String>, HashMap<u32, String>)> {
+fn read_cdtext_drutil(drive_id: &str) -> Option<ParsedCdText> {
     let drutil_drive = disc_recording::drutil_drive_number(drive_id)?;
     let cdtext = with_drive_lock(|| {
         run_command(
@@ -475,15 +455,10 @@ fn read_cdtext_drutil(
     })
     .ok()
     .and_then(|result| result.ok())?;
-    let parsed = parse_cdtext(&cdtext);
-    if parsed.0.is_none() && parsed.1.is_none() && parsed.2.is_empty() {
-        None
-    } else {
-        Some(parsed)
-    }
+    Some(parse_cdtext(&cdtext))
 }
 
-fn read_cdtext(drive_id: &str) -> Option<(Option<String>, Option<String>, HashMap<u32, String>)> {
+fn read_cdtext(drive_id: &str) -> Option<ParsedCdText> {
     read_cdtext_in_process(drive_id).or_else(|| read_cdtext_drutil(drive_id))
 }
 
@@ -495,26 +470,7 @@ pub fn get_disc_cdtext(drive_id: &str) -> Result<Option<CdDiscCdText>, String> {
 
     let _read_guard = begin_phase(drive_id, DriveSessionPhase::ReadingMetadata)?;
 
-    let Some((album, artist, track_titles_map)) = read_cdtext(drive_id) else {
-        return Ok(None);
-    };
-
-    if album.is_none() && artist.is_none() && track_titles_map.is_empty() {
-        return Ok(None);
-    }
-
-    let mut track_titles: Vec<CdTrackTitle> = track_titles_map
-        .into_iter()
-        .map(|(number, title)| CdTrackTitle { number, title })
-        .collect();
-    track_titles.sort_by_key(|track| track.number);
-
-    Ok(Some(CdDiscCdText {
-        drive_id: drive_id.to_string(),
-        album,
-        artist,
-        track_titles,
-    }))
+    Ok(read_cdtext(drive_id).and_then(|text| text.into_disc_text(drive_id)))
 }
 
 #[cfg(test)]
@@ -614,7 +570,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_cdtext_reads_album_artist_and_track_titles() {
+    fn parse_cdtext_reads_the_disc_and_its_tracks() {
         let cdtext = r#"<plist>
 <dict>
 <key>Tracks</key>
@@ -625,6 +581,7 @@ mod tests {
 </dict>
 <dict>
 <key>DRCDTextTitleKey</key><string>First Song</string>
+<key>DRCDTextPerformerKey</key><string>Guest</string>
 </dict>
 <dict>
 <key>DRCDTextTitleKey</key><string>Second Song</string>
@@ -632,10 +589,12 @@ mod tests {
 </array>
 </dict>
 </plist>"#;
-        let (album, artist, titles) = parse_cdtext(cdtext);
-        assert_eq!(album.as_deref(), Some("My Album"));
-        assert_eq!(artist.as_deref(), Some("My Artist"));
-        assert_eq!(titles.get(&1), Some(&"First Song".to_string()));
-        assert_eq!(titles.get(&2), Some(&"Second Song".to_string()));
+        let text = parse_cdtext(cdtext);
+        assert_eq!(text.album.as_deref(), Some("My Album"));
+        assert_eq!(text.artist.as_deref(), Some("My Artist"));
+        assert_eq!(text.track_titles[&1], "First Song");
+        assert_eq!(text.track_titles[&2], "Second Song");
+        assert_eq!(text.track_artists[&1], "Guest");
+        assert_eq!(text.track_artists.get(&2), None);
     }
 }

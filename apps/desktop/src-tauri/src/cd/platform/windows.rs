@@ -33,7 +33,7 @@ use super::session::{
     is_read_in_progress, mark_drive_read_success, prune_missing_drives, remove_drive,
     should_defer_user_disc_read, update_status_cache, DriveSessionPhase, PRESENCE_CACHE_TTL,
 };
-use crate::cd::types::{CdDisc, CdDiscCdText, CdDrive, CdTrackTitle};
+use crate::cd::types::{CdDisc, CdDiscCdText, CdDrive};
 
 use super::cd_text_packs::parse_cd_text_response;
 use super::disc_state::{blank_disc, mmc, BlankDisc, DiscContents};
@@ -720,24 +720,7 @@ pub fn get_disc_cdtext(drive_id: &str) -> Result<Option<CdDiscCdText>, String> {
         Ok(Err(_)) | Err(_) => return Ok(None),
     };
 
-    let parsed = parse_cd_text_response(&raw);
-    if parsed.is_empty() {
-        return Ok(None);
-    }
-
-    let mut track_titles: Vec<CdTrackTitle> = parsed
-        .track_titles
-        .into_iter()
-        .map(|(number, title)| CdTrackTitle { number, title })
-        .collect();
-    track_titles.sort_by_key(|track| track.number);
-
-    Ok(Some(CdDiscCdText {
-        drive_id,
-        album: parsed.album,
-        artist: parsed.artist,
-        track_titles,
-    }))
+    Ok(parse_cd_text_response(&raw).into_disc_text(drive_id))
 }
 
 pub fn is_optical_disc_volume(volume_path: &str) -> bool {
