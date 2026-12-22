@@ -1,6 +1,6 @@
 /** How many times it goes all the way round. */
-const TURNS = 6;
-const SECONDS = 3.6;
+const TURNS = 4;
+const SECONDS = 3;
 /** How long the finger pushes, as a share of it all. */
 const PUSH = 0.04;
 /** Higher is a harder flick, and a longer glide at the end. */
