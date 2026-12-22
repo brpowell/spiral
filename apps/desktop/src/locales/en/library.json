@@ -20,6 +20,7 @@
     "status": {
       "readingDisc": "Reading disc…",
       "noAudioCd": "No audio CD detected in this drive.",
+      "notAudioCd": "This disc couldn't be detected as an audio CD. It may hold other data, or a burn that didn't finish.",
       "couldNotReadTracks": "Could not read tracks from this disc.",
       "readingTrackTitles": "Reading track titles…",
       "emptyDisc": "No tracks on this disc."
@@ -61,7 +62,6 @@
         "trackAtOnce": "This drive can't burn gapless discs or CD-Text."
       },
       "empty": "Right-click a track, album, or playlist to add it to a CD for burning.",
-      "notWritable": "This disc can't be written. Insert a blank CD-R to burn your list.",
       "burning": "Burning…",
       "options": {
         "aria": "Burn options",
