@@ -132,16 +132,16 @@ describe("the toast", () => {
     expect(useBackgroundTasksStore.getState().tasks).toHaveLength(1);
     await vi.waitFor(() =>
       expect(toast()).toMatchObject({
-        label: "Writing track 2 of 3…",
-        detail: "About 2m left",
+        label: "Burning CD",
+        detail: "Writing tracks, about 2m left",
         progress: { current: 75, total: 100 },
       }),
     );
     store().receive(
       burnState({ phase: { name: "finishing" }, progress: null }),
     );
-    expect(toast().label).toBe("Finishing the disc…");
-    expect(toast().detail).toBeUndefined();
+    expect(toast().label).toBe("Burning CD");
+    expect(toast().detail).toBe("Finalizing the disc…");
     expect(toast().progress).toBeUndefined();
   });
 
@@ -155,7 +155,12 @@ describe("the toast", () => {
       }),
     );
     store().receive(burnState());
-    await vi.waitFor(() => expect(toast().detail).toBe("About 2m left"));
+    await vi.waitFor(() =>
+      expect(toast()).toMatchObject({
+        label: "Burning CD",
+        detail: "Writing tracks, about 2m left",
+      }),
+    );
   });
 
   it("picks up a burn that was running before the page was loaded", async () => {

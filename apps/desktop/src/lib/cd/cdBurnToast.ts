@@ -1,8 +1,8 @@
 import { BackgroundTaskCancelledError } from "@/lib/activity/backgroundTaskCancel";
 import {
   burnErrorText,
+  burnStepProgress,
   burnStepText,
-  burnTimeLeftText,
 } from "@/lib/cd/cdBurnText";
 import { t } from "@/lib/i18n/i18n";
 import {
@@ -21,9 +21,9 @@ export const CD_BURN_TASK_KEY = "cd-burn";
 
 /** Puts the step a burn is at on its toast. */
 export function showBurnStep(ctx: BackgroundTaskRunContext, burn: CdBurnState) {
-  ctx.setLabel(burnStepText(burn));
-  // The CD page has only Continue for it: the toast says why.
   if (burn.status === "needsDisc") {
+    // The CD page has only Continue for it: the toast says why.
+    ctx.setLabel(t("library:cd.burn.screen.needsDisc"));
     ctx.setDetail(
       burn.discProblem
         ? t("library:cd.burn.screen.needsDiscProblem", {
@@ -32,12 +32,12 @@ export function showBurnStep(ctx: BackgroundTaskRunContext, burn: CdBurnState) {
         : t("library:cd.burn.screen.needsDiscBody"),
     );
   } else {
-    const timeLeft = burnTimeLeftText(burn);
-    if (timeLeft) ctx.setDetail(timeLeft);
-    else ctx.clearDetail();
+    ctx.setLabel(t("toasts:burn.running"));
+    ctx.setDetail(burnStepText(burn));
   }
-  if (burn.progress == null) ctx.clearProgress();
-  else ctx.setProgress(Math.round(burn.progress * 100), 100);
+  const progress = burnStepProgress(burn);
+  if (progress == null) ctx.clearProgress();
+  else ctx.setProgress(Math.round(progress * 100), 100);
 }
 
 /** Resolves with the burn as it ended. */
@@ -66,7 +66,7 @@ export function showCdBurnToast(): void {
   if (!burn) return;
   useBackgroundTasksStore.getState().runInBackground({
     key: CD_BURN_TASK_KEY,
-    label: burnStepText(burn),
+    label: t("toasts:burn.running"),
     cancellable: true,
     progressDisplay: "bar",
     actions: [cdBurnShowAction()],

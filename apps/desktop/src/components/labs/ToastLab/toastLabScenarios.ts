@@ -55,7 +55,6 @@ import {
 } from "@/lib/import/import";
 import { libraryRefreshSettleOptions } from "@/lib/refreshLibraryMetadata";
 import { burnError, burnState } from "@/lib/cd/cdBurnTestState";
-import { burnStepText } from "@/lib/cd/cdBurnText";
 import { showBurnStep } from "@/lib/cd/cdBurnToast";
 import type { CdBurnState } from "@/types/cdBurn";
 import { ACTIVITY_LOG_DOMAINS } from "@/types/activityLog";
@@ -441,14 +440,12 @@ const BURN_START_STAGES: BurnStage[] = [
 ];
 
 const BURN_WRITE_STAGES: BurnStage[] = [
-  { phase: { name: "calibrating" }, progress: null },
   { phase: { name: "leadIn" }, progress: 0, secondsLeft: 200 },
   ...[1, 2, 3].map((number) => ({
     phase: { name: "track" as const, number, of: 3 },
     progress: number / 4,
     secondsLeft: 200 - number * 50,
   })),
-  { phase: { name: "leadOut" }, progress: 0.95, secondsLeft: 10 },
   { phase: { name: "finishing" }, progress: null },
 ];
 
@@ -479,7 +476,7 @@ function runBurnStages(
 ) {
   void runInBackground({
     key: "cd-burn",
-    label: burnStepText(burnState(stages[0])),
+    label: t("toasts:burn.running"),
     progressDisplay: "bar",
     actions: [cdBurnShowAction()],
     run: async (ctx) => {
@@ -504,43 +501,19 @@ const HELD_BURN_STAGES: { id: string; label: string; stage: BurnStage }[] = [
     label: "Preparing the audio",
     stage: { phase: { name: "preparingAudio" }, progress: 0.5 },
   },
-  {
-    id: "calibrating",
-    label: "Adjusting the laser",
-    stage: { phase: { name: "calibrating" }, progress: null },
-  },
   ...(["burn", "test"] as const).flatMap((pass) => {
     const prefix = pass === "test" ? "Test burn · " : "Writing · ";
     return [
       {
-        id: `${pass}-lead-in`,
-        label: `${prefix}start`,
-        stage: {
-          pass,
-          phase: { name: "leadIn" as const },
-          progress: 0,
-          secondsLeft: 200,
-        },
+        id: `${pass}-start`,
+        label: `${prefix}starting`,
+        stage: { pass, phase: { name: "leadIn" as const }, progress: 0 },
       },
-      { id: `${pass}-track`, label: `${prefix}track`, stage: { pass } },
+      { id: `${pass}-tracks`, label: `${prefix}tracks`, stage: { pass } },
       {
-        id: `${pass}-lead-out`,
-        label: `${prefix}end`,
-        stage: {
-          pass,
-          phase: { name: "leadOut" as const },
-          progress: 0.95,
-          secondsLeft: 10,
-        },
-      },
-      {
-        id: `${pass}-finishing`,
-        label: `${prefix}finishing`,
-        stage: {
-          pass,
-          phase: { name: "finishing" as const },
-          progress: null,
-        },
+        id: `${pass}-finalizing`,
+        label: `${prefix}finalizing`,
+        stage: { pass, phase: { name: "finishing" as const }, progress: null },
       },
     ];
   }),
@@ -575,7 +548,7 @@ function holdBurnStage(
   const burn = burnState(stage);
   const id = runInBackground({
     key: "cd-burn",
-    label: burnStepText(burn),
+    label: t("toasts:burn.running"),
     cancellable: true,
     progressDisplay: "bar",
     actions: [cdBurnShowAction()],

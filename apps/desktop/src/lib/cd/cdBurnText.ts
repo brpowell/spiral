@@ -4,8 +4,6 @@ import { formatDurationNatural, formatTime } from "@/lib/format/format";
 import type {
   CdBurnError,
   CdBurnErrorCode,
-  CdBurnPass,
-  CdBurnPhase,
   CdBurnState,
   CdBurnTextChange,
   CdBurnVerification,
@@ -59,47 +57,64 @@ export function burnErrorText(error: CdBurnError): string {
   return parts.join(" ");
 }
 
-export function burnPhaseText(
-  phase: CdBurnPhase,
-  pass: CdBurnPass,
-  progress: number | null = null,
-): string {
-  const { name } = phase;
-  if (name === "verifying" && progress != null) {
-    return t("library:cd.burn.phase.comparing");
+type BurnStep =
+  | "checking"
+  | "preparingAudio"
+  | "starting"
+  | "tracks"
+  | "finalizing"
+  | "verifying"
+  | "comparing";
+
+/** The steps worth telling apart: the drive's own phases are finer. */
+function burnStep({ phase, progress }: CdBurnState): BurnStep {
+  switch (phase.name) {
+    case "calibrating":
+    case "leadIn":
+      return "starting";
+    case "track":
+      return "tracks";
+    case "leadOut":
+    case "finishing":
+      return "finalizing";
+    case "verifying":
+      return progress == null ? "verifying" : "comparing";
+    default:
+      return phase.name;
   }
-  const values = { number: phase.number ?? 0, of: phase.of ?? 0 };
-  if (
-    pass === "test" &&
-    (name === "leadIn" ||
-      name === "track" ||
-      name === "leadOut" ||
-      name === "finishing")
-  ) {
-    return t(`library:cd.burn.testPhase.${name}`, values);
-  }
-  return t(`library:cd.burn.phase.${name}`, values);
 }
 
-/** The step a running burn is at. */
+/** What a running burn is doing. */
 export function burnStepText(burn: CdBurnState): string {
-  if (burn.status === "needsDisc") return t("library:cd.burn.screen.needsDisc");
   if (burn.cancelling) return t("library:cd.burn.screen.cancelling");
-  return burnPhaseText(burn.phase, burn.pass, burn.progress);
+  const step = burnStep(burn);
+  const testing = burn.pass === "test";
+  if (step === "tracks") {
+    const texts = testing ? "testPhase" : "phase";
+    return burn.secondsLeft == null
+      ? t(`library:cd.burn.${texts}.tracks`)
+      : t(`library:cd.burn.${texts}.tracksTimeLeft`, {
+          time: roughTime(burn.secondsLeft),
+        });
+  }
+  if (testing && (step === "starting" || step === "finalizing")) {
+    return t(`library:cd.burn.testPhase.${step}`);
+  }
+  return t(`library:cd.burn.phase.${step}`);
 }
 
-/** While the drive writes: how long it has to go. */
-export function burnTimeLeftText(burn: CdBurnState): string | null {
-  const writing = ["leadIn", "track", "leadOut"].includes(burn.phase.name);
-  if (!writing || burn.secondsLeft == null || burn.cancelling) return null;
-  // Counting single seconds promises more than the estimate can hold.
-  const seconds =
-    burn.secondsLeft < 60
-      ? Math.ceil(burn.secondsLeft / 10) * 10
-      : Math.ceil(burn.secondsLeft / 60) * 60;
-  return t("library:cd.burn.timeLeft", {
-    time: formatDurationNatural(seconds),
-  });
+/** How far along the step is, from 0 to 1; null when it's short or unknown. */
+export function burnStepProgress(burn: CdBurnState): number | null {
+  if (burn.cancelling || burn.status === "needsDisc") return null;
+  const step = burnStep(burn);
+  return step === "starting" || step === "finalizing" ? null : burn.progress;
+}
+
+/** Counting single seconds promises more than the estimate can hold. */
+function roughTime(seconds: number): string {
+  return formatDurationNatural(
+    seconds < 60 ? Math.ceil(seconds / 10) * 10 : Math.ceil(seconds / 60) * 60,
+  );
 }
 
 /** Whether everything that was checked on the finished disc is right. */

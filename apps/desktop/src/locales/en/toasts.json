@@ -123,6 +123,7 @@
   },
   "burn": {
     "show": "Show",
+    "running": "Burning CD",
     "finished": "CD burned",
     "finishedUnsure": "CD burned, but check it",
     "failed": "Couldn't burn the CD",

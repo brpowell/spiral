@@ -4,12 +4,12 @@ import { burnError, burnState } from "./cdBurnTestState";
 import {
   burnErrorText,
   burnNeedsAttention,
-  burnPhaseText,
+  burnStepProgress,
+  burnStepText,
   burnSpeedLabel,
-  burnTimeLeftText,
   burnTitleNotes,
 } from "./cdBurnText";
-import type { CdBurnErrorCode } from "@/types/cdBurn";
+import type { CdBurnErrorCode, CdBurnState } from "@/types/cdBurn";
 
 describe("burn errors", () => {
   it("say where it went wrong and what to do", () => {
@@ -57,19 +57,36 @@ describe("burn errors", () => {
 });
 
 describe("burn progress", () => {
+  const text = (change: Parameters<typeof burnState>[0]) =>
+    burnStepText(burnState(change));
+
   it("doesn't say writing while the laser is off", () => {
-    const phase = { name: "track", number: 2, of: 3 } as const;
-    expect(burnPhaseText(phase, "test")).toBe("Testing track 2 of 3…");
-    expect(burnPhaseText(phase, "burn")).toBe("Writing track 2 of 3…");
+    const track = { phase: { name: "track", number: 2, of: 3 } } as const;
+    expect(text({ ...track, pass: "burn" })).toMatch(/^Writing tracks/);
+    expect(text({ ...track, pass: "test" })).toMatch(/^Testing tracks/);
+    for (const name of ["calibrating", "leadIn", "leadOut", "finishing"]) {
+      const phase = { name } as CdBurnState["phase"];
+      expect(text({ phase, pass: "test" })).toMatch(/the test…$/);
+    }
   });
 
-  it("says the time left while writing, rounded up", () => {
-    const left = (change: Parameters<typeof burnState>[0]) =>
-      burnTimeLeftText(burnState(change));
-    expect(left({ secondsLeft: 95 })).toBe("About 2m left");
-    expect(left({ secondsLeft: 42 })).toBe("About 50s left");
-    expect(left({ secondsLeft: null })).toBeNull();
-    expect(left({ phase: { name: "verifying" }, secondsLeft: 30 })).toBeNull();
+  it("groups the drive's short phases, without progress", () => {
+    const step = (name: CdBurnState["phase"]["name"]) => {
+      const burn = burnState({ phase: { name }, progress: 0.5 });
+      return [burnStepText(burn), burnStepProgress(burn)];
+    };
+    expect(step("preparingAudio")).toEqual(["Preparing the audio…", 0.5]);
+    expect(step("calibrating")).toEqual(["Starting the write…", null]);
+    expect(step("leadIn")).toEqual(["Starting the write…", null]);
+    expect(step("track")[1]).toBe(0.5);
+    expect(step("leadOut")).toEqual(["Finalizing the disc…", null]);
+    expect(step("finishing")).toEqual(["Finalizing the disc…", null]);
+  });
+
+  it("says the time left while writing tracks, rounded up", () => {
+    expect(text({ secondsLeft: 95 })).toBe("Writing tracks, about 2m left");
+    expect(text({ secondsLeft: 42 })).toBe("Writing tracks, about 50s left");
+    expect(text({ secondsLeft: null })).toBe("Writing tracks…");
   });
 
   it("names speeds as drives do", () => {

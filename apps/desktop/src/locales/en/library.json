@@ -72,7 +72,6 @@
         "speedValue": "{{speed}}x"
       },
       "checkingDrive": "Checking the drive…",
-      "timeLeft": "About {{time}} left",
       "problem": {
         "tooManyTracks": "A CD holds up to 99 tracks. Remove some to continue burning.",
         "trackTooShort": "Track {{track}} is shorter than 4 seconds, the shortest a CD track can be. Remove it to continue burning."
@@ -94,19 +93,18 @@
       "phase": {
         "checking": "Checking the drive…",
         "preparingAudio": "Preparing the audio…",
-        "calibrating": "Adjusting the laser…",
-        "leadIn": "Writing the start of the disc…",
-        "track": "Writing track {{number}} of {{of}}…",
-        "leadOut": "Writing the end of the disc…",
-        "finishing": "Finishing the disc…",
+        "starting": "Starting the write…",
+        "tracks": "Writing tracks…",
+        "tracksTimeLeft": "Writing tracks, about {{time}} left",
+        "finalizing": "Finalizing the disc…",
         "verifying": "Checking the disc…",
         "comparing": "Comparing the audio…"
       },
       "testPhase": {
-        "leadIn": "Testing the start of the disc…",
-        "track": "Testing track {{number}} of {{of}}…",
-        "leadOut": "Testing the end of the disc…",
-        "finishing": "Finishing the test…"
+        "starting": "Starting the test…",
+        "tracks": "Testing tracks…",
+        "tracksTimeLeft": "Testing tracks, about {{time}} left",
+        "finalizing": "Finishing the test…"
       },
       "verification": {
         "trackList": {
