@@ -281,21 +281,15 @@ function BackgroundTaskItem({ task }: { task: BackgroundTask }) {
               .join(" ")}
           >
             {meta ? (
-              <div className="background-tasks__meta-row">
-                <span className="background-tasks__meta" title={meta}>
-                  {meta}
-                </span>
-                {stagePercent ? (
-                  <span className="background-tasks__percent">
-                    {stagePercent}
-                  </span>
-                ) : null}
-              </div>
+              <span className="background-tasks__meta" title={meta}>
+                {meta}
+              </span>
             ) : null}
             {task.stages ? (
               <StagedProgressBar
-                className="background-tasks__progress background-tasks__progress--staged"
+                className="background-tasks__progress"
                 label={task.label}
+                percent={stagePercent}
                 stages={task.stages}
               />
             ) : null}
