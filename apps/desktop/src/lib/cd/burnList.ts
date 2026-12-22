@@ -484,7 +484,7 @@ export function burnDowngrade(
 export interface BurnRowProgress {
   /** Still to be written, the one being written included. */
   pendingIds?: ReadonlySet<string>;
-  /** Being written, or next. */
+  /** Being written right now. */
   activeId: string | null;
   writtenIds?: ReadonlySet<string>;
 }
@@ -501,6 +501,7 @@ export function burnRowProgress(
   const none: BurnRowProgress = { activeId: null };
   if (rowIds.length !== burn.trackCount || rowIds.length === 0) return none;
   const all = new Set(rowIds);
+  const waiting: BurnRowProgress = { pendingIds: all, activeId: null };
   switch (burn.status) {
     case "failed":
     case "cancelled":
@@ -508,11 +509,12 @@ export function burnRowProgress(
     case "finished":
       return { activeId: null, writtenIds: all };
     case "needsDisc":
-      // The test burn is done; the real one starts from the top.
-      return { pendingIds: all, activeId: rowIds[0] };
+      return waiting;
     case "running":
       break;
   }
+  // A test burn writes nothing.
+  if (burn.pass === "test") return waiting;
   const { phase } = burn;
   switch (phase.name) {
     case "track": {
@@ -531,6 +533,6 @@ export function burnRowProgress(
     case "verifying":
       return { activeId: null, writtenIds: all };
     default:
-      return { pendingIds: all, activeId: rowIds[0] };
+      return waiting;
   }
 }

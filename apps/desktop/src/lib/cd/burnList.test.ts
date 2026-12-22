@@ -365,11 +365,17 @@ describe("a burn's progress on the rows", () => {
     });
   });
 
-  it("has every track to come before writing starts", () => {
-    expect(at({ phase: { name: "calibrating" } })).toEqual({
-      pendingIds: new Set(rows),
-      activeId: "a",
-    });
+  it("has every track waiting until one is really being written", () => {
+    for (const change of [
+      { phase: { name: "preparingAudio" } },
+      { phase: { name: "calibrating" } },
+      { phase: { name: "leadIn" } },
+      { pass: "test" },
+      { pass: "test", phase: { name: "finishing" } },
+      { status: "needsDisc", pass: "test" },
+    ] as const) {
+      expect(at(change)).toEqual({ pendingIds: new Set(rows), activeId: null });
+    }
   });
 
   it("has every track written once the disc is being finished, or is done", () => {

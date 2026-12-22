@@ -329,8 +329,7 @@ function TrackListRowComponent({
   const isCdImporting = cdImportingTrackIds?.has(track.id) ?? false;
   const isCdImportComplete = cdImportCompletedTrackIds?.has(track.id) ?? false;
   const isCdImportingEmphasized =
-    isCdImporting &&
-    (cdImportingActiveTrackId == null || track.id === cdImportingActiveTrackId);
+    isCdImporting && track.id === cdImportingActiveTrackId;
   const isCdList = cdDriveId != null && cdTracks != null;
   const isInteractive = isTrackInteractive(track) && (!readOnly || isCdList);
   const canPlay = isTrackInteractive(track) && !isCdImporting;
