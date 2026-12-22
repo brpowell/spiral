@@ -46,6 +46,7 @@ import {
   themeCreateFailedPayload,
   themeSaveFailedPayload,
   updateBlockedByBurnPayload,
+  updateNeedsRestartPayload,
   updaterCheckErrorPayload,
 } from "@/lib/toast/toastPayloads";
 import { ITEM_UPDATES_BULK_KEY } from "@/lib/items/itemRegistry";
@@ -790,6 +791,19 @@ export const TOAST_LAB_SCENARIOS: ToastLabScenario[] = [
     source: "useUpdaterStore.ts",
     fire: ({ showToast, dismissMs }) => {
       showToast({ ...updateBlockedByBurnPayload(), dismissMs });
+    },
+  },
+  {
+    id: "cd-burn-delays-restart",
+    group: "CD burning",
+    buttonLabel: "Burn · update waits for a restart",
+    source: "useUpdaterStore.ts",
+    fire: ({ showToast, dismissMs }) => {
+      showToast({
+        key: "updater-install",
+        ...updateNeedsRestartPayload(),
+        dismissMs,
+      });
     },
   },
   // —— CD burning, one toast at a time ——

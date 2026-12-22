@@ -776,6 +776,15 @@ export function updateBlockedByBurnPayload(): ToastPayload {
   };
 }
 
+/** The update is in, but Spiral couldn't restart into it because of a burn. */
+export function updateNeedsRestartPayload() {
+  return {
+    status: "info",
+    label: t("common:updates.needsRestart.label"),
+    detail: t("common:updates.needsRestart.detail"),
+  } as const;
+}
+
 // —— Devices ——
 
 /**

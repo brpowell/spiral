@@ -547,6 +547,27 @@ fn a_bad_track_is_named() {
 }
 
 #[test]
+fn a_damaged_file_never_reaches_the_drive() {
+    let mut setup = Setup::new();
+    setup.request.test_first = true;
+    let path = setup.folder.path().join("damaged.flac");
+    let whole = crate::cd::burn::audio::noise_flac(10);
+    std::fs::write(&path, &whole[..whole.len() * 2 / 5]).unwrap();
+    setup.request.groups[0][1] = RequestTrack {
+        path: path.clone(),
+        duration_seconds: Some(10.0),
+    };
+    let done = setup.run();
+    assert_eq!(done.error().code, BurnErrorCode::TrackUnreadable);
+    assert_eq!(done.error().track, Some(2));
+    assert!(!done.error().disc_spoiled);
+    assert!(setup.burns().is_empty(), "not even with the laser off");
+
+    std::fs::write(&path, &whole).unwrap();
+    assert_eq!(setup.run().verification(), ALL_PASSED);
+}
+
+#[test]
 fn the_ui_gets_the_state_in_its_own_terms() {
     let done = Setup::faulty(Fault::RejectCueSheet(1)).run();
     let json = serde_json::to_value(&done.state).unwrap();

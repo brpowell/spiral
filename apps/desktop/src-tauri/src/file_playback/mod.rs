@@ -2,6 +2,7 @@
 
 pub mod decoder;
 mod engine;
+mod intact;
 
 pub(crate) use engine::not_responding;
 

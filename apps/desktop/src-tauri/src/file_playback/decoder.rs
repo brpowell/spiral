@@ -18,12 +18,13 @@ use symphonia::core::codecs::{
     Decoder, DecoderOptions, CODEC_TYPE_AAC, CODEC_TYPE_NULL, CODEC_TYPE_OPUS,
 };
 use symphonia::core::errors::Error as SymphoniaError;
-use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo};
+use symphonia::core::formats::{FormatOptions, FormatReader, Packet, SeekMode, SeekTo};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
 use symphonia::core::units::Time;
 
+use super::intact::Tally;
 use crate::itunes_smpb;
 
 const OPUS_PCM_BUFFER_SAMPLES: usize = 5760 * 2;
@@ -83,10 +84,28 @@ pub struct StreamingDecoder {
     /// Bit depth of the source's PCM, or `None` for lossy codecs, whose decoded
     /// samples have no fixed depth. See [`StreamingDecoder::source_bits_per_sample`].
     source_bits_per_sample: Option<u32>,
+    /// What came out so far, for [`open_whole`](Self::open_whole). `None` for WAV, which doesn't
+    /// open unless it's all there.
+    tally: Option<Tally>,
 }
 
 impl StreamingDecoder {
     pub fn open(path: &Path) -> Result<Self, String> {
+        Self::open_with(path, true, false)
+    }
+
+    /// For a file that has to be all there: ask [`damage`](Self::damage) at its end. Never ends at
+    /// a length that's only a guess, as an MP3 without a length header can be longer than
+    /// Symphonia thinks.
+    pub fn open_whole(path: &Path) -> Result<Self, String> {
+        let source = Self::open_with(path, true, true)?;
+        if source.tally.as_ref().is_some_and(Tally::length_is_guessed) {
+            return Self::open_with(path, false, true);
+        }
+        Ok(source)
+    }
+
+    fn open_with(path: &Path, gapless: bool, tallied: bool) -> Result<Self, String> {
         if path
             .extension()
             .and_then(|value| value.to_str())
@@ -95,7 +114,7 @@ impl StreamingDecoder {
             return Self::open_wav(path);
         }
 
-        Self::open_symphonia(path)
+        Self::open_symphonia(path, gapless, tallied)
     }
 
     fn open_wav(path: &Path) -> Result<Self, String> {
@@ -137,10 +156,11 @@ impl StreamingDecoder {
             aac_trim: None,
             read_error: None,
             source_bits_per_sample: Some(pcm.bits_per_sample),
+            tally: None,
         })
     }
 
-    fn open_symphonia(path: &Path) -> Result<Self, String> {
+    fn open_symphonia(path: &Path, gapless: bool, tallied: bool) -> Result<Self, String> {
         let label = path
             .file_name()
             .and_then(|name| name.to_str())
@@ -165,7 +185,7 @@ impl StreamingDecoder {
                 &hint,
                 mss,
                 &FormatOptions {
-                    enable_gapless: true,
+                    enable_gapless: gapless,
                     ..Default::default()
                 },
                 &MetadataOptions::default(),
@@ -205,6 +225,21 @@ impl StreamingDecoder {
         } else {
             track.codec_params.bits_per_sample
         };
+        let ticks_per_second = track
+            .codec_params
+            .time_base
+            .map_or(f64::from(sample_rate), |base| {
+                f64::from(base.denom) / f64::from(base.numer)
+            });
+        let tally = tallied.then(|| {
+            Tally::new(
+                path,
+                codec,
+                ticks_per_second,
+                !is_lossy_codec(codec),
+                n_frames,
+            )
+        });
         let codec_params = track.codec_params.clone();
         let channel_layout = track.codec_params.channels;
 
@@ -285,6 +320,7 @@ impl StreamingDecoder {
             aac_trim,
             read_error: None,
             source_bits_per_sample,
+            tally,
         })
     }
 
@@ -474,6 +510,14 @@ impl StreamingDecoder {
         self.read_error.take()
     }
 
+    /// What's missing from a file that was opened with [`open_whole`](Self::open_whole) and has
+    /// been decoded to its end, if anything: see [`intact`](super::intact). `recorded_seconds` is how long the library says it is.
+    pub fn damage(&self, recorded_seconds: Option<f64>) -> Option<String> {
+        self.tally
+            .as_ref()?
+            .damage(self.aac_content_exhausted(), recorded_seconds)
+    }
+
     pub fn next_sample(&mut self) -> Option<f32> {
         if self.aac_content_exhausted() {
             return None;
@@ -519,6 +563,17 @@ impl StreamingDecoder {
     }
 
     fn decode_more(&mut self) -> Result<bool, String> {
+        let tally = std::cell::RefCell::new(self.tally.as_mut());
+        let count = |packet: &Packet, decoded| {
+            if let Some(tally) = tally.borrow_mut().as_mut() {
+                tally.packet(packet, decoded);
+            }
+        };
+        let broke_off = |why: &SymphoniaError| {
+            if let Some(tally) = tally.borrow_mut().as_mut() {
+                tally.broke_off(why);
+            }
+        };
         match &mut self.backend {
             Backend::PcmBuffer { .. } => Ok(false),
             Backend::Symphonia {
@@ -541,7 +596,10 @@ impl StreamingDecoder {
                         decoder.reset();
                         continue;
                     }
-                    Err(_) => return Ok(false),
+                    Err(err) => {
+                        broke_off(&err);
+                        return Ok(false);
+                    }
                 };
 
                 if packet.track_id() != *track_id {
@@ -550,13 +608,21 @@ impl StreamingDecoder {
 
                 let decoded = match decoder.decode(&packet) {
                     Ok(decoded) => decoded,
-                    Err(SymphoniaError::DecodeError(_)) => continue,
-                    Err(SymphoniaError::ResetRequired) => {
-                        decoder.reset();
+                    Err(SymphoniaError::DecodeError(_)) => {
+                        count(&packet, false);
                         continue;
                     }
-                    Err(_) => return Ok(false),
+                    Err(SymphoniaError::ResetRequired) => {
+                        decoder.reset();
+                        count(&packet, false);
+                        continue;
+                    }
+                    Err(err) => {
+                        broke_off(&err);
+                        return Ok(false);
+                    }
                 };
+                count(&packet, true);
 
                 append_decoded(decoded, *channels, pending);
                 if !pending.is_empty() {
@@ -581,7 +647,10 @@ impl StreamingDecoder {
                         return Ok(false);
                     }
                     Err(SymphoniaError::IoError(err)) => return Err(read_failure(&err)),
-                    Err(_) => return Ok(false),
+                    Err(err) => {
+                        broke_off(&err);
+                        return Ok(false);
+                    }
                 };
 
                 if packet.track_id() != *track_id {
@@ -590,6 +659,7 @@ impl StreamingDecoder {
 
                 *packets_seen += 1;
                 if *packets_seen <= 2 {
+                    count(&packet, true);
                     continue;
                 }
 
@@ -598,8 +668,12 @@ impl StreamingDecoder {
 
                 let frame_samples = match decoder.decode_float(packet.buf(), pcm_scratch, false) {
                     Ok(samples) => samples,
-                    Err(_) => continue,
+                    Err(_) => {
+                        count(&packet, false);
+                        continue;
+                    }
                 };
+                count(&packet, true);
 
                 if frame_samples == 0 {
                     continue;

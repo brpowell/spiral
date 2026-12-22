@@ -40,7 +40,7 @@ describe("burn errors", () => {
         }),
       ),
     ).toBe(
-      "Track 4 couldn't be read. Check that its file plays, or remove it from the list.",
+      "Track 4 couldn't be read. Its file may be damaged. Replace it, or remove it from the list.",
     );
   });
 

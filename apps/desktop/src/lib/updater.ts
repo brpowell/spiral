@@ -84,6 +84,8 @@ export function isUpdaterEnabled(options?: {
 
 /** Holds the live plugin Update until install or a newer check replaces it. */
 let pendingUpdate: Update | null = null;
+/** While it is, a check leaves it alone. */
+let installing = false;
 
 export function clearPendingUpdate(): void {
   const previous = pendingUpdate;
@@ -100,6 +102,10 @@ export async function checkForAvailableUpdate(): Promise<AvailableUpdateInfo | n
   if (!isUpdaterEnabled()) return null;
 
   const update = await check();
+  if (installing) {
+    void update?.close().catch(() => {});
+    return null;
+  }
   clearPendingUpdate();
 
   if (!update) return null;
@@ -118,9 +124,15 @@ export type UpdateDownloadProgress = {
   contentLength: number | null;
 };
 
+/**
+ * Installs the pending update and restarts into it, unless `mayRestart` says
+ * no by then. Resolves to whether it restarts. On Windows the installer ends
+ * the app itself, so nothing after the install runs there.
+ */
 export async function downloadAndInstallPendingUpdate(
-  onProgress?: (progress: UpdateDownloadProgress) => void,
-): Promise<void> {
+  onProgress: (progress: UpdateDownloadProgress) => void,
+  mayRestart: () => boolean,
+): Promise<boolean> {
   if (!isTauri()) {
     throw new Error("Updater is only available in the desktop app");
   }
@@ -136,25 +148,32 @@ export async function downloadAndInstallPendingUpdate(
   let downloadedBytes = 0;
   let contentLength: number | null = null;
 
-  await update.downloadAndInstall((event) => {
-    switch (event.event) {
-      case "Started":
-        contentLength = event.data.contentLength ?? null;
-        downloadedBytes = 0;
-        onProgress?.({ downloadedBytes, contentLength });
-        break;
-      case "Progress":
-        downloadedBytes += event.data.chunkLength;
-        onProgress?.({ downloadedBytes, contentLength });
-        break;
-      case "Finished":
-        onProgress?.({ downloadedBytes, contentLength });
-        break;
-    }
-  });
+  installing = true;
+  try {
+    await update.downloadAndInstall((event) => {
+      switch (event.event) {
+        case "Started":
+          contentLength = event.data.contentLength ?? null;
+          downloadedBytes = 0;
+          onProgress({ downloadedBytes, contentLength });
+          break;
+        case "Progress":
+          downloadedBytes += event.data.chunkLength;
+          onProgress({ downloadedBytes, contentLength });
+          break;
+        case "Finished":
+          onProgress({ downloadedBytes, contentLength });
+          break;
+      }
+    });
+  } finally {
+    installing = false;
+  }
 
   clearPendingUpdate();
+  if (!mayRestart()) return false;
   await relaunch();
+  return true;
 }
 
 /**
@@ -163,14 +182,15 @@ export async function downloadAndInstallPendingUpdate(
  * Never calls the updater plugin.
  */
 export async function simulateMockUpdateInstall(
-  onProgress?: (progress: UpdateDownloadProgress) => void,
-): Promise<void> {
+  onProgress: (progress: UpdateDownloadProgress) => void,
+  mayRestart: () => boolean,
+): Promise<boolean> {
   if (!isTauri()) {
     throw new Error("Updater is only available in the desktop app");
   }
 
   const contentLength = MOCK_INSTALL_TOTAL_BYTES;
-  onProgress?.({ downloadedBytes: 0, contentLength });
+  onProgress({ downloadedBytes: 0, contentLength });
 
   for (let step = 1; step <= MOCK_INSTALL_STEPS; step++) {
     await new Promise<void>((resolve) => {
@@ -179,10 +199,13 @@ export async function simulateMockUpdateInstall(
     const downloadedBytes = Math.round(
       (contentLength * step) / MOCK_INSTALL_STEPS,
     );
-    onProgress?.({ downloadedBytes, contentLength });
+    onProgress({ downloadedBytes, contentLength });
   }
+
+  if (!mayRestart()) return false;
 
   // Real updates call relaunch(); mock uses reload so the cargo/Vite session
   // is not killed (relaunch exits the debug binary and leaves a white window).
   globalThis.location.reload();
+  return true;
 }

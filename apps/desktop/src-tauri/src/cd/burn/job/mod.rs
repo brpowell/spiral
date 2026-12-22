@@ -525,6 +525,7 @@ impl Job<'_> {
                     .map(|track| BurnTrack {
                         path: track.path.clone(),
                         isrc: None,
+                        recorded_seconds: track.duration_seconds,
                     })
                     .collect(),
             })

@@ -18,22 +18,22 @@ use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
-use crate::file_playback::decoder::StreamingDecoder;
-
 use layout::{
     check_group_sizes, plan_layout, DiscLayout, LayoutError, PlannedTrack, GROUP_GAP_FRAMES,
 };
-use stream::{CdPcmWriter, PcmSource, WRITE_FAILED};
+use stream::{CdPcmWriter, PcmSource, WholeFile, WRITE_FAILED};
 
 /// One track to burn.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct BurnTrack {
     pub path: PathBuf,
     pub isrc: Option<String>,
+    /// How long the library says it is.
+    pub recorded_seconds: Option<f64>,
 }
 
 /// Tracks that play back to back with no gap between them, in order.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct BurnGroup {
     pub tracks: Vec<BurnTrack>,
 }
@@ -123,7 +123,7 @@ pub fn prepare_disc_audio_at(
     };
     let file = File::create(pcm_path).map_err(storage)?;
     let mut open = |track: &BurnTrack| -> Result<Box<dyn PcmSource>, String> {
-        Ok(Box::new(StreamingDecoder::open(&track.path)?))
+        Ok(Box::new(WholeFile::open(track)?))
     };
     let stopped = Cell::new(false);
     let out = Watched {
@@ -234,5 +234,9 @@ fn write_disc<W: Write>(
     Ok((layout, out))
 }
 
+#[cfg(test)]
+mod damage_tests;
+#[cfg(test)]
+pub(super) use damage_tests::noise_flac;
 #[cfg(test)]
 mod tests;

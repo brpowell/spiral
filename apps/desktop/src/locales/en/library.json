@@ -140,7 +140,7 @@
         "tooLong": "The tracks are too long for this disc. Remove some, then try again.",
         "testBurnUnsupported": "This drive can't do a test burn. Turn off Test burn first, then try again.",
         "cancelled": "The burn was cancelled.",
-        "trackUnreadable": "Track {{track}} couldn't be read. Check that its file plays, or remove it from the list.",
+        "trackUnreadable": "Track {{track}} couldn't be read. Its file may be damaged. Replace it, or remove it from the list.",
         "trackTooShort": "Track {{track}} is shorter than 4 seconds, the shortest a CD track can be. Remove it, then try again.",
         "storage": "Spiral couldn't store the prepared audio. Free up some space (a full CD needs about 900 MB), then try again.",
         "source": "The prepared audio couldn't be read.",

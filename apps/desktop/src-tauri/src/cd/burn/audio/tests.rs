@@ -111,7 +111,11 @@ fn burn(groups: &[Vec<ToneSpec>]) -> Result<(DiscLayout, Vec<[i16; 2]>), Prepare
                 .map(|(t, spec)| {
                     let path = PathBuf::from(format!("g{g}t{t}"));
                     specs.insert(path.clone(), spec.clone());
-                    BurnTrack { path, isrc: None }
+                    BurnTrack {
+                        path,
+                        isrc: None,
+                        recorded_seconds: None,
+                    }
                 })
                 .collect(),
         })
@@ -399,7 +403,7 @@ fn write_wav_16(path: &Path, rate: u32, channels: u16, samples: &[i16]) {
     std::fs::write(path, bytes).unwrap();
 }
 
-fn write_flac(path: &Path, rate: u32, channels: usize, bits: usize, samples: &[i32]) {
+pub(super) fn write_flac(path: &Path, rate: u32, channels: usize, bits: usize, samples: &[i32]) {
     use flacenc::component::BitRepr;
     use flacenc::error::Verify;
 
@@ -441,10 +445,12 @@ fn prepares_real_files_into_a_temp_pcm_file() {
             BurnTrack {
                 path: wav_path,
                 isrc: Some("GBAYE0000001".into()),
+                recorded_seconds: None,
             },
             BurnTrack {
                 path: flac_path,
                 isrc: None,
+                recorded_seconds: None,
             },
         ],
     }];
@@ -506,6 +512,7 @@ fn a_24_bit_wav_is_dithered_to_16_bits() {
         tracks: vec![BurnTrack {
             path: wav_path,
             isrc: None,
+            recorded_seconds: None,
         }],
     }];
     let prepared =
@@ -535,6 +542,7 @@ fn a_file_that_will_not_open_leaves_no_pcm_behind() {
         tracks: vec![BurnTrack {
             path: dir.path().join("missing.flac"),
             isrc: None,
+            recorded_seconds: None,
         }],
     }];
     let err = prepare_disc_audio_at(&groups, &pcm_path, &mut |_| true).unwrap_err();
@@ -552,6 +560,7 @@ fn preparing_can_be_watched_and_stopped() {
         tracks: vec![BurnTrack {
             path: track,
             isrc: None,
+            recorded_seconds: None,
         }],
     }];
     let pcm_path = dir.path().join("disc.pcm");
@@ -572,7 +581,7 @@ fn preparing_can_be_watched_and_stopped() {
 }
 
 /// A silent 16-bit stereo WAV file.
-fn silent_wav(seconds: u32) -> Vec<u8> {
+pub(super) fn silent_wav(seconds: u32) -> Vec<u8> {
     let data = seconds * 176_400;
     let mut wav = b"RIFF".to_vec();
     wav.extend((36 + data).to_le_bytes());

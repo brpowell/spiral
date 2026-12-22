@@ -5,6 +5,7 @@ import { CdBurnQuitDialog } from "@/components/cd/CdBurnQuitDialog/CdBurnQuitDia
 import { burnError, burnState } from "@/lib/cd/cdBurnTestState";
 import { useCdBurnStore } from "@/store/useCdBurnStore";
 import { useNavigationStore } from "@/store/useNavigationStore";
+import { useUpdaterStore } from "@/store/useUpdaterStore";
 import type { CdBurnerCheck, CdBurnState } from "@/types/cdBurn";
 import { CdBurnButton } from "./CdBurnButton";
 
@@ -42,6 +43,7 @@ function burning(change: Partial<CdBurnState> = {}) {
 beforeEach(() => {
   vi.clearAllMocks();
   useCdBurnStore.setState({ ...useCdBurnStore.getInitialState(), start });
+  useUpdaterStore.setState(useUpdaterStore.getInitialState());
 });
 
 const openMenu = () =>
@@ -67,6 +69,24 @@ describe("CdBurnButton", () => {
     expect(screen.getByRole("button", { name: "Burn" })).toBeDisabled();
     rerender(<CdBurnButton driveId="disk6" check={check} canBurn={false} />);
     expect(screen.getByRole("button", { name: "Burn" })).toBeDisabled();
+  });
+
+  it("waits for an update to be installed, whatever a check finds", () => {
+    render(<CdBurnButton driveId="disk6" check={check} canBurn />);
+    fireEvent.click(screen.getByRole("button", { name: "Burn" }));
+    act(() =>
+      useUpdaterStore.setState({ installing: true, status: "available" }),
+    );
+    // The one on the page, and the one in the open dialog.
+    for (const button of screen.getAllByRole("button", {
+      name: "Burn",
+      hidden: true,
+    })) {
+      expect(button).toBeDisabled();
+    }
+    act(() => useUpdaterStore.setState({ installing: false, status: "error" }));
+    const dialog = screen.getByRole("dialog", { name: "Burn CD" });
+    expect(within(dialog).getByRole("button", { name: "Burn" })).toBeEnabled();
   });
 
   it("offers the drive's speeds, a test burn and an audio check", () => {

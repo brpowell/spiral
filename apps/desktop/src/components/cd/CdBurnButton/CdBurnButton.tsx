@@ -47,7 +47,7 @@ export function CdBurnButton({
   const setOptions = useCdBurnStore((s) => s.setOptions);
   const start = useCdBurnStore((s) => s.start);
   // The restart at the end of an update would ruin the disc.
-  const updating = useUpdaterStore((s) => s.status === "downloading");
+  const updating = useUpdaterStore((s) => s.installing);
   const show = useCdBurnStore((s) => s.show);
   const [dialogOpen, setDialogOpen] = useState(false);
 

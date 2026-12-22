@@ -171,6 +171,7 @@ fn prepare(work_dir: &Path, stretch: u64) -> Result<PreparedDisc, String> {
             tracks.push(BurnTrack {
                 path,
                 isrc: codes[number].clone(),
+                recorded_seconds: None,
             });
             number += 1;
         }
