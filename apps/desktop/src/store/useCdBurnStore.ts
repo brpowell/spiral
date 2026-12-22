@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { burnDiscText } from "@/lib/cd/burnList";
+import { burnDiscText, type BurnGroup } from "@/lib/cd/burnList";
 import { burnNeedsAttention } from "@/lib/cd/cdBurnText";
 import { showCdBurnToast } from "@/lib/cd/cdBurnToast";
 import { quitApplication } from "@/lib/skin/modeWindow/skinModeWindow";
@@ -27,12 +27,20 @@ export interface CdBurnOptions {
   speed: number | null;
 }
 
+/** A burn that finished while its page was open, and what it burned. */
+export interface CompletedCdBurn {
+  burn: CdBurnState;
+  groups: BurnGroup[];
+}
+
 interface CdBurnStoreState {
   /**
    * The burn that is running, or the last one. The backend owns it; the burn
    * screen, the toast and the dialogs all read this copy.
    */
   burn: CdBurnState | null;
+  /** The page shows it until the user leaves; then the disc is like any other. */
+  completed: CompletedCdBurn | null;
   options: CdBurnOptions;
   /** Between pressing Burn and the backend's answer. */
   starting: boolean;
@@ -56,6 +64,8 @@ interface CdBurnStoreState {
   resolveCancelPrompt: (cancel: boolean) => Promise<void>;
   continueWithDisc: () => Promise<void>;
   dismiss: () => Promise<void>;
+  /** The page of this drive was left. */
+  clearCompleted: (driveId: string) => void;
   openQuitPrompt: () => void;
   resolveQuitPrompt: (quit: boolean) => Promise<void>;
   /** Opens the page of the drive that is burning, or just burned. */
@@ -72,6 +82,7 @@ function isBurnError(error: unknown): error is CdBurnError {
 
 export const useCdBurnStore = create<CdBurnStoreState>((set, get) => ({
   burn: null,
+  completed: null,
   options: { testFirst: false, verifyAudio: false, speed: null },
   starting: false,
   cancelPromptOpen: false,
@@ -101,6 +112,7 @@ export const useCdBurnStore = create<CdBurnStoreState>((set, get) => ({
       nav.openCdDrive(burn.driveId);
     }
     if (isBurnActive(burn)) {
+      if (burn) get().clearCompleted(burn.driveId);
       showCdBurnToast();
       if (!burn?.cancelSpoilsDisc || !burn.canCancel || burn.cancelling) {
         // The question no longer fits.
@@ -108,15 +120,19 @@ export const useCdBurnStore = create<CdBurnStoreState>((set, get) => ({
       }
       return;
     }
-    // Burned as planned: the list is done with. Only as it happens, so a
-    // finished burn read back later can't take a list made since.
+    // Only as it happens, so a finished burn read back later can't take a list
+    // made since.
     if (
       burn?.status === "finished" &&
       before?.id === burn.id &&
-      isBurnActive(before) &&
-      !burnNeedsAttention(burn)
+      isBurnActive(before)
     ) {
-      useCdBurnListStore.getState().clear();
+      const list = useCdBurnListStore.getState();
+      if (useNavigationStore.getState().cdDriveId === burn.driveId) {
+        set({ completed: { burn, groups: list.groups } });
+      }
+      // Burned as planned: the list is done with.
+      if (!burnNeedsAttention(burn)) list.clear();
     }
     const { quitting } = get();
     set({ cancelPromptOpen: false, quitPromptOpen: false, quitting: false });
@@ -183,6 +199,10 @@ export const useCdBurnStore = create<CdBurnStoreState>((set, get) => ({
     if (isBurnActive(get().burn)) return;
     set({ burn: null });
     await dismissCdBurn();
+  },
+
+  clearCompleted: (driveId) => {
+    if (get().completed?.burn.driveId === driveId) set({ completed: null });
   },
 
   openQuitPrompt: () => {

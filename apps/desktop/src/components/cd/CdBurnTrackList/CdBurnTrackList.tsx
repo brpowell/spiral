@@ -18,6 +18,7 @@ import {
   burnListRows,
   burnRowProgress,
   movedBurnEntryId,
+  type BurnGroup,
 } from "@/lib/cd/burnList";
 import { burnTitleNotes } from "@/lib/cd/cdBurnText";
 import { t } from "@/lib/i18n/i18n";
@@ -120,6 +121,8 @@ interface CdBurnTrackListProps {
    * and its rows show how far the burn got.
    */
   burn?: CdBurnState | null;
+  /** What was burned, once the list itself may be empty again. */
+  burnedGroups?: BurnGroup[];
 }
 
 const NO_CHANGES: CdBurnTextChange[] = [];
@@ -132,8 +135,10 @@ export function CdBurnTrackList({
   pageScrollRef,
   textChanges = NO_CHANGES,
   burn = null,
+  burnedGroups,
 }: CdBurnTrackListProps) {
-  const groups = useCdBurnListStore((s) => s.groups);
+  const listGroups = useCdBurnListStore((s) => s.groups);
+  const groups = burnedGroups ?? listGroups;
   const moveTrack = useCdBurnListStore((s) => s.moveTrack);
   const removeTracks = useCdBurnListStore((s) => s.removeTracks);
   const selectedTrackIds = usePlayerStore((s) => s.selectedTrackIds);

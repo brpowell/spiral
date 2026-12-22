@@ -1,10 +1,12 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { burnState } from "@/lib/cd/cdBurnTestState";
 import { useCdBurningAvailable } from "@/store/useCdBurningAvailableStore";
 import { useCdBurnStore } from "@/store/useCdBurnStore";
 import { useCdStore } from "@/store/useCdStore";
+import { useNavigationStore } from "@/store/useNavigationStore";
 import type { CdDisc, CdDiscState } from "@/types/cd";
+import type { CdBurnState } from "@/types/cdBurn";
 import { CdDetailView } from "./CdDetailView";
 
 vi.mock("@/lib/tauri", async (original) => ({
@@ -21,7 +23,9 @@ vi.mock("@/store/useCdBurningAvailableStore", async (original) => ({
   useCdBurningAvailable: vi.fn(() => true),
 }));
 vi.mock("@/components/cd/CdBurnTrackList/CdBurnTrackList", () => ({
-  CdBurnTrackList: () => <div data-testid="burn-list" />,
+  CdBurnTrackList: ({ burn }: { burn?: { status: string } | null }) => (
+    <div data-testid="burn-list" data-burn={burn?.status} />
+  ),
 }));
 
 const ejectDrive = vi.fn(async () => {});
@@ -76,5 +80,55 @@ describe("CdDetailView", () => {
     expect(alert()).toBeNull();
     expect(screen.getByTestId("burn-list")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Cancel" })).toBeInTheDocument();
+  });
+
+  describe("when a burn finishes", () => {
+    function finish(change: Partial<CdBurnState> = {}) {
+      useNavigationStore.setState({ cdDriveId: "disk6" });
+      const page = show("blank");
+      act(() => useCdBurnStore.getState().receive(burnState()));
+      act(() => {
+        const finished = burnState({ status: "finished", ...change });
+        useCdBurnStore.getState().receive(finished);
+      });
+      // The disc is read again, and is an audio CD now.
+      act(() =>
+        useCdStore.setState({
+          discsByDriveId: {
+            disk6: {
+              driveId: "disk6",
+              state: "audio",
+              tracks: [{ number: 1, title: "Track 1", durationSeconds: 60 }],
+            } as CdDisc,
+          },
+        }),
+      );
+      return page;
+    }
+
+    it("stays on the burn, done, until the user leaves", () => {
+      const page = finish();
+      expect(screen.getByText(/ready to play/)).toBeInTheDocument();
+      expect(screen.getByTestId("burn-list").dataset.burn).toBe("finished");
+      expect(screen.getByRole("button", { name: "Burn" })).toBeDisabled();
+      expect(screen.queryByRole("button", { name: "Play all" })).toBeNull();
+
+      page.unmount();
+      render(<CdDetailView driveId="disk6" albums={[]} artists={[]} />);
+      expect(screen.queryByText(/ready to play/)).toBeNull();
+      expect(screen.queryByTestId("burn-list")).toBeNull();
+    });
+
+    it("says so when the disc isn't right", () => {
+      finish({
+        verification: {
+          trackList: "passed",
+          cdText: "failed",
+          audio: "skipped",
+        },
+      });
+      expect(screen.queryByText(/ready to play/)).toBeNull();
+      expect(screen.getByText(/but check it.*track names/)).toBeInTheDocument();
+    });
   });
 });

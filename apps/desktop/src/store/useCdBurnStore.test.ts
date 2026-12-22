@@ -285,6 +285,26 @@ describe("the burn list", () => {
     expect(useCdBurnListStore.getState().discTitle).toBeNull();
   });
 
+  it("is kept for the page that's open when the burn finishes", () => {
+    useNavigationStore.getState().openCdDrive("disk6");
+    store().receive(burnState());
+    expect(store().completed).toBeNull();
+    store().receive(burnState({ status: "finished" }));
+    expect(groupCount()).toBe(0);
+    expect(store().completed?.burn.status).toBe("finished");
+    expect(store().completed?.groups).toHaveLength(2);
+    store().clearCompleted("disk9");
+    expect(store().completed).not.toBeNull();
+    store().clearCompleted("disk6");
+    expect(store().completed).toBeNull();
+  });
+
+  it("isn't kept when the user is somewhere else", () => {
+    store().receive(burnState());
+    store().receive(burnState({ status: "finished" }));
+    expect(store().completed).toBeNull();
+  });
+
   it("stays when the disc differs, so it can be burned again", () => {
     store().receive(burnState());
     store().receive(

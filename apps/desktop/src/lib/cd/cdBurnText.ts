@@ -112,6 +112,7 @@ export function burnStepProgress(burn: CdBurnState): number | null {
 
 /** How much of the disc is written, from 0 to 1. A test burn writes nothing. */
 export function discWritten(burn: CdBurnState): number {
+  if (burn.status === "finished") return 1;
   if (burn.pass === "test") return 0;
   switch (burnStep(burn)) {
     case "tracks":
@@ -150,7 +151,7 @@ export function burnNeedsAttention(burn: CdBurnState): boolean {
   );
 }
 
-export function burnVerificationLines(
+function burnVerificationLines(
   verification: CdBurnVerification,
 ): { id: string; ok: boolean; text: string }[] {
   const { trackList, cdText, audio } = verification;
@@ -176,6 +177,15 @@ export function burnVerificationLines(
     });
   }
   return lines;
+}
+
+/** What was found to be wrong with the finished disc, or null. */
+export function burnAttentionText(burn: CdBurnState): string | null {
+  if (!burnNeedsAttention(burn) || !burn.verification) return null;
+  return burnVerificationLines(burn.verification)
+    .filter((line) => !line.ok)
+    .map((line) => line.text)
+    .join(" ");
 }
 
 const TEXT_NOTES: Record<

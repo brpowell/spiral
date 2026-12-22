@@ -4,11 +4,7 @@ import { lyricsAmbiguousSettleOptions } from "@/lib/lyrics/lyricsFetchToastSettl
 import { describeSourceError } from "@/lib/files/sourceAccess";
 import { describeLibraryHostError } from "@/lib/devices/libraryHost";
 import { formatPeerOutcomeTitle } from "./toastPeerOutcomes";
-import {
-  burnErrorText,
-  burnNeedsAttention,
-  burnVerificationLines,
-} from "@/lib/cd/cdBurnText";
+import { burnErrorText, burnAttentionText } from "@/lib/cd/cdBurnText";
 import type { CdBurnError, CdBurnErrorCode, CdBurnState } from "@/types/cdBurn";
 import type { ReconcileSummary } from "@/types/source";
 import type {
@@ -701,14 +697,12 @@ export function cdBurnFinishedSettleOptions(
   burn: CdBurnState,
 ): BackgroundTaskSettleAsOptions {
   const actions = [{ ...cdBurnShowAction(), dismissOnClick: true }];
-  if (burnNeedsAttention(burn) && burn.verification) {
+  const problem = burnAttentionText(burn);
+  if (problem != null) {
     return {
       status: "warning",
       label: t("toasts:burn.finishedUnsure"),
-      detail: burnVerificationLines(burn.verification)
-        .filter((line) => !line.ok)
-        .map((line) => line.text)
-        .join(" "),
+      detail: problem,
       actions,
     };
   }

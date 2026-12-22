@@ -21,9 +21,10 @@ function discPrint(sectors: number | null, rewritable: boolean): CdPrint {
 }
 
 /**
- * A 3D blank CD, with its type and size printed on it. While it burns it spins, and the theme's accent spreads
- * from the middle as far as the laser has got. Dragging turns it, and it
- * swings back when let go. Shows `fallback` where WebGL isn't available.
+ * A 3D blank CD, with its type and size printed on it. While it burns it
+ * spins, and the theme's accent spreads from the middle as far as the laser
+ * has got. Dragging turns it, and it swings back when let go. Shows `fallback`
+ * where WebGL isn't available.
  */
 export function CdRender({
   burn,
@@ -32,7 +33,7 @@ export function CdRender({
   className,
   fallback,
 }: {
-  /** The burn that's writing it, if any. */
+  /** The burn that's writing it, or just did. */
   burn: CdBurnState | null;
   /** Null while unknown, as it is once the disc is being written. */
   capacitySectors: number | null;
@@ -42,7 +43,7 @@ export function CdRender({
 }) {
   const accent = useThemeAccent() ?? "#7b8cde";
   const reduceMotion = useReducedMotion() === true;
-  const spinning = burn != null && burn.status !== "needsDisc";
+  const spinning = burn?.status === "running";
   const written = burn ? discWritten(burn) : 0;
   const stateRef = useRef({ spinning, written });
   const printRef = useRef(discPrint(capacitySectors, rewritable));

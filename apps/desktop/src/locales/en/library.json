@@ -50,6 +50,8 @@
       },
       "overBy": "The track list is {{time}} too long for this disc. Remove enough tracks to continue burning.",
       "burn": "Burn",
+      "finished": "Your CD is burned and ready to play.",
+      "finishedUnsure": "Your CD is burned, but check it. {{problem}}",
       "clearAll": "Clear All",
       "clearConfirm": {
         "title": "Clear the burn list?",
