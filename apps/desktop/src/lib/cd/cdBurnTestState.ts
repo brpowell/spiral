@@ -1,6 +1,6 @@
 import type { CdBurnError, CdBurnState } from "@/types/cdBurn";
 
-/** For tests: a burn halfway through track 2, with anything changed. */
+/** For tests and the Toast Lab: a burn halfway through track 2, with anything changed. */
 export function burnState(change: Partial<CdBurnState> = {}): CdBurnState {
   return {
     id: "burn-1",
@@ -30,7 +30,7 @@ export function burnState(change: Partial<CdBurnState> = {}): CdBurnState {
   };
 }
 
-/** For tests: a write error in the middle of a real burn. */
+/** For tests and the Toast Lab: a write error in the middle of a real burn. */
 export function burnError(change: Partial<CdBurnError> = {}): CdBurnError {
   return {
     code: "writeFailed",

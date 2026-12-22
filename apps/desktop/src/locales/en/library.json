@@ -157,10 +157,15 @@
         "timeout": "The drive stopped responding.",
         "unknown": "Something went wrong."
       },
+      "spoiled": {
+        "writeFailed": "The drive couldn't write to the disc, unfortunately making it unusable. It may have been faulty to begin with.",
+        "writeFailedAt": "Writing failed at {{time}}, unfortunately making the disc unusable. It may have been faulty to begin with.",
+        "other": "The disc can't be used anymore."
+      },
       "advice": {
         "sameDisc": "You can try again with the same disc.",
         "newDisc": "Try again with a new blank CD-R.",
-        "newDiscOrLowerSpeed": "Try a new disc or a lower speed.",
+        "newDiscOrLowerSpeed": "Try a new disc, or a lower write speed.",
         "checkDrive": "Check the drive's cable, then try again."
       }
     },

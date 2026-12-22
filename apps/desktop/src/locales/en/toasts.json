@@ -126,7 +126,7 @@
     "finished": "CD burned",
     "finishedUnsure": "CD burned, but check it",
     "failed": "Couldn't burn the CD",
-    "failedSpoiled": "Burn failed. The disc can't be used anymore.",
+    "failedSpoiled": "Burn failed",
     "cancelled": "Burn cancelled",
     "cancelledSpoiled": "Burn cancelled. The disc can't be used anymore.",
     "updateBlocked": "Spiral is burning a CD",

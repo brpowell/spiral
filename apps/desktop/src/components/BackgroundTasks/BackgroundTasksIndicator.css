@@ -172,7 +172,8 @@
   font-variant-numeric: tabular-nums;
   display: -webkit-box;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
+  /* Room for what went wrong and what to do about it. */
+  -webkit-line-clamp: 5;
   overflow: hidden;
 }
 

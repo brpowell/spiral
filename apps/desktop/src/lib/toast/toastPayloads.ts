@@ -738,7 +738,6 @@ export function cdBurnFailedPayload(
   return {
     key: "cd-burn",
     status: "error",
-    // In the label because a long reason gets cut off.
     label: error?.discSpoiled
       ? t("toasts:burn.failedSpoiled")
       : t("toasts:burn.failed"),

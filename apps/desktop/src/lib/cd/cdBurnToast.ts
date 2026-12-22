@@ -19,7 +19,8 @@ import type { CdBurnState } from "@/types/cdBurn";
 
 export const CD_BURN_TASK_KEY = "cd-burn";
 
-function showStep(ctx: BackgroundTaskRunContext, burn: CdBurnState) {
+/** Puts the step a burn is at on its toast. */
+export function showBurnStep(ctx: BackgroundTaskRunContext, burn: CdBurnState) {
   ctx.setLabel(burnStepText(burn));
   // The CD page has only Continue for it: the toast says why.
   if (burn.status === "needsDisc") {
@@ -46,7 +47,7 @@ function followBurn(
   return new Promise((resolve) => {
     const follow = (burn: CdBurnState | null) => {
       if (burn && isBurnActive(burn)) {
-        showStep(ctx, burn);
+        showBurnStep(ctx, burn);
         return false;
       }
       resolve(burn);

@@ -225,9 +225,9 @@ describe("the toast", () => {
     store().receive(burnState({ status: "failed", error: burnError() }));
     await settled();
     expect(toast().status).toBe("error");
-    expect(toast().label).toBe("Burn failed. The disc can't be used anymore.");
+    expect(toast().label).toBe("Burn failed");
     expect(toast().detail).toBe(
-      "Writing failed at 34:12. The disc may be faulty. Try a new disc or a lower speed.",
+      "Writing failed at 34:12, unfortunately making the disc unusable. It may have been faulty to begin with. Try a new disc, or a lower write speed.",
     );
   });
 

@@ -14,14 +14,30 @@ import type { CdBurnErrorCode } from "@/types/cdBurn";
 describe("burn errors", () => {
   it("say where it went wrong and what to do", () => {
     expect(burnErrorText(burnError())).toBe(
-      "Writing failed at 34:12. The disc may be faulty. Try a new disc or a lower speed.",
+      "Writing failed at 34:12, unfortunately making the disc unusable. It may have been faulty to begin with. Try a new disc, or a lower write speed.",
+    );
+  });
+
+  it("only call the disc unusable when it is", () => {
+    expect(burnErrorText(burnError({ discSpoiled: false }))).toBe(
+      "Writing failed at 34:12. The disc may be faulty. Try a new disc, or a lower write speed.",
+    );
+    expect(
+      burnErrorText(burnError({ code: "driveGone", retry: "checkDrive" })),
+    ).toBe(
+      "The drive was disconnected. The disc can't be used anymore. Check the drive's cable, then try again.",
     );
   });
 
   it("don't repeat advice the text already gives", () => {
     expect(
       burnErrorText(
-        burnError({ code: "trackUnreadable", track: 4, retry: "sameDisc" }),
+        burnError({
+          code: "trackUnreadable",
+          track: 4,
+          retry: "sameDisc",
+          discSpoiled: false,
+        }),
       ),
     ).toBe(
       "Track 4 couldn't be read. Check that its file plays, or remove it from the list.",

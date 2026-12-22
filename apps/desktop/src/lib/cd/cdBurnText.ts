@@ -32,16 +32,22 @@ const SAYS_WHAT_TO_DO: ReadonlySet<CdBurnErrorCode> = new Set([
   "storage",
 ]);
 
-/** What went wrong, without advice. */
+/** What went wrong and whether it cost the disc, without advice. */
 function burnErrorCause(error: CdBurnError): string {
-  if (error.code === "writeFailed" && error.sector != null) {
-    return t("library:cd.burn.errors.writeFailedAt", {
-      time: formatTime(Math.max(0, error.sector) / CD_SECTORS_PER_SECOND),
-    });
+  if (error.code === "writeFailed") {
+    const texts = error.discSpoiled ? "spoiled" : "errors";
+    return error.sector == null
+      ? t(`library:cd.burn.${texts}.writeFailed`)
+      : t(`library:cd.burn.${texts}.writeFailedAt`, {
+          time: formatTime(Math.max(0, error.sector) / CD_SECTORS_PER_SECOND),
+        });
   }
-  return t(`library:cd.burn.errors.${error.code}`, {
+  const cause = t(`library:cd.burn.errors.${error.code}`, {
     track: error.track ?? "",
   });
+  return error.discSpoiled
+    ? `${cause} ${t("library:cd.burn.spoiled.other")}`
+    : cause;
 }
 
 /** What went wrong and what to do about it, in plain language. */
