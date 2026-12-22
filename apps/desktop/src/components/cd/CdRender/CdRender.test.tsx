@@ -5,7 +5,7 @@ import type { CdBurnState } from "@/types/cdBurn";
 import { CdRender } from "./CdRender";
 import { mountCdScene } from "./cdScene";
 
-const scene = { update: vi.fn(), dispose: vi.fn() };
+const scene = { update: vi.fn(), setPrint: vi.fn(), dispose: vi.fn() };
 vi.mock("./cdScene", () => ({ mountCdScene: vi.fn(() => scene) }));
 
 beforeEach(() => {
@@ -16,8 +16,17 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const disc = (burn: CdBurnState | null) => (
-  <CdRender burn={burn} fallback={<p>Plain icon</p>} />
+const disc = (
+  burn: CdBurnState | null,
+  capacitySectors: number | null = 359_849,
+  rewritable = false,
+) => (
+  <CdRender
+    burn={burn}
+    capacitySectors={capacitySectors}
+    rewritable={rewritable}
+    fallback={<p>Plain icon</p>}
+  />
 );
 const drawn = () => act(() => vi.dynamicImportSettled());
 
@@ -41,6 +50,25 @@ it("spins and fills up with the burn, without being drawn again", async () => {
   expect(mountCdScene).toHaveBeenCalledTimes(1);
   unmount();
   expect(scene.dispose).toHaveBeenCalledTimes(1);
+});
+
+it("prints the disc's own type and size, and keeps them while it burns", async () => {
+  const { rerender } = render(disc(null, 333_000, true));
+  await drawn();
+  expect(mountCdScene).toHaveBeenCalledWith(
+    expect.anything(),
+    expect.objectContaining({
+      print: { type: "CD-RW", capacity: "650 MB  ·  74 min" },
+    }),
+  );
+  rerender(disc(null));
+  expect(scene.setPrint).toHaveBeenLastCalledWith({
+    type: "CD-R",
+    capacity: "700 MB  ·  80 min",
+  });
+  scene.setPrint.mockClear();
+  rerender(disc(burnState(), null));
+  expect(scene.setPrint).not.toHaveBeenCalled();
 });
 
 it("shows the fallback when it can't be drawn", async () => {

@@ -29,6 +29,8 @@
       "title": "Blank CD",
       "rewritable": "CD-RW",
       "message": "This disc is blank.",
+      "recordable": "CD-R",
+      "capacity": "{{megabytes}} MB  ·  {{minutes}} min",
       "freeTime": "{{time}} free"
     },
     "burn": {

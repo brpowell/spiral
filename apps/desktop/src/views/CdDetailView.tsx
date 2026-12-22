@@ -422,6 +422,8 @@ export function CdDetailView({ driveId, albums, artists }: CdDetailViewProps) {
             {isBlank || burn ? (
               <CdRender
                 burn={burn}
+                capacitySectors={freeSectors}
+                rewritable={disc?.rewritable === true}
                 className="cd-detail__art cd-detail__disc"
                 fallback={heroArt}
               />

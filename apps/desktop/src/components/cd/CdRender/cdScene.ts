@@ -22,8 +22,17 @@ export interface CdSceneState {
   written: number;
 }
 
+/** What's printed on it. */
+export interface CdPrint {
+  /** "CD-R" or "CD-RW". */
+  type: string;
+  /** How much it holds, when that's known. */
+  capacity: string | null;
+}
+
 export interface CdScene {
   update(state: CdSceneState): void;
+  setPrint(print: CdPrint): void;
   dispose(): void;
 }
 
@@ -45,15 +54,23 @@ const THICKNESS = 1.7;
 /** What the camera fits: a circle needs no room for corners. */
 const FRAME = { width: 82, height: 82 };
 
+const FULL_TURN = Math.PI * 2;
 const TEXTURE_SIZE = 1024;
 const PX = TEXTURE_SIZE / (OUTER * 2);
 
-/** In radians a second: much slower than a drive, so it can be seen. */
-const SPIN = 3.2;
-/** How fast it gets up to speed. */
-const SPIN_UP = 1.6;
-/** What it slows down from at least, so the way back to upright is short. */
-const SLOWEST_STOP = 2;
+/**
+ * In radians a second: about 600 turns a minute, as a drive plays a disc.
+ * Burning is several times that, which would look no different.
+ */
+const SPIN = 63;
+/** How fast it gets up to speed and brakes, in radians a second, each second. */
+const SPIN_UP = 24;
+const BRAKE = 26;
+/** What it brakes from at least, so the last stretch to upright isn't a crawl. */
+const SLOWEST_BRAKE = 4;
+/** How long the eye holds on to what passes, in seconds: it blurs the print. */
+const EXPOSURE = 0.03;
+const BLUR_SAMPLES = 48;
 const WRITTEN_FOLLOW = 3;
 /** The sheen stays with the light, and swings across as the disc turns. */
 const SHEEN_PER_YAW = 1.5;
@@ -68,12 +85,14 @@ export function mountCdScene(
   {
     accent,
     reduceMotion,
+    print,
     state,
     onLost,
   }: {
     /** Any CSS colour. */
     accent: string;
     reduceMotion: boolean;
+    print: CdPrint;
     state: CdSceneState;
     onLost: () => void;
   },
@@ -84,8 +103,10 @@ export function mountCdScene(
   let { spinning, written } = state;
   let shown = written;
   let angle = 0;
-  let speed = 0;
-  /** How hard it slows down, to stop upright; 0 until it starts to. */
+  // Already at it when the page opens in the middle of a burn.
+  let speed = spinning && !reduceMotion ? SPIN : 0;
+  /** While it brakes: how far it still turns, to stop upright, and how hard it brakes. */
+  let left = 0;
   let braking = 0;
 
   const label = createCanvas();
@@ -96,6 +117,13 @@ export function mountCdScene(
   };
   paint();
   materials.label.map = texture;
+  const setPrint = (next: CdPrint) => {
+    const { map } = materials.print;
+    if (!map) return;
+    paintPrint(map.image as HTMLCanvasElement, next);
+    map.needsUpdate = true;
+  };
+  setPrint(print);
 
   const { object, disc, sheens } = buildCd(materials);
 
@@ -106,26 +134,29 @@ export function mountCdScene(
     }
     if (reduceMotion) return true;
     if (spinning) {
-      braking = 0;
-      speed = approach(speed, SPIN, SPIN_UP);
-      angle = (angle + speed * seconds) % (Math.PI * 2);
+      left = 0;
+      speed = Math.min(SPIN, speed + SPIN_UP * seconds);
+      angle = (angle + speed * seconds) % FULL_TURN;
       return false;
     }
-    if (angle === 0) return true;
-    if (braking === 0) {
-      // On round to upright, with at least half a turn to slow down in.
-      if (angle > Math.PI) angle -= Math.PI * 2;
-      speed = Math.max(speed, SLOWEST_STOP);
-      braking = speed ** 2 / (2 * (Math.PI * 2 - angle));
+    if (speed === 0) return true;
+    if (left === 0) {
+      // As far as braking takes, and on round to upright.
+      speed = Math.max(speed, SLOWEST_BRAKE);
+      const stop = angle + speed ** 2 / (2 * BRAKE);
+      left = Math.ceil(stop / FULL_TURN) * FULL_TURN - angle;
+      braking = speed ** 2 / (2 * left);
     }
-    speed = Math.sqrt(2 * braking * (Math.PI * 2 - angle));
-    angle += speed * seconds;
-    if (Math.PI * 2 - angle < 0.002) {
+    speed = Math.sqrt(2 * braking * left);
+    const turned = Math.min(left, speed * seconds);
+    left -= turned;
+    angle = (angle + turned) % FULL_TURN;
+    if (left < 0.002) {
       angle = 0;
       speed = 0;
-      braking = 0;
+      left = 0;
     }
-    return angle === 0;
+    return speed === 0;
   };
 
   const table = mountTurntable(host, {
@@ -138,6 +169,7 @@ export function mountCdScene(
     animate,
     draw: ({ yaw, pitch }) => {
       disc.rotation.z = -angle;
+      materials.print.userData.blur.value = speed * EXPOSURE;
       const swing = yaw * SHEEN_PER_YAW + pitch * SHEEN_PER_PITCH;
       for (const sheen of sheens) sheen.rotation.z = swing;
     },
@@ -158,6 +190,10 @@ export function mountCdScene(
         paint();
       }
       written = next.written;
+      table.turn();
+    },
+    setPrint(next) {
+      setPrint(next);
       table.turn();
     },
     dispose: table.dispose,
@@ -189,7 +225,7 @@ function createMaterials() {
   label.map = blank;
   return {
     label,
-    print: painted(paintPrint),
+    print: blurredByTurning(painted(() => {})),
     data: painted(paintData),
     sheen: painted((canvas) => paintSheen(canvas, 0.42)),
     dataSheen: painted((canvas) => paintSheen(canvas, 0.85)),
@@ -200,6 +236,39 @@ function createMaterials() {
       opacity: 0.8,
     }),
   };
+}
+
+/**
+ * Smears `material` round the disc, by the radians in `userData.blur`. Without
+ * it, print that turns this fast would flicker between a few places.
+ */
+function blurredByTurning(material: MeshBasicMaterial): MeshBasicMaterial {
+  const blur = { value: 0 };
+  material.userData.blur = blur;
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.blur = blur;
+    shader.fragmentShader = shader.fragmentShader
+      .replace("#include <common>", "#include <common>\nuniform float blur;")
+      .replace(
+        "#include <map_fragment>",
+        `vec4 ink = vec4(0.0);
+        // Coarser samples as they get further apart, so they run together.
+        float soften = 2.5 * min(blur, 1.0);
+        for (int i = 0; i < ${BLUR_SAMPLES}; i++) {
+          float turn = blur * (float(i) / ${BLUR_SAMPLES - 1}.0 - 0.5);
+          float c = cos(turn);
+          float s = sin(turn);
+          vec2 from = mat2(c, s, -s, c) * (vMapUv - 0.5) + 0.5;
+          vec4 at = texture2D(map, from, soften);
+          ink += vec4(at.rgb * at.a, at.a);
+        }
+        diffuseColor *= vec4(
+          ink.rgb / max(ink.a, 0.0001),
+          ink.a / ${BLUR_SAMPLES}.0
+        );`,
+      );
+  };
+  return material;
 }
 
 function buildCd({
@@ -328,17 +397,17 @@ function paintLabel(
   }
 }
 
-/** What a plain CD-R has printed on it. */
-function paintPrint(canvas: HTMLCanvasElement) {
+/** Its type, what it holds, and lines to write on. */
+function paintPrint(canvas: HTMLCanvasElement, { type, capacity }: CdPrint) {
   const ctx = discContext(canvas);
   if (!ctx) return;
   ctx.fillStyle = "rgb(38 41 50 / 82%)";
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   ctx.font = "800 11px system-ui, sans-serif";
-  ctx.fillText("CD-R", 0, -39);
+  ctx.fillText(type, 0, -39);
   ctx.font = "600 4.2px system-ui, sans-serif";
-  ctx.fillText("700 MB  ·  80 min", 0, 33);
+  if (capacity) ctx.fillText(capacity, 0, 33);
   ctx.strokeStyle = "rgb(38 41 50 / 45%)";
   ctx.lineWidth = 0.4;
   for (const [y, half] of [
