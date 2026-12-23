@@ -196,20 +196,33 @@ export function CdDetailView({ driveId, albums, artists }: CdDetailViewProps) {
     if (useCdImportStore.getState().progress?.driveId === driveId) return;
     clearCdImportCompletedDisplay(driveId);
   }, [discIdentity, driveId, clearCdImportCompletedDisplay]);
-  // The disc as it was before it was burned, for the page of a finished burn.
+  const burn = useCdBurnStore((s) =>
+    isBurnActive(s.burn) && s.burn?.driveId === driveId ? s.burn : null,
+  );
+  const isBurningHere = burn != null;
+  // The disc as it was before it was burned, for the page of its burn: the
+  // drive can't read it meanwhile, and pushes it out after some test burns.
   const [lastBlank, setLastBlank] = useState<{
     disc: CdDisc;
     check: CdBurnerCheck | null;
   } | null>(null);
   const disc = useMemo(() => {
-    if (completed) {
+    if (completed || (isBurningHere && !isBlankDisc(rawDisc))) {
       return (
         lastBlank?.disc ?? { driveId, state: "blank" as const, tracks: [] }
       );
     }
     if (rawDisc == null) return rawDisc;
     return mergeDiscDisplayLayers(rawDisc, remoteMetadata, discOverride);
-  }, [completed, lastBlank, driveId, rawDisc, remoteMetadata, discOverride]);
+  }, [
+    completed,
+    isBurningHere,
+    lastBlank,
+    driveId,
+    rawDisc,
+    remoteMetadata,
+    discOverride,
+  ]);
   const { check: currentCheck, error: burnerError } = useCdBurnerCheck(
     driveId,
     cdBurningAvailable && !completed && isBlankDisc(rawDisc)
@@ -224,7 +237,10 @@ export function CdDetailView({ driveId, albums, artists }: CdDetailViewProps) {
   ) {
     setLastBlank({ disc: rawDisc, check: currentCheck });
   }
-  const burnerCheck = completed ? (lastBlank?.check ?? null) : currentCheck;
+  const burnerCheck =
+    completed || isBurningHere
+      ? (currentCheck ?? lastBlank?.check ?? null)
+      : currentCheck;
   const writeCapabilities = burnerCheck
     ? {
         sessionAtOnce: burnerCheck.mode !== "trackAtOnce",
@@ -241,10 +257,6 @@ export function CdDetailView({ driveId, albums, artists }: CdDetailViewProps) {
   const burnTextChanges = useCdBurnTextChanges(
     burnerCheck?.mode === "gaplessWithCdText",
   );
-  const burn = useCdBurnStore((s) =>
-    isBurnActive(s.burn) && s.burn?.driveId === driveId ? s.burn : null,
-  );
-  const isBurningHere = burn != null;
   // What the page shows of it, running or just finished.
   const shownBurn = burn ?? completed?.burn ?? null;
   const burnProblem = completed ? burnAttentionText(completed.burn) : null;
@@ -383,7 +395,7 @@ export function CdDetailView({ driveId, albums, artists }: CdDetailViewProps) {
   }, [clearDiscOverride, driveId]);
 
   // The drive can drop out in the middle of a burn.
-  if (!drive && !burn) {
+  if (!drive && !shownBurn) {
     return null;
   }
 

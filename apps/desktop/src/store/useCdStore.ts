@@ -506,10 +506,7 @@ function removeDriveNow(
   cancelAbsentVerification(driveId);
   burnedDiscDriveIds.delete(driveId);
 
-  if (useNavigationStore.getState().cdDriveId === driveId) {
-    useNavigationStore.getState().closeCdDrive();
-  }
-
+  // `useCdMonitor` closes its page, unless a burn is waiting for the disc.
   usePlayerStore.getState().stopCdPlaybackForDrive(driveId);
 
   set((state) => ({

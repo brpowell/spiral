@@ -82,6 +82,22 @@ describe("CdDetailView", () => {
     expect(screen.getByRole("button", { name: "Cancel" })).toBeInTheDocument();
   });
 
+  it("stays as it was while the test burn's disc is out", () => {
+    show("blank");
+    const title = screen.getByRole("heading", { level: 1 }).textContent;
+    act(() => useCdBurnStore.getState().receive(burnState({ pass: "test" })));
+    act(() => {
+      const waiting = burnState({ pass: "test", status: "needsDisc" });
+      useCdBurnStore.getState().receive(waiting);
+      useCdStore.setState({ drives: [], discsByDriveId: {} });
+    });
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(title!);
+    expect(screen.getByTestId("burn-list").dataset.burn).toBe("needsDisc");
+    expect(
+      screen.getByRole("button", { name: "Continue" }),
+    ).toBeInTheDocument();
+  });
+
   describe("when a burn finishes", () => {
     function finish(change: Partial<CdBurnState> = {}) {
       useNavigationStore.setState({ cdDriveId: "disk6" });

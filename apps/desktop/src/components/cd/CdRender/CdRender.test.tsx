@@ -52,9 +52,37 @@ it("spins and fills up with the burn, without being drawn again", async () => {
     written: 0,
     done: false,
   });
+  // The disc is back.
+  rerender(disc(burnState({ pass: "test", phase: { name: "checking" } })));
+  expect(scene.update).toHaveBeenLastCalledWith({
+    spinning: true,
+    written: 0,
+    done: false,
+  });
   expect(mountCdScene).toHaveBeenCalledTimes(1);
   unmount();
   expect(scene.dispose).toHaveBeenCalledTimes(1);
+});
+
+it("spins only once the audio is prepared", async () => {
+  const { rerender } = render(disc(burnState({ phase: { name: "checking" } })));
+  await drawn();
+  expect(mountCdScene).toHaveBeenCalledWith(
+    expect.anything(),
+    expect.objectContaining({
+      state: { spinning: false, written: 0, done: false },
+    }),
+  );
+  const spinsIn = (name: CdBurnState["phase"]["name"]) => {
+    rerender(disc(burnState({ phase: { name } })));
+    return scene.update.mock.lastCall?.[0].spinning;
+  };
+  // Nothing changes, so the scene hears nothing.
+  expect(spinsIn("preparingAudio")).not.toBe(true);
+  // The check before the burn itself.
+  expect(spinsIn("checking")).toBe(true);
+  expect(spinsIn("leadIn")).toBe(true);
+  expect(spinsIn("verifying")).toBe(true);
 });
 
 it.each([

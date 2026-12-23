@@ -1,5 +1,11 @@
 import { useReducedMotion } from "framer-motion";
-import { useCallback, useEffect, useRef, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { useScene3d } from "@/hooks/useScene3d";
 import { useThemeAccent } from "@/hooks/useThemeAccent";
 import { burnNeedsAttention, discWritten } from "@/lib/cd/cdBurnText";
@@ -21,8 +27,23 @@ function discPrint(sectors: number | null, rewritable: boolean): CdPrint {
 }
 
 /**
- * A 3D blank CD, with its type and size printed on it. While it burns it
- * spins, and the theme's accent spreads from the middle as far as the laser
+ * Whether the drive is at work on the disc. It isn't while the audio is being
+ * prepared, nor for the quick check before that; the checks before each pass
+ * look the same, but come after it.
+ */
+function useDriveWorking(burn: CdBurnState | null): boolean {
+  const [preparedId, setPreparedId] = useState<string | null>(null);
+  const checking = burn?.status === "running" && burn.phase.name === "checking";
+  if (burn && !checking && preparedId !== burn.id) setPreparedId(burn.id);
+  if (burn?.status !== "running") return false;
+  return checking
+    ? preparedId === burn.id
+    : burn.phase.name !== "preparingAudio";
+}
+
+/**
+ * A 3D blank CD, with its type and size printed on it. While the drive works
+ * on it, it spins, and the theme's accent spreads from the middle as far as the laser
  * has got. Once it's burned it whirls round. Dragging turns it, and it swings back when let go. Shows `fallback`
  * where WebGL isn't available.
  */
@@ -43,7 +64,7 @@ export function CdRender({
 }) {
   const accent = useThemeAccent() ?? "#7b8cde";
   const reduceMotion = useReducedMotion() === true;
-  const spinning = burn?.status === "running";
+  const spinning = useDriveWorking(burn);
   const written = burn ? discWritten(burn) : 0;
   const done = burn?.status === "finished" && !burnNeedsAttention(burn);
   const stateRef = useRef({ spinning, written, done });
