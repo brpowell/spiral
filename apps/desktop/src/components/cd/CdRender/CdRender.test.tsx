@@ -6,6 +6,7 @@ import { CdRender } from "./CdRender";
 import { mountCdScene } from "./cdScene";
 
 const scene = { update: vi.fn(), setPrint: vi.fn(), dispose: vi.fn() };
+vi.mock("@/lib/scheduling", () => ({ afterViewSwap: () => Promise.resolve() }));
 vi.mock("./cdScene", () => ({ mountCdScene: vi.fn(() => scene) }));
 
 beforeEach(() => {
