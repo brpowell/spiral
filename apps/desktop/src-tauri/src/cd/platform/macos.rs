@@ -433,10 +433,7 @@ fn read_write_capabilities(drive_id: &str) -> Option<CdWriteCapabilities> {
         .ok()?
         .map_err(|err| eprintln!("cd: can't tell what {drive_id} can write: {err}"))
         .ok()?;
-    Some(CdWriteCapabilities {
-        session_at_once: report.session_at_once.is_some(),
-        cd_text: report.cd_text && report.disc.lead_in_start.is_some(),
-    })
+    Some(report.write_capabilities())
 }
 
 fn read_cdtext_in_process(drive_id: &str) -> Option<ParsedCdText> {

@@ -14,11 +14,15 @@ use super::cd_text_packs::parse_cd_text_response;
 use super::disc_state::{blank_disc, mmc, BlankDisc, DiscContents};
 use super::session::{
     begin_phase, cached_has_audio_cd_for_drive, drive_had_successful_read,
-    invalidate_all_presence_cache, invalidate_presence_cache, is_any_drive_busy,
+    invalidate_all_presence_cache, invalidate_presence_cache, is_any_drive_busy, is_burning,
     is_read_in_progress, mark_drive_read_success, prune_missing_drives, remove_drive,
     should_defer_user_disc_read, update_status_cache, DriveSessionPhase, PRESENCE_CACHE_TTL,
 };
-use crate::cd::types::{CdDisc, CdDiscCdText, CdDrive};
+use super::sg_io;
+use crate::cd::burn::drive::query_drive;
+use crate::cd::burn::writer::connection::DataPhase;
+use crate::cd::gate::cd_burning_available;
+use crate::cd::types::{CdDisc, CdDiscCdText, CdDiscState, CdDrive};
 
 const DISC_READ_ATTEMPTS: u32 = 4;
 const DISC_READ_ATTEMPTS_KNOWN: u32 = 2;
@@ -29,6 +33,7 @@ const SECTORS_PER_SECOND: f64 = 75.0;
 
 /// Output buffer for MMC READ TOC Format=CDTEXT.
 const CDTEXT_READ_BUFFER_SIZE: usize = 0x2000;
+const SG_READ_TIMEOUT: Duration = Duration::from_secs(30);
 
 // linux/cdrom.h
 const CDROMREADTOCHDR: libc::c_ulong = 0x5305;
@@ -42,12 +47,6 @@ const CDROM_LBA: u8 = 0x01;
 const CDROM_LEADOUT: u8 = 0xAA;
 const CDROM_DATA_TRACK: u8 = 0x04;
 const CDS_DISC_OK: i32 = 4;
-
-// scsi/sg.h
-const SG_IO: libc::c_ulong = 0x2285;
-const SG_DXFER_FROM_DEV: i32 = -3;
-const SG_INFO_OK_MASK: u32 = 0x1;
-const SG_INFO_OK: u32 = 0x0;
 
 /// Serialize in-process optical I/O — concurrent ioctl can confuse drives.
 static DRIVE_IO_LOCK: Mutex<()> = Mutex::new(());
@@ -117,32 +116,6 @@ struct CdromReadAudio {
     nframes: i32,
     _pad1: [u8; 4],
     buf: *mut u8,
-}
-
-#[repr(C)]
-struct SgIoHdr {
-    interface_id: i32,
-    dxfer_direction: i32,
-    cmd_len: u8,
-    mx_sb_len: u8,
-    iovec_count: u16,
-    dxfer_len: u32,
-    dxferp: *mut libc::c_void,
-    cmdp: *mut u8,
-    sbp: *mut u8,
-    timeout: u32,
-    flags: u32,
-    pack_id: i32,
-    usr_ptr: *mut libc::c_void,
-    status: u8,
-    masked_status: u8,
-    msg_status: u8,
-    sb_len_wr: u8,
-    host_status: u16,
-    driver_status: u16,
-    resid: i32,
-    duration: u32,
-    info: u32,
 }
 
 struct DriveHandle {
@@ -468,6 +441,10 @@ pub fn list_drives_try() -> Option<Result<Vec<CdDrive>, String>> {
 }
 
 fn cached_probe_presence(drive_id: &str) -> Option<bool> {
+    // The writer needs the drive to itself.
+    if is_burning(drive_id) {
+        return Some(true);
+    }
     if is_read_in_progress(drive_id) {
         return Some(cached_has_audio_cd_for_drive(drive_id, PRESENCE_CACHE_TTL).unwrap_or(true));
     }
@@ -551,7 +528,14 @@ pub fn get_disc_info(drive_id: &str) -> Result<Option<CdDisc>, String> {
         Err(err) => return Err(err),
     };
 
-    Ok(Some(super::disc::build_disc(&drive_id, &contents)))
+    let mut disc = super::disc::build_disc(&drive_id, &contents);
+    if disc.state == CdDiscState::Blank && cd_burning_available() {
+        disc.write_capabilities = with_drive_lock(|| query_drive(&drive_id))?
+            .map_err(|err| eprintln!("cd: can't tell what {drive_id} can write: {err}"))
+            .ok()
+            .map(|report| report.write_capabilities());
+    }
+    Ok(Some(disc))
 }
 
 fn read_cd_text_raw(fd: RawFd) -> Result<Vec<u8>, String> {
@@ -576,40 +560,13 @@ enum SgError {
 
 /// Send a data-in MMC command through SG_IO and return the bytes the drive transferred.
 fn sg_read(fd: RawFd, cdb: &[u8], alloc: u16) -> Result<Vec<u8>, SgError> {
-    let mut cdb = cdb.to_vec();
     let mut buffer = vec![0u8; usize::from(alloc)];
-    let mut sense = [0u8; 32];
-    let mut hdr = SgIoHdr {
-        interface_id: i32::from(b'S'),
-        dxfer_direction: SG_DXFER_FROM_DEV,
-        cmd_len: cdb.len() as u8,
-        mx_sb_len: sense.len() as u8,
-        iovec_count: 0,
-        dxfer_len: buffer.len() as u32,
-        dxferp: buffer.as_mut_ptr().cast(),
-        cmdp: cdb.as_mut_ptr(),
-        sbp: sense.as_mut_ptr(),
-        timeout: 30_000,
-        flags: 0,
-        pack_id: 0,
-        usr_ptr: std::ptr::null_mut(),
-        status: 0,
-        masked_status: 0,
-        msg_status: 0,
-        sb_len_wr: 0,
-        host_status: 0,
-        driver_status: 0,
-        resid: 0,
-        duration: 0,
-        info: 0,
-    };
-
-    ioctl_ptr(fd, SG_IO, &mut hdr).map_err(SgError::Ioctl)?;
-    if (hdr.info & SG_INFO_OK_MASK) != SG_INFO_OK || hdr.status != 0 {
+    let done = sg_io::send(fd, cdb, DataPhase::In(&mut buffer), SG_READ_TIMEOUT)
+        .map_err(|err| SgError::Ioctl(err.to_string()))?;
+    if !done.is_good() {
         return Err(SgError::Status);
     }
-    let transferred = buffer.len().saturating_sub(hdr.resid.max(0) as usize);
-    buffer.truncate(transferred);
+    buffer.truncate(done.transferred);
     Ok(buffer)
 }
 
@@ -701,6 +658,5 @@ mod tests {
         assert_eq!(std::mem::size_of::<CdromTochdr>(), 2);
         assert_eq!(std::mem::size_of::<CdromTocentry>(), 12);
         assert_eq!(std::mem::size_of::<CdromReadAudio>(), 24);
-        assert_eq!(std::mem::size_of::<SgIoHdr>(), 88);
     }
 }

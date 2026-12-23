@@ -6,12 +6,18 @@
 //! - `ClaimedDrive::release` does the same and returns the drive's id from then on, `None` if its
 //!   disc is gone.
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod common;
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 mod unsupported;
 
+#[cfg(target_os = "linux")]
+pub use linux::{query_drive, ClaimedDrive};
 #[cfg(target_os = "macos")]
 pub use macos::{query_drive, ClaimedDrive};
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub use unsupported::{query_drive, ClaimedDrive};

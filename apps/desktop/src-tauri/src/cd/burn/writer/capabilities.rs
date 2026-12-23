@@ -11,6 +11,8 @@ use super::mode::CANT_BURN;
 use super::session::Session;
 use crate::cd::platform::disc_state::mmc;
 use crate::cd::platform::disc_state::RecordingStatus;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use crate::cd::types::CdWriteCapabilities;
 
 const FEATURE_CD_TRACK_AT_ONCE: u16 = 0x002D;
 const FEATURE_CD_MASTERING: u16 = 0x002E;
@@ -59,6 +61,17 @@ pub struct DriveReport {
     pub disc: DiscReport,
     /// Units of 1000 bytes/s, fastest first. Empty when the drive doesn't say.
     pub write_speeds: Vec<u32>,
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+impl DriveReport {
+    /// What the UI is told about a blank disc in this drive.
+    pub fn write_capabilities(&self) -> CdWriteCapabilities {
+        CdWriteCapabilities {
+            session_at_once: self.session_at_once.is_some(),
+            cd_text: self.cd_text && self.disc.lead_in_start.is_some(),
+        }
+    }
 }
 
 /// Ask the drive and the disc what they can do. Fails if there is no disc to ask about.

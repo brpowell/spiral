@@ -5,6 +5,9 @@ pub struct KeepAwake {
     #[cfg(target_os = "macos")]
     activity:
         objc2::rc::Retained<objc2::runtime::ProtocolObject<dyn objc2_foundation::NSObjectProtocol>>,
+    /// The lock lasts as long as this is open.
+    #[cfg(target_os = "linux")]
+    _inhibitor: Option<zbus::zvariant::OwnedFd>,
 }
 
 impl KeepAwake {
@@ -18,11 +21,37 @@ impl KeepAwake {
         }
     }
 
-    // Linux and Windows can't burn yet, so there is nothing to stay awake for.
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    pub fn new() -> Self {
+        // A system without logind burns all the same.
+        let inhibitor = inhibit_sleep()
+            .map_err(|err| eprintln!("cd burn: can't hold off sleep: {err}"))
+            .ok();
+        Self {
+            _inhibitor: inhibitor,
+        }
+    }
+
+    // Windows can't burn yet, so there is nothing to stay awake for.
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     pub fn new() -> Self {
         Self {}
     }
+}
+
+/// Asks logind not to suspend, whether the desktop or an idle timer wants to.
+#[cfg(target_os = "linux")]
+fn inhibit_sleep() -> zbus::Result<zbus::zvariant::OwnedFd> {
+    zbus::blocking::Connection::system()?
+        .call_method(
+            Some("org.freedesktop.login1"),
+            "/org/freedesktop/login1",
+            Some("org.freedesktop.login1.Manager"),
+            "Inhibit",
+            &("sleep:idle", "Spiral", "Burning a CD", "block"),
+        )?
+        .body()
+        .deserialize()
 }
 
 #[cfg(target_os = "macos")]
