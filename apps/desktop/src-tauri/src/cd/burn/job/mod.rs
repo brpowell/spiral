@@ -10,6 +10,7 @@
 
 mod awake;
 mod burner;
+mod session_end;
 #[cfg(any(test, all(debug_assertions, not(test))))]
 pub mod simulated;
 pub mod state;
@@ -42,6 +43,7 @@ use crate::cd::gate::cd_burning_available;
 use crate::cd::types::{CdDisc, CdDiscState};
 use awake::KeepAwake;
 use burner::{Burned, Burner, SystemBurner};
+use session_end::SessionHold;
 use state::{BurnPass, BurnState, BurnStatus, LogEvent, Pace};
 use verify::{check_audio, check_cd_text, check_track_list, expected_tracks, Check, Verification};
 
@@ -73,6 +75,8 @@ pub struct BurnRequest {
     pub verify_audio: bool,
     /// Units of 1000 bytes/s, one of [`BurnerCheck::write_speeds`]. `None` is the maximum.
     pub speed: Option<u16>,
+    /// What Windows tells the user when they shut down during the burn.
+    pub shutdown_reason: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -330,6 +334,7 @@ pub fn start(app: AppHandle, request: BurnRequest) -> Result<BurnState, BurnErro
             "Spiral is already burning a disc.",
         ));
     }
+    let hold_app = app.clone();
     let report = move |state: &BurnState| {
         if let Err(err) = app.emit(BURN_STATE_EVENT, state) {
             eprintln!("cd burn: emit failed: {err}");
@@ -340,6 +345,8 @@ pub fn start(app: AppHandle, request: BurnRequest) -> Result<BurnState, BurnErro
     std::thread::Builder::new()
         .name("cd-burn".into())
         .spawn(move || {
+            // Dropped however the burn ends, a panic included.
+            let _hold = SessionHold::new(&hold_app, &request.shutdown_reason);
             let mut burner = burner_for(&request.drive_id);
             run(&job_handle, burner.as_mut(), &request);
         })

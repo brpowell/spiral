@@ -97,6 +97,7 @@ describe("starting", () => {
       testFirst: true,
       verifyAudio: true,
       speed: 4234,
+      shutdownReason: "Spiral is burning a CD. Stopping now can ruin the disc.",
     });
     expect(useNavigationStore.getState().cdDriveId).toBe("disk6");
     expect(store().burn?.id).toBe("burn-1");

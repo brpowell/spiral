@@ -81,6 +81,7 @@ impl Setup {
             test_first: false,
             verify_audio: true,
             speed: None,
+            shutdown_reason: String::new(),
         };
         Self {
             world: Arc::new(Mutex::new(World::new(config))),
