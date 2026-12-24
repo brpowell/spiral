@@ -139,7 +139,7 @@ pub fn send(
 /// Windows takes the timeout in seconds. Never less than was asked for, and never 0.
 fn whole_seconds(timeout: Duration) -> u32 {
     let round_up = u64::from(timeout.subsec_nanos() > 0);
-    u32::try_from(timeout.as_secs() + round_up)
+    u32::try_from(timeout.as_secs().saturating_add(round_up))
         .unwrap_or(u32::MAX)
         .max(1)
 }
