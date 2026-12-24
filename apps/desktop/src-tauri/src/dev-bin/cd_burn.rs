@@ -1,6 +1,6 @@
 //! Tries the CD writer on a real drive. See `--help`.
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn main() {
     if let Err(message) = tool::run() {
         eprintln!("{message}");
@@ -8,13 +8,13 @@ fn main() {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn main() {
-    eprintln!("cd_burn only works on macOS so far.");
+    eprintln!("cd_burn only works on macOS and Linux so far.");
     std::process::exit(1);
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod tool {
     use std::path::PathBuf;
 
@@ -31,7 +31,8 @@ Commands:
   verify   Read a burned disc back and compare it with what was sent.
 
 Options:
-  --drive <disk>   The drive, as in `drutil status`, e.g. disk6. Always needed.
+  --drive <disk>   The drive. Always needed. macOS: as in `drutil status`, e.g. disk6.
+                   Linux: its device, e.g. /dev/sr0.
   --dir <folder>   Where the test audio is kept. Needed by burn and verify.
   --claim          check: take the drive over first, as a burn does.
   --speed <kB/s>   burn: one of the speeds that check lists. Default: the fastest.

@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -78,6 +79,7 @@ pub struct CdDiscCdText {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub artist: Option<String>,
     pub track_titles: Vec<CdTrackTitle>,
+    pub track_artists: Vec<CdTrackArtist>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -85,4 +87,52 @@ pub struct CdDiscCdText {
 pub struct CdTrackTitle {
     pub number: u32,
     pub title: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CdTrackArtist {
+    pub number: u32,
+    pub artist: String,
+}
+
+/// What a disc's CD-Text says, however it was read. Tracks are keyed by number.
+#[derive(Debug, Default, Clone)]
+pub struct ParsedCdText {
+    pub album: Option<String>,
+    pub artist: Option<String>,
+    pub track_titles: HashMap<u32, String>,
+    pub track_artists: HashMap<u32, String>,
+}
+
+impl ParsedCdText {
+    pub fn is_empty(&self) -> bool {
+        self.album.is_none()
+            && self.artist.is_none()
+            && self.track_titles.is_empty()
+            && self.track_artists.is_empty()
+    }
+
+    /// For the UI; None when the disc has no text.
+    pub fn into_disc_text(self, drive_id: impl Into<String>) -> Option<CdDiscCdText> {
+        if self.is_empty() {
+            return None;
+        }
+        let sorted = |by_track: HashMap<u32, String>| {
+            let mut texts: Vec<_> = by_track.into_iter().collect();
+            texts.sort_unstable();
+            texts.into_iter()
+        };
+        Some(CdDiscCdText {
+            drive_id: drive_id.into(),
+            album: self.album,
+            artist: self.artist,
+            track_titles: sorted(self.track_titles)
+                .map(|(number, title)| CdTrackTitle { number, title })
+                .collect(),
+            track_artists: sorted(self.track_artists)
+                .map(|(number, artist)| CdTrackArtist { number, artist })
+                .collect(),
+        })
+    }
 }

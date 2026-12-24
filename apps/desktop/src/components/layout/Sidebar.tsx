@@ -34,6 +34,8 @@ import { SidebarItem } from "./SidebarItem/SidebarItem";
 import { SidebarMoreMenu } from "./SidebarMoreMenu";
 import { SidebarPlaylistItem } from "./SidebarPlaylistItem";
 import { SidebarStudioItem } from "./SidebarStudioItem";
+import { SidebarCdBurnItem } from "./SidebarCdBurnItem";
+import { isBurnActive, useCdBurnStore } from "@/store/useCdBurnStore";
 import { SidebarCdDriveItem } from "./SidebarCdDriveItem";
 import { SidebarDeviceItem } from "./SidebarDeviceItem";
 import "./Sidebar.css";
@@ -87,17 +89,23 @@ export function Sidebar() {
   const playlistId = useNavigationStore((s) => s.playlistId);
   const cdDriveId = useNavigationStore((s) => s.cdDriveId);
   const deviceId = useNavigationStore((s) => s.deviceId);
+  const burningDriveId = useCdBurnStore((s) =>
+    isBurnActive(s.burn) ? (s.burn?.driveId ?? null) : null,
+  );
+  const isBurning = burningDriveId != null;
   const setView = useNavigationStore((s) => s.setView);
   const playlists = usePlaylistStore((s) => s.playlists);
   const reorderPlaylists = usePlaylistStore((s) => s.reorderPlaylists);
   const cdDrives = useCdStore((s) => s.drives);
   const discsByDriveId = useCdStore((s) => s.discsByDriveId);
   const cdtextAttemptedDriveIds = useCdStore((s) => s.cdtextAttemptedDriveIds);
-  const readyCdDrives = cdDrives.filter((drive) =>
-    isCdSidebarDiscReady(
-      discsByDriveId[drive.id],
-      cdtextAttemptedDriveIds.has(drive.id),
-    ),
+  const readyCdDrives = cdDrives.filter(
+    (drive) =>
+      drive.id !== burningDriveId &&
+      isCdSidebarDiscReady(
+        discsByDriveId[drive.id],
+        cdtextAttemptedDriveIds.has(drive.id),
+      ),
   );
   const pairedDevices = usePairedDevices(useDevicesAvailable());
   const openPlaylistEditor = usePlaylistStore((s) => s.openPlaylistEditor);
@@ -134,9 +142,10 @@ export function Sidebar() {
           </li>
         </SidebarList>
 
-        {readyCdDrives.length > 0 || pairedDevices.length > 0 ? (
+        {readyCdDrives.length > 0 || pairedDevices.length > 0 || isBurning ? (
           <SidebarSection label={t("library:views.devices.title")}>
             <ul className="sidebar__device-list">
+              {isBurning ? <SidebarCdBurnItem /> : null}
               {readyCdDrives.map((drive) => (
                 <SidebarCdDriveItem key={drive.id} drive={drive} />
               ))}

@@ -24,7 +24,7 @@ import {
   IconPlay,
 } from "@/components/icons";
 import { useDeletePlaylistDialog } from "@/hooks/useDeletePlaylistDialog";
-import { useCdBurningAvailable } from "@/store/useCdBurningAvailableStore";
+import { useCanAddToCd } from "@/hooks/useCanAddToCd";
 import { useCdBurnListStore } from "@/store/useCdBurnListStore";
 import { usePlayerStore } from "@/store/usePlayerStore";
 import { usePlaylistStore } from "@/store/usePlaylistStore";
@@ -76,7 +76,7 @@ function PlaylistDetailContent({ playlist }: { playlist: Playlist }) {
     (s) => s.reorderPlaylistTracks,
   );
   const { requestDelete, deleteDialog } = useDeletePlaylistDialog(playlist);
-  const cdBurningAvailable = useCdBurningAvailable();
+  const canAddToCd = useCanAddToCd();
   const addGroupToCd = useCdBurnListStore((s) => s.addGroup);
 
   const tracks = useMemo(
@@ -156,7 +156,7 @@ function PlaylistDetailContent({ playlist }: { playlist: Playlist }) {
                 <MenuButton
                   triggerPlacement="below-start"
                   ariaLabel={t("views.playlists.actionsAria")}
-                  layoutDeps={[tracks.length, cdBurningAvailable]}
+                  layoutDeps={[tracks.length, canAddToCd]}
                   size="sm"
                   variant="secondary"
                 >
@@ -181,7 +181,7 @@ function PlaylistDetailContent({ playlist }: { playlist: Playlist }) {
                           handlePlayAll();
                         }}
                       />
-                      {cdBurningAvailable && tracks.length > 0 ? (
+                      {canAddToCd && tracks.length > 0 ? (
                         <ContextMenuItem
                           icon={<IconDisc2 />}
                           label={t("actions.addToCd")}

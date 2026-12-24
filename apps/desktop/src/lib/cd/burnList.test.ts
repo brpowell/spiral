@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
+import { burnState } from "@/lib/cd/cdBurnTestState";
 import type { Album } from "@/types/album";
 import type { Playlist } from "@/types/playlist";
 import type { Track } from "@/types/track";
 import {
+  burnRowProgress,
   albumBurnSource,
   burnDowngrade,
   burnDropTargetFromOrder,
@@ -10,6 +12,7 @@ import {
   burnGroupsFromTracks,
   burnLayout,
   burnListFits,
+  burnListProblem,
   burnListRows,
   defaultBurnDiscText,
   moveBurnTrack,
@@ -321,9 +324,71 @@ describe("capacity", () => {
     expect(burnLayout([])).toEqual({ tracks: [], totalSeconds: 0 });
   });
 
+  it("adds a gap to every track on a drive that can't burn gapless", () => {
+    const groups = [album("1", "2", "3")];
+    const extra =
+      burnLayout(groups, { gapless: false }).totalSeconds -
+      burnLayout(groups).totalSeconds;
+    expect(extra).toBeCloseTo((3 * 154) / 75 - 2);
+  });
+
+  it("knows which lists no disc can hold", () => {
+    const list = (...seconds: (number | null)[]) =>
+      burnGroupsFromTracks(seconds.map((s, i) => track(String(i), s)));
+    expect(burnListProblem(list(60, null, 4))).toBeNull();
+    expect(burnListProblem(list(60, 3.9))).toEqual({
+      kind: "trackTooShort",
+      number: 2,
+    });
+    expect(burnListProblem(list(...Array(100).fill(60)))).toEqual({
+      kind: "tooManyTracks",
+    });
+  });
+
   it("fits when the sectors needed are at most the free sectors", () => {
     expect(burnListFits(60, 60 * 75)).toBe(true);
     expect(burnListFits(60.01, 60 * 75)).toBe(false);
     expect(burnListFits(5000, null)).toBe(true);
+  });
+});
+
+describe("a burn's progress on the rows", () => {
+  const rows = ["a", "b", "c"];
+  const at = (change: Parameters<typeof burnState>[0]) =>
+    burnRowProgress(burnState(change), rows);
+
+  it("marks the written tracks and the one being written", () => {
+    expect(at({})).toEqual({
+      pendingIds: new Set(["b", "c"]),
+      activeId: "b",
+      writtenIds: new Set(["a"]),
+    });
+  });
+
+  it("has every track waiting until one is really being written", () => {
+    for (const change of [
+      { phase: { name: "preparingAudio" } },
+      { phase: { name: "calibrating" } },
+      { phase: { name: "leadIn" } },
+      { pass: "test" },
+      { pass: "test", phase: { name: "finishing" } },
+      { status: "needsDisc", pass: "test" },
+    ] as const) {
+      expect(at(change)).toEqual({ pendingIds: new Set(rows), activeId: null });
+    }
+  });
+
+  it("has every track written once the disc is being finished, or is done", () => {
+    for (const change of [
+      { phase: { name: "finishing" } },
+      { status: "finished" },
+    ] as const) {
+      expect(at(change).writtenIds).toEqual(new Set(rows));
+    }
+  });
+
+  it("marks nothing when the burn didn't make it, or isn't of this list", () => {
+    expect(at({ status: "failed" })).toEqual({ activeId: null });
+    expect(at({ trackCount: 4 })).toEqual({ activeId: null });
   });
 });

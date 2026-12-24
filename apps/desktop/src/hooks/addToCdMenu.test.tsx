@@ -4,7 +4,12 @@ import {
   resetCdBurningAvailableForTests,
   setCdBurningAvailableForTests,
 } from "@/store/useCdBurningAvailableStore";
+import { burnState } from "@/lib/cd/cdBurnTestState";
+import { useBackgroundTasksStore } from "@/store/useBackgroundTasksStore";
 import { useCdBurnListStore } from "@/store/useCdBurnListStore";
+import { useCdBurnStore } from "@/store/useCdBurnStore";
+import { useCdStore } from "@/store/useCdStore";
+import type { CdDisc } from "@/types/cd";
 import { usePlayerStore } from "@/store/usePlayerStore";
 import type { Album } from "@/types/album";
 import type { Playlist } from "@/types/playlist";
@@ -82,9 +87,29 @@ function shape() {
     .groups.map((group) => group.tracks.map((t) => t.trackId));
 }
 
+function toast() {
+  const task = useBackgroundTasksStore
+    .getState()
+    .tasks.find((item) => item.key === "cd-added");
+  return task && [task.label, task.detail];
+}
+
+/** A drive with a disc in it, blank unless said otherwise. */
+function insert(state: CdDisc["state"] = "blank") {
+  useCdStore.setState({
+    drives: [{ id: "disk6", name: "Burner", hasDisc: true }],
+    discsByDriveId: {
+      disk6: { driveId: "disk6", state, tracks: [] } as CdDisc,
+    },
+  });
+}
+
 beforeEach(() => {
   usePlayerStore.setState({ library: tracks, selectedTrackIds: [] });
   useCdBurnListStore.getState().clear();
+  useCdBurnStore.setState({ burn: null });
+  useBackgroundTasksStore.setState({ tasks: [] });
+  insert();
 });
 
 afterEach(() => {
@@ -101,12 +126,48 @@ describe("Add to CD", () => {
     ).not.toBeInTheDocument();
   });
 
+  it.each(harnesses)(
+    "is hidden on the %s menu with no blank disc in a drive",
+    (_, H) => {
+      setCdBurningAvailableForTests(true);
+      insert("audio");
+      render(<H />);
+      openMenu();
+      expect(
+        screen.queryByRole("menuitem", { name: /to CD/ }),
+      ).not.toBeInTheDocument();
+    },
+  );
+
+  it("is hidden while a disc burns", () => {
+    setCdBurningAvailableForTests(true);
+    useCdBurnStore.setState({ burn: burnState() });
+    render(<TrackHarness />);
+    openMenu();
+    expect(
+      screen.queryByRole("menuitem", { name: /to CD/ }),
+    ).not.toBeInTheDocument();
+  });
+
   it("adds a track as a group of its own", () => {
     setCdBurningAvailableForTests(true);
     render(<TrackHarness />);
     openMenu();
     fireEvent.click(screen.getByRole("menuitem", { name: "Add to CD" }));
     expect(shape()).toEqual([["1"]]);
+    expect(toast()).toEqual(["Added to CD for burning", "One"]);
+  });
+
+  it("comes after Add to Playlist on the track menu", () => {
+    setCdBurningAvailableForTests(true);
+    render(<TrackHarness />);
+    openMenu();
+    const names = screen
+      .getAllByRole("menuitem")
+      .map((item) => item.textContent);
+    expect(names.indexOf("Add to CD")).toBe(
+      names.indexOf("Add to Playlist") + 1,
+    );
   });
 
   it("adds an album whole, as one group", () => {
@@ -115,6 +176,7 @@ describe("Add to CD", () => {
     openMenu();
     fireEvent.click(screen.getByRole("menuitem", { name: "Add to CD" }));
     expect(shape()).toEqual([["1", "2"]]);
+    expect(toast()).toEqual(["Added to CD for burning", "2 tracks"]);
     expect(useCdBurnListStore.getState().groups[0]).toMatchObject({
       kind: "album",
       title: "A",
@@ -128,6 +190,7 @@ describe("Add to CD", () => {
     openMenu();
     fireEvent.click(screen.getByRole("menuitem", { name: "Add to CD" }));
     expect(shape()).toEqual([["2", "1"]]);
+    expect(toast()).toEqual(["Added to CD for burning", "2 tracks"]);
     expect(useCdBurnListStore.getState().groups[0]).toMatchObject({
       kind: "playlist",
       title: "Mix",

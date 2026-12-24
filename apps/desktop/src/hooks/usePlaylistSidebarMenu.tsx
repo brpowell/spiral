@@ -14,7 +14,7 @@ import {
 import { t } from "@/lib/i18n/i18n";
 import { playlistBurnSource } from "@/lib/cd/burnList";
 import { resolvePlaylistTracks } from "@/lib/playlists/playlists";
-import { useCdBurningAvailable } from "@/store/useCdBurningAvailableStore";
+import { useCanAddToCd } from "@/hooks/useCanAddToCd";
 import { useCdBurnListStore } from "@/store/useCdBurnListStore";
 import { usePlayerStore } from "@/store/usePlayerStore";
 import { usePlaylistStore } from "@/store/usePlaylistStore";
@@ -26,7 +26,7 @@ export function usePlaylistSidebarMenu(playlist: Playlist) {
   const library = usePlayerStore((s) => s.library);
   const addToQueue = usePlayerStore((s) => s.addToQueue);
   const openPlaylistEditor = usePlaylistStore((s) => s.openPlaylistEditor);
-  const cdBurningAvailable = useCdBurningAvailable();
+  const canAddToCd = useCanAddToCd();
   const addGroupToCd = useCdBurnListStore((s) => s.addGroup);
   const { requestDelete, deleteDialog } = useDeletePlaylistDialog(playlist);
 
@@ -38,7 +38,7 @@ export function usePlaylistSidebarMenu(playlist: Playlist) {
 
   const { onContextMenu, closeMenu, open, anchor, position, menuRef } =
     useContextMenu({
-      layoutDeps: [trackIds.length, cdBurningAvailable],
+      layoutDeps: [trackIds.length, canAddToCd],
     });
 
   const openEditor = useCallback(() => {
@@ -73,7 +73,7 @@ export function usePlaylistSidebarMenu(playlist: Playlist) {
           }}
         />
       ) : null}
-      {cdBurningAvailable && trackIds.length > 0 ? (
+      {canAddToCd && trackIds.length > 0 ? (
         <ContextMenuItem
           icon={<IconDisc2 />}
           label={t("library:actions.addToCd")}

@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { burnState } from "@/lib/cd/cdBurnTestState";
+import { useCdBurnStore } from "./useCdBurnStore";
 import { useUpdaterStore } from "./useUpdaterStore";
 
 const {
@@ -93,8 +95,11 @@ describe("useUpdaterStore", () => {
         return done.then(() => "task-id");
       },
     );
+    useCdBurnStore.setState({ burn: null, starting: false });
     useUpdaterStore.setState({
       status: "idle",
+      installing: false,
+      restartVersion: null,
       availableUpdate: null,
       mockRelease: false,
       lastError: null,
@@ -311,6 +316,7 @@ describe("useUpdaterStore", () => {
   it("does not start a second install while one is already downloading", async () => {
     useUpdaterStore.setState({
       status: "downloading",
+      installing: true,
       availableUpdate: {
         version: "0.2.0",
         currentVersion: "0.1.0",
@@ -327,6 +333,117 @@ describe("useUpdaterStore", () => {
       status: "downloading",
       downloadedBytes: 40,
       contentLength: 100,
+    });
+  });
+
+  describe("around a burn", () => {
+    const update = { version: "0.2.0", currentVersion: "0.1.0" };
+
+    /** An install that is under way until `finish` or `fail`. */
+    function startInstall() {
+      let finish!: () => void;
+      let fail!: (error: Error) => void;
+      let mayRestart!: () => boolean;
+      mockDownloadAndInstallPendingUpdate.mockImplementation(
+        (_onProgress: unknown, may: () => boolean) =>
+          new Promise<boolean>((resolve, reject) => {
+            mayRestart = may;
+            finish = () => resolve(may());
+            fail = reject;
+          }),
+      );
+      useUpdaterStore.setState({
+        status: "available",
+        availableUpdate: update,
+      });
+      const done = useUpdaterStore.getState().installAvailableUpdate();
+      return { done, finish, fail, mayRestart };
+    }
+
+    it.each(["automatic", "manual"] as const)(
+      "ignores a check that finishes during the install (%s)",
+      async (reason) => {
+        let found!: (value: typeof update) => void;
+        mockCheckForAvailableUpdate.mockReturnValue(
+          new Promise((resolve) => (found = resolve)),
+        );
+        const check = useUpdaterStore.getState().checkForUpdates({ reason });
+        const install = startInstall();
+        found({ ...update, version: "0.3.0" });
+        await check;
+
+        expect(useUpdaterStore.getState()).toMatchObject({
+          status: "downloading",
+          installing: true,
+          availableUpdate: update,
+        });
+        await useUpdaterStore.getState().installAvailableUpdate();
+        expect(mockDownloadAndInstallPendingUpdate).toHaveBeenCalledOnce();
+
+        install.finish();
+        await install.done;
+      },
+    );
+
+    it("starts no check during the install", async () => {
+      const install = startInstall();
+      await useUpdaterStore.getState().checkForUpdates();
+      expect(mockCheckForAvailableUpdate).not.toHaveBeenCalled();
+      install.finish();
+      await install.done;
+    });
+
+    it("installs nothing while a burn is starting", async () => {
+      useUpdaterStore.setState({
+        status: "available",
+        availableUpdate: update,
+      });
+      useCdBurnStore.setState({ starting: true });
+      await useUpdaterStore.getState().installAvailableUpdate();
+      expect(mockDownloadAndInstallPendingUpdate).not.toHaveBeenCalled();
+      expect(useUpdaterStore.getState().installing).toBe(false);
+    });
+
+    it("leaves the update for the next start if a burn is on", async () => {
+      const install = startInstall();
+      expect(install.mayRestart()).toBe(true);
+      useCdBurnStore.setState({ burn: burnState() });
+      expect(install.mayRestart()).toBe(false);
+      install.finish();
+      await install.done;
+
+      expect(lastCtx.settleAs).toHaveBeenCalledWith(
+        expect.objectContaining({
+          status: "info",
+          label: "common:updates.needsRestart.label",
+        }),
+      );
+      expect(useUpdaterStore.getState()).toMatchObject({
+        status: "ready",
+        installing: false,
+        availableUpdate: null,
+      });
+
+      // The running version is still the old one, so a check finds it again.
+      mockCheckForAvailableUpdate.mockResolvedValue(update);
+      await useUpdaterStore.getState().checkForUpdates({ reason: "automatic" });
+      expect(mockShowToast).not.toHaveBeenCalled();
+      expect(useUpdaterStore.getState()).toMatchObject({
+        status: "ready",
+        availableUpdate: null,
+      });
+    });
+
+    it("lets a disc be burned after a failed install", async () => {
+      const install = startInstall();
+      expect(useUpdaterStore.getState().installing).toBe(true);
+      install.fail(new Error("signature failed"));
+      await install.done;
+      expect(useUpdaterStore.getState()).toMatchObject({
+        status: "error",
+        installing: false,
+        availableUpdate: update,
+      });
     });
   });
 

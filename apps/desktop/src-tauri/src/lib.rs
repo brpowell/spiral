@@ -79,6 +79,7 @@ mod packs;
 mod path_scope;
 mod popularity;
 mod position_key;
+mod quit_guard;
 mod rating_sync;
 mod rating_tags;
 mod session;
@@ -104,7 +105,7 @@ mod wikimedia_http;
 pub mod wms_import;
 
 /// Behind the `cd_burn` developer tool.
-#[cfg(all(feature = "dev-bins", target_os = "macos"))]
+#[cfg(all(feature = "dev-bins", any(target_os = "macos", target_os = "linux")))]
 pub use cd::burn::dev_tool as cd_burn_tool;
 mod zip_import;
 
@@ -210,6 +211,8 @@ pub fn run() {
             media_seek_commands::register(app.handle());
 
             accessibility_warmup::install();
+            #[cfg(target_os = "macos")]
+            quit_guard::install(app.handle());
 
             cd::monitor::start_monitor(app.handle().clone());
 
@@ -416,6 +419,18 @@ pub fn run() {
             commands::skin_preferences::get_skin_preferences,
             commands::skin_preferences::save_skin_preferences,
             commands::cd::get_cd_burning_available,
+            commands::cd::check_cd_burner,
+            commands::cd::preview_cd_burn_text,
+            commands::cd::start_cd_burn,
+            commands::cd::get_cd_burn_state,
+            commands::cd::cancel_cd_burn,
+            commands::cd::quit_cd_burn,
+            commands::cd::continue_cd_burn,
+            commands::cd::dismiss_cd_burn,
+            #[cfg(all(debug_assertions, not(test)))]
+            commands::cd::set_fake_cd_drive,
+            #[cfg(all(debug_assertions, not(test)))]
+            commands::cd::insert_fake_cd,
             commands::cd::list_cd_drives,
             commands::cd::probe_cd_drive,
             commands::cd::get_disc_info,

@@ -1,16 +1,15 @@
 //! Whether this build ships CD burning, decided at compile time.
 //!
-//! Off by default, debug builds included, until the writer lands. A build
-//! has it only when it was built with `SPIRAL_ENABLE_CD_BURNING=1` (or
-//! `true`) in the environment, as in `SPIRAL_ENABLE_CD_BURNING=1 npm run
-//! dev`. It is read at compile time, so it changes the binary, and Cargo
+//! Debug builds have it, apart from their tests. A release build has it only
+//! when it was built with `SPIRAL_ENABLE_CD_BURNING=1` (or `true`) in the
+//! environment. That is read at compile time, so it changes the binary, and Cargo
 //! rebuilds when it changes. The frontend asks
 //! [`get_cd_burning_available`](crate::commands::cd::get_cd_burning_available)
 //! before it shows anything about burning; it has no flag of its own.
 
 /// Whether this build ships CD burning.
 pub fn cd_burning_available() -> bool {
-    flag_is_on(option_env!("SPIRAL_ENABLE_CD_BURNING"))
+    cfg!(all(debug_assertions, not(test))) || flag_is_on(option_env!("SPIRAL_ENABLE_CD_BURNING"))
 }
 
 /// `1` or `true`, in any case and with spaces around it.

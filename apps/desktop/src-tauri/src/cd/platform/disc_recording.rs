@@ -5,7 +5,7 @@
 #[path = "cd_text.rs"]
 mod cd_text;
 
-pub use cd_text::{read_cdtext, CdTextData};
+pub use cd_text::read_cdtext;
 
 use super::disc_state::{blank_disc, BlankDisc, DiscContents, RecordableInfo, RecordingStatus};
 use super::disc_toc;

@@ -21,6 +21,12 @@ pub enum BurnErrorCode {
     TooLong,
     TestBurnUnsupported,
     Cancelled,
+    /// A track couldn't be read or decoded; [`BurnError::track`] says which.
+    TrackUnreadable,
+    /// Shorter than the 4 seconds a CD track needs.
+    TrackTooShort,
+    /// The computer couldn't store the prepared audio.
+    Storage,
     /// The prepared audio could not be read.
     Source,
     CueSheetRejected,
@@ -61,6 +67,8 @@ pub struct BurnError {
     pub phase: BurnPhase,
     /// Disc address (LBA) being written; negative in the lead-in and first pregap.
     pub sector: Option<i32>,
+    /// The track to blame, counted from 1, when one is.
+    pub track: Option<u8>,
     pub sense: Option<SenseData>,
     pub retry: RetryHint,
     /// The laser was on, so the disc is most likely unusable.
@@ -87,7 +95,9 @@ impl BurnError {
     pub fn new(code: BurnErrorCode, message: impl Into<String>, at: Position) -> Self {
         use BurnErrorCode as C;
         let retry = match code {
-            C::Unavailable | C::DriveCantBurn | C::TestBurnUnsupported => RetryHint::None,
+            C::Unavailable | C::DriveCantBurn | C::TestBurnUnsupported | C::TrackTooShort => {
+                RetryHint::None
+            }
             C::InvalidPlan | C::TooLong | C::CueSheetRejected | C::CommandRejected
                 if !at.disc_spoiled =>
             {
@@ -104,10 +114,21 @@ impl BurnError {
             message: message.into(),
             phase: at.phase,
             sector: at.sector,
+            track: None,
             sense: None,
             retry,
             disc_spoiled: at.disc_spoiled,
         }
+    }
+
+    /// Something broke in Spiral itself, before any drive was involved.
+    pub fn internal(error: impl std::fmt::Display) -> Self {
+        let at = Position {
+            phase: BurnPhase::Checking,
+            sector: None,
+            disc_spoiled: false,
+        };
+        Self::new(BurnErrorCode::Unknown, error.to_string(), at)
     }
 
     /// Translate a failed command.

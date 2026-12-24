@@ -21,6 +21,8 @@ import { Sidebar } from "./components/layout/Sidebar";
 import { ImportChoiceModal } from "./components/import/ImportChoiceModal/ImportChoiceModal";
 import { ImportDedupeModal } from "./components/import/ImportDedupeModal/ImportDedupeModal";
 import { ConvertConfirmModal } from "./components/ConvertConfirmModal/ConvertConfirmModal";
+import { CdBurnCancelDialog } from "./components/cd/CdBurnCancelDialog/CdBurnCancelDialog";
+import { CdBurnQuitDialog } from "./components/cd/CdBurnQuitDialog/CdBurnQuitDialog";
 import { CdImportCancelDialog } from "./components/cd/CdImportCancelDialog/CdImportCancelDialog";
 import { CdMetadataPicker } from "./components/cd/CdMetadataPicker/CdMetadataPicker";
 import { CdMusicBrainzFetchModal } from "./components/cd/CdMusicBrainzFetchModal/CdMusicBrainzFetchModal";
@@ -66,6 +68,7 @@ import { openEqualizerWindow } from "./lib/equalizer/equalizerWindow";
 import { toggleToastLabWindow } from "./lib/toast/toastLabWindow";
 import { reloadLinkedItemsWithRefresh } from "./lib/items/itemActions";
 import { usesCustomWindowChrome } from "./lib/windows/windowChrome";
+import { useCdBurnMonitor } from "./hooks/useCdBurnMonitor";
 import { useCdMonitor } from "./hooks/useCdMonitor";
 import { useMediaHotkeys } from "./hooks/useMediaHotkeys";
 import { loadTrackListPreferences } from "./components/TrackList/trackListPreferences";
@@ -80,6 +83,7 @@ import { useItemUpdatesStore } from "./store/useItemUpdatesStore";
 import type { ItemUpdate } from "./types/itemRegistry";
 import { startLibraryGroupingSync } from "./lib/grouping/libraryGroupingSync";
 import { scheduleDesignCoverBackfill } from "./lib/playlists/designCoverBackfill";
+import { devCdBurner } from "./lib/cd/devCdBurner";
 import "./App.css";
 
 const showCustomWindowChrome = usesCustomWindowChrome();
@@ -119,6 +123,7 @@ function App() {
 
   useMediaHotkeys();
   useCdMonitor();
+  useCdBurnMonitor();
   usePlaybackSessionPersistence();
   useVisualizerDataProvider();
   useMediaSessionSync();
@@ -185,6 +190,7 @@ function App() {
           toggleStubLocale: () => {
             toggleStubLocaleAndReload();
           },
+          cdBurner: devCdBurner,
         }
       : {}),
   };
@@ -337,6 +343,11 @@ function App() {
         );
         return;
       }
+      if (import.meta.env.DEV && key === "b" && e.altKey && !e.shiftKey) {
+        e.preventDefault();
+        void devCdBurner.insertBlankCd();
+        return;
+      }
       if (key === "r" && e.altKey && !e.shiftKey) {
         e.preventDefault();
         if (!onboarding) void reloadLinkedItemsWithRefresh();
@@ -387,6 +398,8 @@ function App() {
       <CdMusicBrainzFetchModal />
       <CdMetadataPicker />
       <CdImportCancelDialog />
+      <CdBurnCancelDialog />
+      <CdBurnQuitDialog />
       <CrashReportModal
         open={crashModalOpen}
         report={crashReport}

@@ -14,6 +14,8 @@ import { saveLibrarySettings } from "@/lib/tauri";
 import {
   availableUpdateActions,
   availableUpdatePayload,
+  updateBlockedByBurnPayload,
+  updateNeedsRestartPayload,
 } from "@/lib/toast/toastPayloads";
 import { isTauri } from "@/lib/windows/windowRole";
 import {
@@ -21,6 +23,7 @@ import {
   type BackgroundTaskAction,
   type BackgroundTaskSettleAsOptions,
 } from "./useBackgroundTasksStore";
+import { isBurnActive, useCdBurnStore } from "./useCdBurnStore";
 import { useWhatsNewStore } from "./useWhatsNewStore";
 
 export type UpdaterStatus =
@@ -36,7 +39,12 @@ const UPDATER_TOAST_KEY = "updater";
 const UPDATER_INSTALL_TASK_KEY = "updater-install";
 
 interface UpdaterState {
+  /** What to show. A check changes it too: ask `installing` about an install. */
   status: UpdaterStatus;
+  /** From the start of an install to its end, which may be a restart. */
+  installing: boolean;
+  /** The version that is installed but only runs after a restart. */
+  restartVersion: string | null;
   availableUpdate: AvailableUpdateInfo | null;
   /** DEV-only: pending update was seeded by Simulate Update, not the live plugin. */
   mockRelease: boolean;
@@ -118,8 +126,16 @@ function showAvailableUpdateToast(
   );
 }
 
+/** A restart would ruin the disc. */
+function burnInProgress(): boolean {
+  const { burn, starting } = useCdBurnStore.getState();
+  return starting || isBurnActive(burn);
+}
+
 export const useUpdaterStore = create<UpdaterState>((set, get) => ({
   status: "idle",
+  installing: false,
+  restartVersion: null,
   availableUpdate: null,
   mockRelease: false,
   lastError: null,
@@ -158,6 +174,7 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
       return null;
     }
     if (reason === "automatic" && !get().automaticChecksEnabled) return null;
+    if (get().installing) return null;
 
     const previousStatus = get().status;
     const previousAvailable = get().availableUpdate;
@@ -179,6 +196,11 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
       if (notify) {
         set({ notifiedUpdateVersion: available.version });
       }
+    };
+
+    /** The version found is already installed; it only has to be started. */
+    const applyNeedsRestart = (): void => {
+      set({ status: "ready", availableUpdate: null, lastError: null });
     };
 
     const applyUpToDate = (): void => {
@@ -211,6 +233,20 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
             try {
               const available = await checkForAvailableUpdate();
 
+              // An install began meanwhile, and has its own toast.
+              if (get().installing) {
+                ctx.dismissSilently();
+                resolve(null);
+                return;
+              }
+
+              if (available && available.version === get().restartVersion) {
+                applyNeedsRestart();
+                ctx.settleAs(updateNeedsRestartPayload());
+                resolve(null);
+                return;
+              }
+
               if (available) {
                 applyAvailable(available, true);
                 ctx.settleAs(availableUpdatePresentation(available));
@@ -225,6 +261,11 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
               });
               resolve(null);
             } catch (err) {
+              if (get().installing) {
+                ctx.dismissSilently();
+                resolve(null);
+                return;
+              }
               const message = errorMessage(
                 err,
                 t("common:updates.error.check"),
@@ -244,6 +285,12 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
 
     try {
       const available = await checkForAvailableUpdate();
+      if (get().installing) return null;
+
+      if (available && available.version === get().restartVersion) {
+        applyNeedsRestart();
+        return null;
+      }
 
       if (available) {
         const alreadyNotified =
@@ -259,6 +306,7 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
       applyUpToDate();
       return null;
     } catch (err) {
+      if (get().installing) return null;
       const message = errorMessage(err, t("common:updates.error.check"));
       // Avoid nagging on background re-check failures while an update is pending.
       if (!applyCheckFailure(message)) {
@@ -294,7 +342,13 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
 
   installAvailableUpdate: async () => {
     if (!isTauri()) return;
-    if (get().status === "downloading") return;
+    if (get().installing) return;
+    if (burnInProgress()) {
+      useBackgroundTasksStore
+        .getState()
+        .showToast(updateBlockedByBurnPayload());
+      return;
+    }
     const isMock = get().mockRelease;
     if (!isMock && !isUpdaterEnabled()) {
       const message = t("common:updates.error.disabledInDev");
@@ -303,7 +357,8 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
       surfaceUpdaterError(message, detail);
       return;
     }
-    if (!get().availableUpdate) {
+    const update = get().availableUpdate;
+    if (!update) {
       const message = t("common:updates.error.noUpdate");
       set({ status: "error", lastError: message });
       surfaceUpdaterError(message);
@@ -312,6 +367,7 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
 
     set({
       status: "downloading",
+      installing: true,
       lastError: null,
       downloadedBytes: 0,
       contentLength: null,
@@ -328,32 +384,40 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
         progressDisplay: "bar",
         run: async (ctx) => {
           try {
-            await runInstall(({ downloadedBytes, contentLength }) => {
-              set({
-                status: "downloading",
-                downloadedBytes,
-                contentLength,
-              });
-              if (contentLength != null && contentLength > 0) {
-                ctx.setProgress(downloadedBytes, contentLength);
-              }
-            });
+            const restarts = await runInstall(
+              (progress) => {
+                const { downloadedBytes, contentLength } = progress;
+                set({
+                  status: "downloading",
+                  downloadedBytes,
+                  contentLength,
+                });
+                if (contentLength != null && contentLength > 0) {
+                  ctx.setProgress(downloadedBytes, contentLength);
+                }
+              },
+              () => !burnInProgress(),
+            );
             // Real path: relaunch() ends the process. Mock path: location.reload().
-            // If either returns, clear pending state.
+            // If either returns, clear pending state. A restart is still on its
+            // way then, so Burn stays blocked.
             set({
               status: "ready",
+              installing: restarts,
+              restartVersion: update.version,
               availableUpdate: null,
               mockRelease: false,
               notifiedUpdateVersion: null,
             });
-            ctx.dismissSilently();
+            if (restarts) ctx.dismissSilently();
+            else ctx.settleAs(updateNeedsRestartPayload());
             resolve();
           } catch (err) {
             const message = errorMessage(
               err,
               t("common:updates.error.install"),
             );
-            set({ status: "error", lastError: message });
+            set({ status: "error", installing: false, lastError: message });
             ctx.setLabel(t("common:updates.error.install"));
             resolve();
             throw new Error(message);

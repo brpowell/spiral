@@ -14,6 +14,9 @@ const storage = vi.hoisted(() => {
   return data;
 });
 
+// The toast needs a window to time itself out.
+vi.mock("@/lib/cd/cdAddedToast", () => ({ showCdAddedToast: vi.fn() }));
+
 const { CD_BURN_LIST_STORAGE_KEY, useCdBurnListStore } =
   await import("./useCdBurnListStore");
 

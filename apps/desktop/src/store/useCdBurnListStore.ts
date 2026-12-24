@@ -10,6 +10,7 @@ import {
   type BurnGroup,
   type BurnGroupSource,
 } from "@/lib/cd/burnList";
+import { showCdAddedToast } from "@/lib/cd/cdAddedToast";
 import type { Track } from "@/types/track";
 
 /** localStorage key; the list belongs to this user, not to a drive or disc. */
@@ -50,6 +51,7 @@ export const useCdBurnListStore = create<CdBurnListState>()(
         const group = burnGroupFromSource(source);
         if (!group) return;
         set((state) => ({ groups: [...state.groups, group] }));
+        showCdAddedToast(source.tracks);
       },
 
       addTracks: (tracks) => {
@@ -57,6 +59,7 @@ export const useCdBurnListStore = create<CdBurnListState>()(
         set((state) => ({
           groups: [...state.groups, ...burnGroupsFromTracks(tracks)],
         }));
+        showCdAddedToast(tracks);
       },
 
       removeTracks: (entryIds) =>

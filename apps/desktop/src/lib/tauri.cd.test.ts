@@ -25,6 +25,7 @@ describe("getDiscInfo", () => {
       state: "blank",
       freeSectors: 359_843,
       rewritable: false,
+      writeCapabilities: { sessionAtOnce: true, cdText: false },
       tracks: [],
     });
 
@@ -33,6 +34,7 @@ describe("getDiscInfo", () => {
       state: "blank",
       freeSectors: 359_843,
       rewritable: false,
+      writeCapabilities: { sessionAtOnce: true, cdText: false },
       discId: null,
       album: null,
       artist: null,

@@ -12,6 +12,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 use super::audio::{prepare_disc_audio_at, BurnGroup, BurnTrack, PreparedDisc};
+use super::compare::{Comparison, SentAudio, CHANNELS};
 use super::drive::{query_drive, ClaimedDrive};
 use super::writer::events::BurnEvent;
 use super::writer::mode::choose_mode;
@@ -24,11 +25,8 @@ use crate::cd::playback::read_track_pcm;
 /// Frames in each track of each group. None is a whole number of sectors.
 const GROUPS: [&[u64]; 2] = [&[882_123, 750_311, 700_001], &[620_011, 530_003]];
 const CATALOG_NUMBER: &str = "4006381333931";
-const CHANNELS: usize = 2;
 /// The writer's file starts with the first pregap, which players and rippers skip.
-const PREGAP_BYTES: usize = 150 * 2352;
-/// More than any drive's read offset.
-const MAX_OFFSET_FRAMES: usize = 5_000;
+const PREGAP_FRAMES: u64 = 150 * 588;
 
 pub struct BurnRequest<'a> {
     pub drive_id: &'a str,
@@ -100,20 +98,18 @@ pub fn verify(drive_id: &str, work_dir: &Path) -> Result<(), String> {
     let text = platform::get_disc_cdtext(drive_id)?;
     println!("{text:#?}");
 
-    let sent = fs::read(sent_path(work_dir)).map_err(|err| err.to_string())?;
-    let sent = samples(
-        sent.get(PREGAP_BYTES..)
-            .ok_or("The sent audio is too short")?,
-    );
-    let mut read = Vec::with_capacity(sent.len());
+    let mut sent = SentAudio::open(&sent_path(work_dir)).map_err(|err| err.to_string())?;
+    let mut comparison = Comparison::default();
+    let mut start = PREGAP_FRAMES;
     for track in &disc.tracks {
-        let pcm = read_track_pcm(drive_id, track.number, &RipBudget::new())?;
-        println!(
-            "track {}: {} frames",
-            track.number,
-            pcm.samples.len() / CHANNELS
-        );
-        read.extend(pcm.samples);
+        let read = read_track_pcm(drive_id, track.number, &RipBudget::new())?.samples;
+        let whole_disc = 0..sent.frames();
+        let result = comparison
+            .add_track(&mut sent, start, &whole_disc, &read)
+            .map_err(|err| err.to_string())?;
+        let frames = (read.len() / CHANNELS) as u64;
+        println!("track {}: {frames} frames, {result:?}", track.number);
+        start += frames;
     }
 
     let expected = album();
@@ -123,55 +119,14 @@ pub fn verify(drive_id: &str, work_dir: &Path) -> Result<(), String> {
     });
     let text_matches = read_titles == titles
         && text.as_ref().and_then(|t| t.album.as_deref()) == Some(expected.title.as_str());
-    let comparison = compare(&sent, &read);
-    println!("frames sent {}, read {}", sent.len() / 2, read.len() / 2);
+    println!("frames sent {}, read {start}", sent.frames());
     println!("CD-Text matches: {text_matches}");
     println!("audio: {comparison:?}");
-    match comparison {
-        Some(Comparison { different: 0, .. }) if text_matches => Ok(()),
-        _ => Err("The disc is not what was sent".to_string()),
-    }
-}
-
-#[derive(Debug, PartialEq, Eq)]
-struct Comparison {
-    /// Frames the drive reads too late (positive) or too early.
-    offset: isize,
-    compared: usize,
-    different: usize,
-}
-
-/// Compare stereo samples at the drive's read offset. `None` if they don't line up anywhere.
-fn compare(sent: &[i16], read: &[i16]) -> Option<Comparison> {
-    const PROBE: usize = 588 * CHANNELS;
-    // The middle, far from anything an offset can push off the disc.
-    let probe_at = sent.len().min(read.len()) / 4 * CHANNELS;
-    let probe = sent.get(probe_at..probe_at + PROBE)?;
-    let limit = (MAX_OFFSET_FRAMES * CHANNELS) as isize;
-    let offset = (-limit..=limit)
-        .step_by(CHANNELS)
-        .filter_map(|offset| Some((offset, probe_at.checked_add_signed(offset)?)))
-        .find(|&(_, at)| read.get(at..at + PROBE) == Some(probe))?
-        .0;
-    let skip = offset.unsigned_abs();
-    let (sent, read) = if offset >= 0 {
-        (sent, read.get(skip..)?)
+    if text_matches && comparison.offset.is_some() && comparison.different == 0 {
+        Ok(())
     } else {
-        (sent.get(skip..)?, read)
-    };
-    let frames = || sent.chunks_exact(CHANNELS).zip(read.chunks_exact(CHANNELS));
-    Some(Comparison {
-        offset: offset / CHANNELS as isize,
-        compared: frames().count(),
-        different: frames().filter(|(a, b)| a != b).count(),
-    })
-}
-
-fn samples(bytes: &[u8]) -> Vec<i16> {
-    bytes
-        .chunks_exact(2)
-        .map(|pair| i16::from_le_bytes([pair[0], pair[1]]))
-        .collect()
+        Err("The disc is not what was sent".to_string())
+    }
 }
 
 fn sent_path(work_dir: &Path) -> PathBuf {
@@ -216,12 +171,14 @@ fn prepare(work_dir: &Path, stretch: u64) -> Result<PreparedDisc, String> {
             tracks.push(BurnTrack {
                 path,
                 isrc: codes[number].clone(),
+                recorded_seconds: None,
             });
             number += 1;
         }
         groups.push(BurnGroup { tracks });
     }
-    let disc = prepare_disc_audio_at(&groups, &work_dir.join("burn.pcm"))?;
+    let disc = prepare_disc_audio_at(&groups, &work_dir.join("burn.pcm"), &mut |_| true)
+        .map_err(|err| err.to_string())?;
     fs::copy(&disc.pcm_path, sent_path(work_dir)).map_err(|err| err.to_string())?;
     Ok(disc)
 }
@@ -285,41 +242,4 @@ fn write_wav(path: &Path, frames: u64, tone: &mut Tone) -> std::io::Result<()> {
         }
     }
     out.flush()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn tone(frames: usize) -> Vec<i16> {
-        let mut tone = Tone::default();
-        (0..frames).flat_map(|_| tone.next_frame()).collect()
-    }
-
-    #[test]
-    fn audio_is_compared_at_the_drives_offset() {
-        let sent = tone(40_000);
-        for offset in [0isize, 6, 667, -582] {
-            let skip = offset.unsigned_abs() * CHANNELS;
-            let read = if offset >= 0 {
-                [vec![0; skip], sent[..sent.len() - skip].to_vec()].concat()
-            } else {
-                [sent[skip..].to_vec(), vec![0; skip]].concat()
-            };
-            let found = compare(&sent, &read).unwrap();
-            assert_eq!(found.offset, offset);
-            let compared = 40_000 - offset.unsigned_abs();
-            assert_eq!(found.compared, compared);
-            assert_eq!(found.different, 0);
-        }
-    }
-
-    #[test]
-    fn a_wrong_sample_is_found() {
-        let sent = tone(40_000);
-        let mut read = sent.clone();
-        read[70_001] ^= 1;
-        assert_eq!(compare(&sent, &read).unwrap().different, 1);
-        assert_eq!(compare(&sent, &vec![0; sent.len()]), None);
-    }
 }

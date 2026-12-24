@@ -51,6 +51,23 @@
     "keep": "Keep",
     "delete": "Delete"
   },
+  "cdBurnCancel": {
+    "title": "Cancel the burn?",
+    "body": "The disc is partly written. If you cancel now, it can't be used anymore.",
+    "keep": "Keep Burning",
+    "confirm": "Cancel Burn"
+  },
+  "cdBurnQuit": {
+    "title": "Quit while burning?",
+    "spoils": "Spiral is burning a CD. If you quit now, the disc can't be used anymore.",
+    "harmless": "Spiral is getting ready to burn a CD. If you quit now, the burn is cancelled and the disc stays blank.",
+    "finishing": "Spiral is finishing a CD and can't stop now. It will quit as soon as the disc is done.",
+    "verifying": "The CD is burned, but Spiral is still checking it. If you quit now, the rest of the check is skipped.",
+    "stopping": "Stopping the burn. Spiral quits when the drive is done…",
+    "keep": "Keep Burning",
+    "confirm": "Quit",
+    "confirmFinishing": "Quit When Done"
+  },
   "deletePlaylist": {
     "title": "Delete playlist?",
     "confirm": "Delete playlist",

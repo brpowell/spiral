@@ -127,6 +127,10 @@
     "checking": "Checking for updates…",
     "upToDate": "You're up to date",
     "downloading": "Downloading update…",
+    "needsRestart": {
+      "label": "Update installed",
+      "detail": "It takes effect the next time you start Spiral."
+    },
     "menu": {
       "check": "Check for Updates…",
       "whatsNew": "What's New"

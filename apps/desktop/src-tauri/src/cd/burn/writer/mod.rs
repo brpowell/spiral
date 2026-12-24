@@ -8,15 +8,17 @@
 //! [`mode`] for what happens on lesser drives. The disc is always finalized.
 
 pub mod capabilities;
-mod clock;
+pub(super) mod clock;
 pub(super) mod commands;
 pub mod connection;
 mod cue_sheet;
 mod engine;
 pub mod error;
 pub mod events;
-#[cfg(test)]
-mod fake;
+#[cfg(any(test, all(debug_assertions, not(test))))]
+// Only the tests use all of it.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) mod fake;
 mod lead_in;
 mod meter;
 pub mod mode;
@@ -40,6 +42,8 @@ use error::{BurnError, BurnErrorCode};
 use events::{BurnEvent, BurnPhase, Downgrade};
 use mode::BurnMode;
 use session::Session;
+
+pub(super) use engine::{minutes, sectors_needed, track_at_once_ranges};
 
 /// Everything that goes on the disc.
 #[derive(Debug, Clone)]
@@ -114,7 +118,7 @@ pub fn burn(
     )
 }
 
-fn burn_with_clock(
+pub(super) fn burn_with_clock(
     connection: &mut dyn DriveConnection,
     plan: &BurnPlan,
     options: &BurnOptions,

@@ -1,0 +1,56 @@
+.staged-progress {
+  display: flex;
+  gap: 0.2rem;
+  width: 100%;
+  min-width: 0;
+}
+
+.staged-progress__stage {
+  position: relative;
+  flex: var(--stage-weight) 1 0;
+  min-width: 0;
+  height: 0.25rem;
+  overflow: hidden;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-text-primary) 22%, transparent);
+}
+
+.staged-progress__stage::before,
+.staged-progress__stage::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--color-accent);
+}
+
+.staged-progress__stage::before {
+  width: var(--stage-done);
+  transition: width 0.3s ease;
+}
+
+.staged-progress__stage::after {
+  opacity: 0;
+}
+
+.staged-progress__stage--waiting::after {
+  opacity: 0.35;
+  animation: staged-progress-pulse 1.8s ease-in-out infinite;
+}
+
+@keyframes staged-progress-pulse {
+  0%,
+  100% {
+    opacity: 0.12;
+  }
+
+  50% {
+    opacity: 0.55;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .staged-progress__stage--waiting::after {
+    animation: none;
+  }
+}

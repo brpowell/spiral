@@ -44,3 +44,9 @@ debug = false
 # ("mis-aligned LINKEDIT string pool"), which breaks every registry build.
 [profile.dev.package.sqlx-macros]
 debug = "line-tables-only"
+
+# It counts on shifts that wrap around, as they do in a release build. With checks, it panics on
+# some good files.
+[profile.dev.package.opus-decoder]
+debug = false
+overflow-checks = false

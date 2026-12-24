@@ -18,7 +18,7 @@ import { albumBurnSource } from "@/lib/cd/burnList";
 import { openConvertForTrackIds } from "@/lib/files/convertTracks";
 import { t } from "@/lib/i18n/i18n";
 import { isTrackConvertible } from "@/lib/import/pendingImportTrack";
-import { useCdBurningAvailable } from "@/store/useCdBurningAvailableStore";
+import { useCanAddToCd } from "@/hooks/useCanAddToCd";
 import { useCdBurnListStore } from "@/store/useCdBurnListStore";
 import { usePlayerStore } from "@/store/usePlayerStore";
 import type { Album } from "@/types/album";
@@ -31,7 +31,7 @@ export function useAlbumEditMenu(album: Album) {
   const playTracks = usePlayerStore((s) => s.playTracks);
   const addToQueue = usePlayerStore((s) => s.addToQueue);
   const removeFromQueue = usePlayerStore((s) => s.removeFromQueue);
-  const cdBurningAvailable = useCdBurningAvailable();
+  const canAddToCd = useCanAddToCd();
   const addGroupToCd = useCdBurnListStore((s) => s.addGroup);
 
   const albumTrackIds = useMemo(
@@ -51,12 +51,7 @@ export function useAlbumEditMenu(album: Album) {
   const submenuPanelRef = useRef<HTMLDivElement>(null);
   const { onContextMenu, closeMenu, open, anchor, position, menuRef } =
     useContextMenu({
-      layoutDeps: [
-        anyInQueue,
-        trackCount,
-        convertibleCount,
-        cdBurningAvailable,
-      ],
+      layoutDeps: [anyInQueue, trackCount, convertibleCount, canAddToCd],
       dismissExcludeRefs: [submenuPanelRef],
     });
 
@@ -119,7 +114,7 @@ export function useAlbumEditMenu(album: Album) {
             panelRef={submenuPanelRef}
           />
         ) : null}
-        {cdBurningAvailable && trackCount > 0 ? (
+        {canAddToCd && trackCount > 0 ? (
           <ContextMenuItem
             icon={<IconDisc2 />}
             label={t("library:actions.addToCd")}

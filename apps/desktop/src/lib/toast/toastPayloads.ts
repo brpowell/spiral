@@ -1,9 +1,12 @@
+import { ejectCdDisc } from "@/lib/tauri";
 import { t, type TranslationKey } from "@/lib/i18n/i18n";
 import { isMissingFileErrorDetail } from "@/lib/tracks/missingFileTrack";
 import { lyricsAmbiguousSettleOptions } from "@/lib/lyrics/lyricsFetchToastSettle";
 import { describeSourceError } from "@/lib/files/sourceAccess";
 import { describeLibraryHostError } from "@/lib/devices/libraryHost";
 import { formatPeerOutcomeTitle } from "./toastPeerOutcomes";
+import { burnErrorText, burnAttentionText } from "@/lib/cd/cdBurnText";
+import type { CdBurnError, CdBurnErrorCode, CdBurnState } from "@/types/cdBurn";
 import type { ReconcileSummary } from "@/types/source";
 import type {
   BackgroundTaskAction,
@@ -65,6 +68,25 @@ export function playlistAddedPayload(
         playlist: playlistTitle,
       }),
       ...(count === 1 ? { detail: tracks[0].title } : {}),
+    },
+    options?.dismissMs,
+  );
+}
+
+// —— Burn list ——
+
+export function cdAddedPayload(
+  tracks: Array<{ title: string }>,
+  options?: { dismissMs?: number | null },
+): ToastPayload | null {
+  if (tracks.length === 0) return null;
+  const count = tracks.length;
+  return withOptionalDismiss(
+    {
+      key: "cd-added",
+      label: t("toasts:cd.added"),
+      detail:
+        count === 1 ? tracks[0].title : t("toasts:cd.addedDetail", { count }),
     },
     options?.dismissMs,
   );
@@ -655,6 +677,112 @@ export function cdImportFailedSettleOptions(options: {
     detail: t("toasts:import.cdFailedDetail"),
     logLink: options.logLink,
   };
+}
+
+/** Opens the page of the CD being burned, or just burned. */
+export function cdBurnShowAction(): BackgroundTaskAction {
+  return {
+    id: "show-burn",
+    label: t("toasts:burn.show"),
+    variant: "secondary",
+    dismissOnClick: false,
+    // Not imported up front: the burn store makes these toasts.
+    onClick: () =>
+      void import("@/store/useCdBurnStore").then(({ useCdBurnStore }) =>
+        useCdBurnStore.getState().show(),
+      ),
+  };
+}
+
+/** Pushes out a disc that can't be burned, so another can go in. */
+export function cdBurnEjectAction(driveId: string): BackgroundTaskAction {
+  return {
+    id: "eject-burn",
+    label: t("toasts:burn.eject"),
+    variant: "secondary",
+    dismissOnClick: false,
+    // Not through the CD store, which would close the page of the burn. If it
+    // fails, the toast keeps asking.
+    onClick: () =>
+      void ejectCdDisc(driveId).catch((error: unknown) =>
+        console.error("Couldn't eject the disc:", error),
+      ),
+  };
+}
+
+/** Longer than a brief toast: a burn takes minutes, so nobody is watching for it. */
+const CD_BURNED_DISMISS_MS = 5000;
+
+export function cdBurnFinishedSettleOptions(
+  burn: CdBurnState,
+): BackgroundTaskSettleAsOptions {
+  const problem = burnAttentionText(burn);
+  if (problem != null) {
+    return {
+      status: "warning",
+      label: t("toasts:burn.finishedUnsure"),
+      detail: problem,
+      actions: [{ ...cdBurnShowAction(), dismissOnClick: true }],
+    };
+  }
+  return {
+    status: "success",
+    label: t("toasts:burn.finished"),
+    detail: burn.discTitle || undefined,
+    dismissMs: CD_BURNED_DISMISS_MS,
+  };
+}
+
+/** Failures whose text can't say much; the log has what the drive answered. */
+const CD_BURN_LOGGED_CODES: ReadonlySet<CdBurnErrorCode> = new Set([
+  "invalidPlan",
+  "source",
+  "cueSheetRejected",
+  "commandRejected",
+  "driveFault",
+  "unknown",
+]);
+
+/** A burn that couldn't start (nothing to show yet) or stopped on an error. */
+export function cdBurnFailedPayload(
+  error: CdBurnError | null,
+  options: { actions?: BackgroundTaskAction[]; dismissMs?: number | null },
+): ToastPayload & { status: "error" } {
+  return {
+    key: "cd-burn",
+    status: "error",
+    label: error?.discSpoiled
+      ? t("toasts:burn.failedSpoiled")
+      : t("toasts:burn.failed"),
+    detail: error ? burnErrorText(error) : t("library:cd.burn.errors.unknown"),
+    actions: options.actions?.map((action) => ({
+      ...action,
+      dismissOnClick: true,
+    })),
+    logLink: error == null || CD_BURN_LOGGED_CODES.has(error.code),
+    ...(options.dismissMs === undefined
+      ? {}
+      : { dismissMs: options.dismissMs }),
+  };
+}
+
+/** An update restarts Spiral, which would end the burn. */
+export function updateBlockedByBurnPayload(): ToastPayload {
+  return {
+    key: "update-blocked-by-burn",
+    status: "warning",
+    label: t("toasts:burn.updateBlocked"),
+    detail: t("toasts:burn.updateBlockedDetail"),
+  };
+}
+
+/** The update is in, but Spiral couldn't restart into it because of a burn. */
+export function updateNeedsRestartPayload() {
+  return {
+    status: "info",
+    label: t("common:updates.needsRestart.label"),
+    detail: t("common:updates.needsRestart.detail"),
+  } as const;
 }
 
 // —— Devices ——

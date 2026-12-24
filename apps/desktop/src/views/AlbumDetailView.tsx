@@ -45,7 +45,7 @@ import {
 } from "@/components/icons";
 import { useRemoveTracksDialog } from "@/hooks/useRemoveTracksDialog";
 import { useDetailReturnLabel } from "@/hooks/useDetailReturnLabel";
-import { useCdBurningAvailable } from "@/store/useCdBurningAvailableStore";
+import { useCanAddToCd } from "@/hooks/useCanAddToCd";
 import { useCdBurnListStore } from "@/store/useCdBurnListStore";
 import { useNavigationStore } from "@/store/useNavigationStore";
 import { usePlayerStore } from "@/store/usePlayerStore";
@@ -83,7 +83,7 @@ export function AlbumDetailView({
   const openAlbumEditor = usePlayerStore((s) => s.openAlbumEditor);
   const addToQueue = usePlayerStore((s) => s.addToQueue);
   const updateTrackInLibrary = usePlayerStore((s) => s.updateTrackInLibrary);
-  const cdBurningAvailable = useCdBurningAvailable();
+  const canAddToCd = useCanAddToCd();
   const addGroupToCd = useCdBurnListStore((s) => s.addGroup);
 
   const playlistSubmenuRef = useRef<HTMLDivElement>(null);
@@ -261,7 +261,7 @@ export function AlbumDetailView({
                   layoutDeps={[
                     album.tracks.length,
                     convertibleCount,
-                    cdBurningAvailable,
+                    canAddToCd,
                   ]}
                   size="sm"
                   triggerPlacement="below-start"
@@ -299,7 +299,7 @@ export function AlbumDetailView({
                           panelRef={playlistSubmenuRef}
                         />
                       ) : null}
-                      {cdBurningAvailable && album.tracks.length > 0 ? (
+                      {canAddToCd && album.tracks.length > 0 ? (
                         <ContextMenuItem
                           icon={<IconDisc2 />}
                           label={t("actions.addToCd")}

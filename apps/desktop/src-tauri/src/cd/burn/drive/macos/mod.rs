@@ -14,35 +14,24 @@ use objc2::rc::Retained;
 use objc2::runtime::{NSObjectProtocol, ProtocolObject};
 use objc2_foundation::{NSActivityOptions, NSProcessInfo, NSString};
 
+use super::common::{failure, reserve};
 use crate::cd::burn::writer::capabilities::DriveReport;
 use crate::cd::burn::writer::check_drive;
 use crate::cd::burn::writer::commands::{eject, prevent_removal, PREVENT_ALLOW_MEDIUM_REMOVAL};
 use crate::cd::burn::writer::connection::{CommandError, DataPhase, DriveConnection, SenseData};
-use crate::cd::burn::writer::error::{BurnError, BurnErrorCode, Position};
-use crate::cd::burn::writer::events::BurnPhase;
-use crate::cd::platform::session::{self, DriveSessionGuard, DriveSessionPhase};
-use crate::cd::{monitor, platform, playback};
+use crate::cd::burn::writer::error::{BurnError, BurnErrorCode};
+use crate::cd::platform::session::DriveSessionGuard;
+use crate::cd::{monitor, platform};
 use iokit::{Completion, Drive, IOReturn, Service, Transfer};
 
 /// USB bridges are only sure to take this much at once.
 const MAX_TRANSFER_BYTES: usize = 64 * 1024;
-/// How long playback and short reads get to let go of the drive.
-const IDLE_WAIT: Duration = Duration::from_secs(5);
 /// How long macOS gets to recognize the disc again after a burn.
 const DISC_WAIT: Duration = Duration::from_secs(30);
 
 /// Ask what the drive and its disc can do. Others can keep using the drive.
 pub fn query_drive(drive_id: &str) -> Result<DriveReport, BurnError> {
     check_drive(&mut SharedDrive(open(drive_id)?))
-}
-
-fn failure(code: BurnErrorCode, message: &str) -> BurnError {
-    let before_the_burn = Position {
-        phase: BurnPhase::Checking,
-        sector: None,
-        disc_spoiled: false,
-    };
-    BurnError::new(code, message, before_the_burn)
 }
 
 fn open(drive_id: &str) -> Result<Drive, BurnError> {
@@ -265,34 +254,6 @@ impl Drop for ClaimedDrive {
     }
 }
 
-/// Keeps the rest of Spiral off the drive.
-fn reserve(drive_id: &str) -> Result<DriveSessionGuard, BurnError> {
-    let name = platform::list_drives()
-        .unwrap_or_default()
-        .into_iter()
-        .find(|drive| drive.id == drive_id)
-        .map_or_else(|| drive_id.to_string(), |drive| drive.name);
-    let start = Instant::now();
-    loop {
-        playback::stop_for_drive(drive_id);
-        let phase = match session::begin_burning(drive_id, &name) {
-            Ok(session) => return Ok(session),
-            Err(phase) => phase,
-        };
-        let passing = matches!(
-            phase,
-            DriveSessionPhase::Playing | DriveSessionPhase::ReadingMetadata
-        );
-        if !passing || start.elapsed() > IDLE_WAIT {
-            return Err(failure(
-                BurnErrorCode::DriveInUse,
-                "Spiral is still using the drive. Try again when it is done.",
-            ));
-        }
-        thread::sleep(Duration::from_millis(50));
-    }
-}
-
 fn as_bytes(words: &mut [u32]) -> &mut [u8] {
     // Any bytes make a valid u32, and u8 has no alignment to break.
     unsafe { std::slice::from_raw_parts_mut(words.as_mut_ptr().cast(), size_of_val(words)) }
@@ -353,6 +314,7 @@ impl DriveConnection for ClaimedDrive {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cd::platform::session;
 
     fn completion(result: IOReturn, response: u32, status: u32) -> Completion {
         Completion {

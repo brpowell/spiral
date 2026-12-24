@@ -1,7 +1,8 @@
 //! A CD writer in memory, strict about the rules a real one enforces and able to fail on cue.
 //!
 //! It runs in simulated time: every command takes a millisecond, and the laser takes sectors out
-//! of the buffer at the configured speed as time passes.
+//! of the buffer at the configured speed as time passes. For trying out the app, a developer build
+//! can make simulated time pass as slowly as real time.
 
 use std::cell::Cell;
 use std::collections::VecDeque;
@@ -27,15 +28,31 @@ const WRONG_ORDER: SenseData = SenseData::new(5, 0x2C, 0x00);
 pub const LOST_STREAM: SenseData = SenseData::new(3, 0x0C, 0x09);
 
 #[derive(Clone, Default)]
-pub struct FakeClock(Rc<Cell<Duration>>);
+pub struct FakeClock {
+    now: Rc<Cell<Duration>>,
+    /// Sleeps for real, this many times faster. None: time passes without waiting.
+    scale: Option<u32>,
+}
+
+impl FakeClock {
+    pub fn scaled(scale: u32) -> Self {
+        Self {
+            scale: Some(scale.max(1)),
+            ..Default::default()
+        }
+    }
+}
 
 impl Clock for FakeClock {
     fn now(&self) -> Duration {
-        self.0.get()
+        self.now.get()
     }
 
     fn sleep(&self, duration: Duration) {
-        self.0.set(self.0.get() + duration);
+        self.now.set(self.now.get() + duration);
+        if let Some(scale) = self.scale {
+            std::thread::sleep(duration / scale);
+        }
     }
 }
 
@@ -581,4 +598,20 @@ fn msf(frames: u32) -> [u8; 3] {
         (frames / 75 % 60) as u8,
         (frames % 75) as u8,
     ]
+}
+
+#[cfg(test)]
+mod clock_tests {
+    use super::*;
+
+    #[test]
+    fn a_scaled_clock_waits_for_part_of_the_time() {
+        let clock = FakeClock::scaled(100);
+        let start = std::time::Instant::now();
+        clock.sleep(Duration::from_secs(2));
+        assert_eq!(clock.now(), Duration::from_secs(2));
+        let waited = start.elapsed();
+        assert!(waited >= Duration::from_millis(20), "{waited:?}");
+        assert!(waited < Duration::from_millis(500), "{waited:?}");
+    }
 }

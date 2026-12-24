@@ -1,5 +1,6 @@
 import type { Album } from "@/types/album";
 import type { CdWriteCapabilities } from "@/types/cd";
+import type { CdBurnDiscText, CdBurnState } from "@/types/cdBurn";
 import type { Playlist } from "@/types/playlist";
 import type { Track } from "@/types/track";
 
@@ -8,6 +9,16 @@ export const CD_SECTORS_PER_SECOND = 75;
 
 /** Silence before track 1, and before the first track of every later group. */
 export const CD_GROUP_PREGAP_SECONDS = 2;
+
+/**
+ * What a drive leaves between any two tracks when it can't burn gapless, plus
+ * the sectors that a track takes from the gaps around it.
+ */
+const TRACK_AT_ONCE_GAP_SECONDS = 154 / CD_SECTORS_PER_SECOND;
+
+/** The least a CD track can be. */
+const MIN_TRACK_SECONDS = 4;
+const MAX_TRACKS = 99;
 
 /** One track on the burn list: a snapshot of the library track, plus CD-Text edits. */
 export interface BurnTrack {
@@ -362,15 +373,20 @@ export interface BurnLayout {
 
 /**
  * An estimate of the disc layout: 2 s before track 1 and before the first
- * track of each later group, none between tracks inside a group. The writer
- * works out the exact sectors.
+ * track of each later group, none between tracks inside a group unless the
+ * drive can't leave that out. The writer works out the exact sectors, which
+ * never come to more than this for the same track lengths.
  */
-export function burnLayout(groups: BurnGroup[]): BurnLayout {
+export function burnLayout(
+  groups: BurnGroup[],
+  { gapless = true }: { gapless?: boolean } = {},
+): BurnLayout {
   const tracks: BurnLayoutTrack[] = [];
   let position = 0;
   for (const group of groups) {
     group.tracks.forEach((track, index) => {
-      if (index === 0) position += CD_GROUP_PREGAP_SECONDS;
+      if (!gapless) position += TRACK_AT_ONCE_GAP_SECONDS;
+      else if (index === 0) position += CD_GROUP_PREGAP_SECONDS;
       const durationSeconds = Math.max(0, track.durationSeconds ?? 0);
       tracks.push({
         entryId: track.entryId,
@@ -395,6 +411,43 @@ export function burnListFits(
 
 export function burnTrackCount(groups: BurnGroup[]): number {
   return groups.reduce((count, group) => count + group.tracks.length, 0);
+}
+
+/** Why no disc can hold this list, apart from its length. */
+export type BurnListProblem =
+  { kind: "tooManyTracks" } | { kind: "trackTooShort"; number: number };
+
+export function burnListProblem(groups: BurnGroup[]): BurnListProblem | null {
+  const tracks = groups.flatMap((group) => group.tracks);
+  if (tracks.length > MAX_TRACKS) return { kind: "tooManyTracks" };
+  const short = tracks.findIndex(
+    ({ durationSeconds }) =>
+      durationSeconds != null && durationSeconds < MIN_TRACK_SECONDS,
+  );
+  return short < 0 ? null : { kind: "trackTooShort", number: short + 1 };
+}
+
+/** The CD-Text a burn of this list writes; edits win over the defaults. */
+export function burnDiscText({
+  groups,
+  discTitle,
+  discPerformer,
+}: {
+  groups: BurnGroup[];
+  discTitle: string | null;
+  discPerformer: string | null;
+}): CdBurnDiscText {
+  const defaults = defaultBurnDiscText(groups);
+  return {
+    title: discTitle ?? defaults.title ?? "",
+    performer: discPerformer ?? defaults.performer ?? "",
+    tracks: groups.flatMap((group) =>
+      group.tracks.map((track) => ({
+        title: burnTrackTitle(track),
+        performer: burnTrackPerformer(track) ?? "",
+      })),
+    ),
+  };
 }
 
 /** An album added whole: its tracks in album order, its title and artist when known. */
@@ -426,4 +479,60 @@ export function burnDowngrade(
   if (!capabilities.sessionAtOnce) return "trackAtOnce";
   if (!capabilities.cdText) return "noCdText";
   return "none";
+}
+
+export interface BurnRowProgress {
+  /** Still to be written, the one being written included. */
+  pendingIds?: ReadonlySet<string>;
+  /** Being written right now. */
+  activeId: string | null;
+  writtenIds?: ReadonlySet<string>;
+}
+
+/**
+ * How far a burn got through the list, row by row, marked as a rip marks a
+ * CD's tracks. Nothing is marked when the list isn't the one being burned, or
+ * when the burn didn't make it.
+ */
+export function burnRowProgress(
+  burn: CdBurnState,
+  rowIds: string[],
+): BurnRowProgress {
+  const none: BurnRowProgress = { activeId: null };
+  if (rowIds.length !== burn.trackCount || rowIds.length === 0) return none;
+  const all = new Set(rowIds);
+  const waiting: BurnRowProgress = { pendingIds: all, activeId: null };
+  switch (burn.status) {
+    case "failed":
+    case "cancelled":
+      return none;
+    case "finished":
+      return { activeId: null, writtenIds: all };
+    case "needsDisc":
+      return waiting;
+    case "running":
+      break;
+  }
+  // A test burn writes nothing.
+  if (burn.pass === "test") return waiting;
+  const { phase } = burn;
+  switch (phase.name) {
+    case "track": {
+      const index = Math.min(
+        Math.max((phase.number ?? 1) - 1, 0),
+        rowIds.length - 1,
+      );
+      return {
+        pendingIds: new Set(rowIds.slice(index)),
+        activeId: rowIds[index],
+        writtenIds: index > 0 ? new Set(rowIds.slice(0, index)) : undefined,
+      };
+    }
+    case "leadOut":
+    case "finishing":
+    case "verifying":
+      return { activeId: null, writtenIds: all };
+    default:
+      return waiting;
+  }
 }

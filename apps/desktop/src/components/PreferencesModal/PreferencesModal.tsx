@@ -135,6 +135,7 @@ export function PreferencesModal() {
   const checkForUpdates = useUpdaterStore((s) => s.checkForUpdates);
   const availableUpdate = useUpdaterStore((s) => s.availableUpdate);
   const updaterStatus = useUpdaterStore((s) => s.status);
+  const installingUpdate = useUpdaterStore((s) => s.installing);
   const { t } = useTranslation(["preferences", "common"]);
 
   const titleId = useId();
@@ -906,10 +907,7 @@ export function PreferencesModal() {
                 <Button
                   variant="secondary"
                   className="preferences__action-btn"
-                  disabled={
-                    updaterStatus === "checking" ||
-                    updaterStatus === "downloading"
-                  }
+                  disabled={updaterStatus === "checking" || installingUpdate}
                   onClick={() => {
                     void checkForUpdates({ reason: "manual" });
                   }}

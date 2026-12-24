@@ -7,12 +7,14 @@
 //! instead of fading each track in and out.
 
 use std::io::Write;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use rubato::audioadapter_buffers::direct::InterleavedSlice;
 use rubato::{Fft, FixedSync, Indexing, Resampler};
 
 use super::layout::CD_SAMPLE_RATE;
 use super::quantize::{quantize_exact, TpdfDither};
+use super::BurnTrack;
 use crate::file_playback::decoder::StreamingDecoder;
 
 /// Decoded audio from one source file, as interleaved `f32` samples in [-1, 1].
@@ -27,27 +29,67 @@ pub trait PcmSource {
     fn take_read_error(&mut self) -> Option<String>;
 }
 
-impl PcmSource for StreamingDecoder {
+/// A file that has to be all there. Playback makes do with what it can get out of a damaged one,
+/// but a disc with a piece missing can't be put right.
+pub struct WholeFile {
+    decoder: StreamingDecoder,
+    panicked: Option<String>,
+    recorded_seconds: Option<f64>,
+}
+
+impl WholeFile {
+    pub fn open(track: &BurnTrack) -> Result<Self, String> {
+        Ok(Self {
+            decoder: catch_panic(|| StreamingDecoder::open_whole(&track.path))??,
+            panicked: None,
+            recorded_seconds: track.recorded_seconds,
+        })
+    }
+}
+
+/// Some damage makes a decoder panic, which is no reason to give up without saying which track.
+fn catch_panic<T>(decode: impl FnOnce() -> T) -> Result<T, String> {
+    catch_unwind(AssertUnwindSafe(decode))
+        .map_err(|_| "The file is damaged: the decoder can't cope with it".to_string())
+}
+
+impl PcmSource for WholeFile {
     fn sample_rate(&self) -> u32 {
-        StreamingDecoder::sample_rate(self)
+        self.decoder.sample_rate()
     }
 
     fn channels(&self) -> u16 {
-        StreamingDecoder::channels(self)
+        self.decoder.channels()
     }
 
     fn source_bits_per_sample(&self) -> Option<u32> {
-        StreamingDecoder::source_bits_per_sample(self)
+        self.decoder.source_bits_per_sample()
     }
 
     fn next_sample(&mut self) -> Option<f32> {
-        StreamingDecoder::next_sample(self)
+        if self.panicked.is_some() {
+            return None;
+        }
+        catch_panic(|| self.decoder.next_sample()).unwrap_or_else(|err| {
+            self.panicked = Some(err);
+            None
+        })
     }
 
+    /// Only asked once the samples have run out, so this is where the file is judged.
     fn take_read_error(&mut self) -> Option<String> {
-        StreamingDecoder::take_read_error(self)
+        if self.panicked.is_some() {
+            return self.panicked.clone();
+        }
+        self.decoder.take_read_error().or_else(|| {
+            let damage = self.decoder.damage(self.recorded_seconds)?;
+            Some(format!("The file is damaged: {damage}"))
+        })
     }
 }
+
+/// How errors about the output, rather than a track, start.
+pub const WRITE_FAILED: &str = "Couldn't write the CD audio file";
 
 /// Input frames per resampler call.
 const RESAMPLER_CHUNK_FRAMES: usize = 1024;
@@ -321,5 +363,5 @@ impl ResampleRun {
 }
 
 fn write_failure(err: std::io::Error) -> String {
-    format!("Couldn't write the CD audio file: {err}")
+    format!("{WRITE_FAILED}: {err}")
 }

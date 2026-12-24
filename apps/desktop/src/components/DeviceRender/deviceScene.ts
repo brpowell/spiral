@@ -1,29 +1,29 @@
 import {
-  ACESFilmicToneMapping,
   CanvasTexture,
   CapsuleGeometry,
   CircleGeometry,
-  Color,
   ExtrudeGeometry,
   Group,
-  MathUtils,
   Mesh,
   MeshBasicMaterial,
   MeshMatcapMaterial,
-  PerspectiveCamera,
   PlaneGeometry,
   RingGeometry,
-  Scene,
-  Shape,
   ShapeGeometry,
   SRGBColorSpace,
-  WebGLRenderer,
   type BufferGeometry,
   type Material,
 } from "three";
 import { BRANDMARK_CENTER, BRANDMARK_NOTES } from "@/components/icons";
 import type { DeviceModel } from "@/lib/devices/deviceModel";
-import { studioLight } from "./studioLight";
+import { studioLight } from "@/lib/scene3d/studioLight";
+import {
+  createStagePool,
+  mountTurntable,
+  resolveColor,
+  roundedRect,
+  type Approach,
+} from "@/lib/scene3d/turntable";
 
 export interface DeviceScene {
   setSyncPercent(percent: number | null): void;
@@ -46,12 +46,6 @@ interface DeviceSceneOptions {
 /** How it sits, turned in toward the page and tipped up, and where it swings in from, in radians. */
 const REST = { yaw: 0.5, pitch: -0.15 };
 const ENTER = { yaw: 1, pitch: -0.05 };
-/** Dragging spins it all the way round, but tips it only this far. */
-const MAX_PITCH = 0.45;
-const RADIANS_PER_PIXEL = 0.01;
-/** How fast it follows; higher is snappier. */
-const FOLLOW = 9;
-
 /** How fast the sync ring eases to each new percentage. */
 const PROGRESS_FOLLOW = 3;
 /**
@@ -75,11 +69,6 @@ const MARK_RESIZE = 6;
 /** How fast its screen goes off and on. */
 const SCREEN_OFF = 5;
 const SCREEN_ON = 9;
-/** Wide, so near edges loom as it turns. */
-const FIELD_OF_VIEW = 40;
-/** Room around it to turn in, as a multiple of its size. */
-const ROOM = 1.13;
-
 /** The back is matte, and darker than the frame so it doesn't glare. */
 const BACK_SHADE = 0.5;
 /** The body's rounded edge, in millimetres. */
@@ -103,10 +92,9 @@ export function mountDeviceScene(
     onLost,
   }: DeviceSceneOptions,
 ): DeviceScene | null {
-  const stage = takeStage();
+  const stage = stages.take();
   if (!stage) return null;
-  const { renderer, canvas, materials } = stage;
-  const scene = new Scene();
+  const { materials } = stage;
 
   const screen = document.createElement("canvas");
   screen.height = SCREEN_TEXTURE_HEIGHT;
@@ -123,23 +111,7 @@ export function mountDeviceScene(
   materials.back.color.copy(tint).multiplyScalar(BACK_SHADE);
   materials.display.map = texture;
   const device = buildDevice(model, materials);
-  scene.add(device);
-  const camera = new PerspectiveCamera(FIELD_OF_VIEW, 1, 1, 5000);
 
-  const pose = { ...(reduceMotion ? REST : ENTER) };
-  const goal = { ...REST };
-  let ready = false;
-  let frame = 0;
-  let last = 0;
-  let inView = true;
-  /** Where a drag started, and how the device sat then. */
-  let pointer: {
-    id: number;
-    x: number;
-    y: number;
-    yaw: number;
-    pitch: number;
-  } | null = null;
   /** How bright its screen is. */
   let glow = awake ? 1 : 0;
   /** How full the sync ring is drawn, on its way to `syncPercent`. */
@@ -168,26 +140,9 @@ export function mountDeviceScene(
   };
   placeMark();
 
-  const render = () => {
-    device.rotation.set(pose.pitch, pose.yaw, 0);
-    materials.display.opacity = glow;
-    materials.mark.opacity = glow;
-    renderer.render(scene, camera);
-  };
-  const step = (now: number) => {
-    // A frame can be stamped before the turn that asked for it.
-    const seconds = MathUtils.clamp((now - last) / 1000, 0, 0.05);
-    last = now;
-    const approach = (from: number, to: number, rate: number) => {
-      const next = reduceMotion
-        ? to
-        : from + (to - from) * (1 - Math.exp(-rate * seconds));
-      return Math.abs(to - next) < 0.001 ? to : next;
-    };
+  const animate = (now: number, _seconds: number, approach: Approach) => {
     const on = awake ? 1 : 0;
     glow = approach(glow, on, awake ? SCREEN_ON : SCREEN_OFF);
-    pose.yaw = approach(pose.yaw, goal.yaw, FOLLOW);
-    pose.pitch = approach(pose.pitch, goal.pitch, FOLLOW);
     const filling = syncPercent != null && shown !== syncPercent;
     if (filling || ringShows !== ringGoal()) {
       if (shown != null && syncPercent != null) {
@@ -205,92 +160,37 @@ export function mountDeviceScene(
     }
     markSize = approach(markSize, markSizeFor(), MARK_RESIZE);
     placeMark();
-    render();
-    const still =
+    return (
       glow === on &&
-      pose.yaw === goal.yaw &&
-      pose.pitch === goal.pitch &&
       (syncPercent == null || shown === syncPercent) &&
       ringShows === ringGoal() &&
       turnedAt == null &&
-      markSize === markSizeFor();
-    frame = inView && !still ? requestAnimationFrame(step) : 0;
+      markSize === markSizeFor()
+    );
   };
   const paint = () => {
     paintScreen(screen, model, accent, ringShows > 0 ? shown : null, ringShows);
     texture.needsUpdate = true;
   };
-  const turn = () => {
-    if (!ready || frame) return;
-    last = performance.now();
-    frame = requestAnimationFrame(step);
-  };
-
-  const fit = () => {
-    const { clientWidth: width, clientHeight: height } = host;
-    if (!ready || !width || !height) return;
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    renderer.setSize(width, height, false);
-    camera.aspect = width / height;
-    const reach = Math.hypot(model.width, model.height) / 2;
-    const half = Math.tan(MathUtils.degToRad(camera.fov / 2));
-    camera.position.z = (ROOM * reach) / (half * Math.min(1, camera.aspect));
-    camera.updateProjectionMatrix();
-    render();
-  };
-
-  const onPointerDown = (event: PointerEvent) => {
-    if (event.button !== 0) return;
-    // From where it is, so catching it on its way back doesn't jump.
-    pointer = {
-      id: event.pointerId,
-      x: event.clientX,
-      y: event.clientY,
-      yaw: pose.yaw,
-      pitch: pose.pitch,
-    };
-    canvas.setPointerCapture(event.pointerId);
-  };
-  const onPointerMove = (event: PointerEvent) => {
-    if (pointer?.id !== event.pointerId) return;
-    goal.yaw = pointer.yaw + (event.clientX - pointer.x) * RADIANS_PER_PIXEL;
-    const pitch =
-      pointer.pitch + (event.clientY - pointer.y) * RADIANS_PER_PIXEL;
-    goal.pitch = MathUtils.clamp(pitch, -MAX_PITCH, MAX_PITCH);
-    turn();
-  };
-  const onPointerEnd = (event: PointerEvent) => {
-    if (pointer?.id !== event.pointerId) return;
-    pointer = null;
-    // Back to rest the short way, however many turns it was given.
-    const turns = Math.round((pose.yaw - REST.yaw) / (Math.PI * 2));
-    goal.yaw = REST.yaw + turns * Math.PI * 2;
-    goal.pitch = REST.pitch;
-    turn();
-  };
-  const listeners = new AbortController();
-  const { signal } = listeners;
-  canvas.addEventListener("pointerdown", onPointerDown, { signal });
-  canvas.addEventListener("pointermove", onPointerMove, { signal });
-  canvas.addEventListener("pointerup", onPointerEnd, { signal });
-  canvas.addEventListener("pointercancel", onPointerEnd, { signal });
-  canvas.addEventListener("lostpointercapture", onPointerEnd, { signal });
-  canvas.addEventListener("webglcontextlost", onLost, { signal });
-
-  const compiled = renderer.compileAsync(scene, camera).then(() => {
-    if (signal.aborted) return;
-    ready = true;
-    host.append(canvas);
-    fit();
-    turn();
+  const table = mountTurntable(host, {
+    stage,
+    object: device,
+    size: model,
+    rest: REST,
+    enter: ENTER,
+    reduceMotion,
+    animate,
+    draw: () => {
+      materials.display.opacity = glow;
+      materials.mark.opacity = glow;
+    },
+    onLost,
+    onDisposed: () => {
+      materials.display.map = null;
+      texture.dispose();
+      stages.giveBack(stage);
+    },
   });
-  const resize = new ResizeObserver(fit);
-  resize.observe(host);
-  const view = new IntersectionObserver((entries) => {
-    inView = entries[entries.length - 1].isIntersecting;
-    if (inView) turn();
-  });
-  view.observe(host);
 
   return {
     setSyncPercent(percent) {
@@ -301,82 +201,27 @@ export function mountDeviceScene(
       if (percent != null && (starting || shown == null || percent < shown)) {
         shown = percent;
       }
-      if (!ready) {
+      if (!table.isReady()) {
         ringShows = ringGoal();
         markSize = markSizeFor();
         placeMark();
         paint();
       }
-      turn();
+      table.turn();
     },
     setAwake(next) {
       awake = next;
-      turn();
+      table.turn();
     },
-    dispose() {
-      cancelAnimationFrame(frame);
-      resize.disconnect();
-      view.disconnect();
-      listeners.abort();
-      canvas.remove();
-      // Disposing of a material mid-compile would break the compile.
-      void compiled.finally(() => {
-        disposeGeometry(device);
-        materials.display.map = null;
-        texture.dispose();
-        returnStage(stage);
-      });
-    },
+    dispose: table.dispose,
   };
 }
 
-/** A canvas with its context and materials, whose shaders outlast one scene. */
-interface Stage {
-  canvas: HTMLCanvasElement;
-  renderer: WebGLRenderer;
-  materials: ReturnType<typeof createMaterials>;
-}
-
-/**
- * The last stage returned, for the next scene. Making one takes a WebGL
- * context and compiles shaders, and WebKit is slow to free what it held.
- */
-let spare: Stage | null = null;
-
-function takeStage(): Stage | null {
-  const kept = spare;
-  spare = null;
-  if (kept && !kept.renderer.getContext().isContextLost()) return kept;
-  if (kept) disposeStage(kept);
-
-  const canvas = document.createElement("canvas");
-  canvas.className = "device-render__canvas";
-  const context = canvas.getContext("webgl2", { alpha: true, antialias: true });
-  if (!context) return null;
-  const renderer = new WebGLRenderer({ canvas, context, alpha: true });
-  renderer.toneMapping = ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.15;
-  return { canvas, renderer, materials: createMaterials() };
-}
-
-function returnStage(stage: Stage) {
-  if (spare || stage.renderer.getContext().isContextLost()) {
-    disposeStage(stage);
-    return;
-  }
-  // Its drawing buffer is most of what it holds.
-  stage.renderer.setSize(1, 1, false);
-  spare = stage;
-}
-
-function disposeStage({ renderer, materials }: Stage) {
+const stages = createStagePool(createMaterials, (materials) => {
   materials.metal.matcap?.dispose();
   materials.back.matcap?.dispose();
   materials.mark.map?.dispose();
-  for (const material of Object.values(materials)) material.dispose();
-  renderer.dispose();
-  renderer.forceContextLoss();
-}
+});
 
 /** Simple ones, which compile fast and are cheap to draw. */
 function createMaterials() {
@@ -401,7 +246,15 @@ function createMaterials() {
 
 function buildDevice(
   { width, height, depth, radius, screen, front }: DeviceModel,
-  { metal, back, off, glass, detail, display, mark }: Stage["materials"],
+  {
+    metal,
+    back,
+    off,
+    glass,
+    detail,
+    display,
+    mark,
+  }: ReturnType<typeof createMaterials>,
 ): Group {
   const device = new Group();
   const face = depth / 2;
@@ -542,22 +395,6 @@ function addCamera(
   onBack(new CircleGeometry(lens * 0.32, 24), detail, flash, -face - 0.1);
 }
 
-function roundedRect(width: number, height: number, radius: number): Shape {
-  const x = width / 2;
-  const y = height / 2;
-  const r = Math.min(radius, x, y);
-  return new Shape()
-    .moveTo(-x + r, -y)
-    .lineTo(x - r, -y)
-    .absarc(x - r, -y + r, r, -Math.PI / 2, 0)
-    .lineTo(x, y - r)
-    .absarc(x - r, y - r, r, 0, Math.PI / 2)
-    .lineTo(-x + r, y)
-    .absarc(-x + r, y - r, r, Math.PI / 2, Math.PI)
-    .lineTo(-x, -y + r)
-    .absarc(-x + r, -y + r, r, Math.PI, Math.PI * 1.5) as Shape;
-}
-
 /** The accent, in a ring of progress while it syncs. The brandmark is drawn over it. */
 function paintScreen(
   canvas: HTMLCanvasElement,
@@ -664,22 +501,4 @@ function cubicBezier(x1: number, y1: number, x2: number, y2: number) {
     }
     return at((low + high) / 2, y1, y2);
   };
-}
-
-/** `css` as a colour three.js reads, which knows only the older syntaxes. */
-function resolveColor(css: string): Color {
-  const canvas = document.createElement("canvas");
-  canvas.width = canvas.height = 1;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return new Color("#7b8cde");
-  ctx.fillStyle = css;
-  ctx.fillRect(0, 0, 1, 1);
-  const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
-  return new Color().setRGB(r / 255, g / 255, b / 255, SRGBColorSpace);
-}
-
-function disposeGeometry(root: Group) {
-  root.traverse((node) => {
-    if (node instanceof Mesh) (node.geometry as BufferGeometry).dispose();
-  });
 }

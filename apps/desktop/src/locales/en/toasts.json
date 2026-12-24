@@ -16,6 +16,11 @@
     "added_one": "Added to {{playlist}}",
     "added_other": "{{count}} tracks added to {{playlist}}"
   },
+  "cd": {
+    "added": "Added to CD for burning",
+    "addedDetail_one": "{{count}} track",
+    "addedDetail_other": "{{count}} tracks"
+  },
   "playback": {
     "fileMissing": "File not found",
     "sourceOffline": "Music folder offline",
@@ -115,6 +120,18 @@
     "cdFailedDetail": "Check the disc and try again.",
     "cdTrackFailed": "{{title}} couldn't be ripped",
     "cdTrackDamaged": "{{title}} couldn't be imported: the disc might be damaged, try cleaning it."
+  },
+  "burn": {
+    "show": "View CD",
+    "eject": "Eject",
+    "running": "Burning CD",
+    "finished": "CD burned successfully!",
+    "finishedUnsure": "CD burned, but check it",
+    "failed": "Couldn't burn the CD",
+    "failedSpoiled": "Burn failed",
+    "cancelled": "Burn cancelled",
+    "updateBlocked": "Spiral is burning a CD",
+    "updateBlockedDetail": "Install the update when the burn is done."
   },
   "cdMetadata": {
     "lookingUp": "Looking up CD metadata…",

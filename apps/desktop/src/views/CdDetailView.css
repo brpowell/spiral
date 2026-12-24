@@ -35,6 +35,10 @@
   flex-shrink: 0;
 }
 
+.cd-detail__disc {
+  aspect-ratio: 1;
+}
+
 .cd-detail__meta {
   flex: 1;
   min-width: 0;
@@ -72,6 +76,7 @@
   margin-top: 1rem;
 }
 
-.cd-detail__burn-notice {
-  padding-top: 0;
+.cd-detail__alert {
+  max-width: 28rem;
+  margin-top: 1rem;
 }

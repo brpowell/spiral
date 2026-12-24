@@ -54,12 +54,18 @@ export interface CdTrackTitle {
   title: string;
 }
 
+export interface CdTrackArtist {
+  number: number;
+  artist: string;
+}
+
 /** CD-Text overlay fetched after the fast status-XML track list. */
 export interface CdDiscCdText {
   driveId: string;
   album?: string | null;
   artist?: string | null;
   trackTitles: CdTrackTitle[];
+  trackArtists: CdTrackArtist[];
 }
 
 export const CD_DISC_CHANGED_EVENT = "cd-disc-changed";

@@ -35,7 +35,7 @@ Convert-to-MP3 statically links LAME 3.100 via the vendored `mp3lame-sys` crate;
 
 `wms-import` and `read-tags` are Cargo bins behind `--features dev-bins` so Tauri does not copy them into installers. The npm scripts pass that flag. Do not enable `dev-bins` for `tauri build`.
 
-`cd_burn` tries the CD writer on a real drive (macOS only for now). It is never run by the tests or CI. Name the drive with `--drive`, as shown by `drutil status`. The laser stays off unless you pass `--real-burn`, which uses up the disc for good:
+`cd_burn` tries the CD writer on a real drive (macOS and Linux for now). It is never run by the tests or CI. Name the drive with `--drive`, as shown by `drutil status` on macOS, or by its device on Linux (`/dev/sr0`). The laser stays off unless you pass `--real-burn`, which uses up the disc for good:
 
 ```bash
 cd src-tauri

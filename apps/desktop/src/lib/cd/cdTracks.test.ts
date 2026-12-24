@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cdDiscTitle, cdTracksForList } from "./cdTracks";
+import { cdDiscTitle, cdTracksForList, mergeCdTextIntoDisc } from "./cdTracks";
 import type { CdDisc } from "@/types/cd";
 
 function disc(partial: Partial<CdDisc> = {}): CdDisc {
@@ -18,6 +18,49 @@ function disc(partial: Partial<CdDisc> = {}): CdDisc {
     ...partial,
   };
 }
+
+describe("mergeCdTextIntoDisc", () => {
+  const merge = (artist: string | null, trackArtists: (string | null)[]) => {
+    const numbered = trackArtists.map((name, index) => ({
+      number: index + 1,
+      artist: name,
+    }));
+    const merged = mergeCdTextIntoDisc(
+      disc({
+        tracks: numbered.map(({ number }) => ({
+          number,
+          title: `Track ${number}`,
+          artist: null,
+          durationSeconds: 60,
+        })),
+      }),
+      {
+        driveId: "drive-1",
+        album: "Mix",
+        artist,
+        trackTitles: [],
+        trackArtists: numbered.flatMap(({ number, artist: name }) =>
+          name == null ? [] : [{ number, artist: name }],
+        ),
+      },
+    );
+    return [merged.artist, merged.tracks.map((track) => track.artist)];
+  };
+
+  it("gives each track its own artist, or else the disc's", () => {
+    expect(merge("Band", ["Band feat. Zoë", null])).toEqual([
+      "Band",
+      ["Band feat. Zoë", "Band"],
+    ]);
+  });
+
+  it("works out the artist of a disc that only names its tracks'", () => {
+    expect(merge(null, ["A", "B"])).toEqual(["Various Artists", ["A", "B"]]);
+    expect(merge(null, ["A", null])[0]).toBe("Various Artists");
+    expect(merge(null, ["A", "A"])[0]).toBe("A");
+    expect(merge(null, [null, null])[0]).toBeNull();
+  });
+});
 
 describe("cdDiscTitle", () => {
   it("uses Unknown Disc when album and artist are missing", () => {
