@@ -18,7 +18,10 @@ pub enum DriveSessionPhase {
     Ejecting,
     Ripping,
     /// The CD writer owns the drive. Nothing else may touch it, or take the phase over.
-    #[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
+    #[cfg_attr(
+        not(any(target_os = "macos", target_os = "windows", target_os = "linux")),
+        allow(dead_code)
+    )]
     Burning,
 }
 
@@ -225,7 +228,10 @@ pub fn is_ripping(drive_id: &str) -> bool {
     })
 }
 
-#[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
+#[cfg_attr(
+    not(any(target_os = "macos", target_os = "windows", target_os = "linux")),
+    allow(dead_code)
+)]
 pub fn is_burning(drive_id: &str) -> bool {
     with_sessions(|store| {
         store
@@ -389,7 +395,10 @@ pub fn begin_phase(drive_id: &str, phase: DriveSessionPhase) -> Result<DriveSess
 
 /// Reserves the drive for a burn, or says what it is doing instead. `name` is what lists call it
 /// until the guard is dropped.
-#[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
+#[cfg_attr(
+    not(any(target_os = "macos", target_os = "windows", target_os = "linux")),
+    allow(dead_code)
+)]
 pub fn begin_burning(drive_id: &str, name: &str) -> Result<DriveSessionGuard, DriveSessionPhase> {
     with_sessions(|store| {
         let session = store.entry_mut(drive_id);

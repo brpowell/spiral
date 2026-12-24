@@ -17,9 +17,6 @@ use windows::Win32::Storage::FileSystem::{
     CreateFileW, GetDriveTypeW, GetLogicalDriveStringsW, GetVolumeInformationW,
     FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
 };
-use windows::Win32::Storage::IscsiDisc::{
-    IOCTL_SCSI_PASS_THROUGH_DIRECT, SCSI_IOCTL_DATA_IN, SCSI_PASS_THROUGH_DIRECT,
-};
 use windows::Win32::System::Ioctl::{
     FSCTL_DISMOUNT_VOLUME, FSCTL_LOCK_VOLUME, IOCTL_STORAGE_CHECK_VERIFY,
     IOCTL_STORAGE_EJECT_MEDIA, IOCTL_STORAGE_MEDIA_REMOVAL, PREVENT_MEDIA_REMOVAL,
@@ -28,12 +25,16 @@ use windows::Win32::System::WindowsProgramming::DRIVE_CDROM;
 use windows::Win32::System::IO::DeviceIoControl;
 
 use super::session::{
-    begin_phase, cached_has_audio_cd_for_drive, drive_had_successful_read,
-    invalidate_all_presence_cache, invalidate_presence_cache, is_any_drive_busy,
+    begin_phase, burning_drives, cached_has_audio_cd_for_drive, drive_had_successful_read,
+    invalidate_all_presence_cache, invalidate_presence_cache, is_any_drive_busy, is_burning,
     is_read_in_progress, mark_drive_read_success, prune_missing_drives, remove_drive,
     should_defer_user_disc_read, update_status_cache, DriveSessionPhase, PRESENCE_CACHE_TTL,
 };
-use crate::cd::types::{CdDisc, CdDiscCdText, CdDrive};
+use super::sptd;
+use crate::cd::burn::drive::query_drive;
+use crate::cd::burn::writer::connection::DataPhase;
+use crate::cd::gate::cd_burning_available;
+use crate::cd::types::{CdDisc, CdDiscCdText, CdDiscState, CdDrive};
 
 use super::cd_text_packs::parse_cd_text_response;
 use super::disc_state::{blank_disc, mmc, BlankDisc, DiscContents};
@@ -47,6 +48,7 @@ const SECTORS_PER_SECOND: f64 = 75.0;
 
 /// Output buffer for `IOCTL_CDROM_READ_TOC_EX` Format=CDTEXT (same ballpark as macOS).
 const CDTEXT_READ_BUFFER_SIZE: usize = 0x2000;
+const SCSI_READ_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Serialize in-process optical I/O — concurrent DeviceIoControl can confuse drives.
 static DRIVE_IO_LOCK: Mutex<()> = Mutex::new(());
@@ -150,55 +152,19 @@ impl Drop for DriveHandle {
     }
 }
 
-/// `SCSI_PASS_THROUGH_DIRECT` followed by its sense buffer, as the IOCTL expects.
-#[repr(C)]
-struct SptdWithSense {
-    sptd: SCSI_PASS_THROUGH_DIRECT,
-    sense: [u8; 32],
-}
-
-/// Send a data-in MMC command through SPTD and return the bytes the drive transferred.
+/// Send a data-in MMC command and return the bytes the drive transferred.
 fn scsi_read(handle: HANDLE, cdb: &[u8], alloc: u16) -> Result<Vec<u8>, String> {
-    // u32 backing keeps the data buffer 4-byte aligned for adapters with an alignment mask.
-    let mut buffer = vec![0u32; usize::from(alloc).div_ceil(4)];
-    let mut request = SptdWithSense {
-        sptd: SCSI_PASS_THROUGH_DIRECT {
-            Length: size_of::<SCSI_PASS_THROUGH_DIRECT>() as u16,
-            CdbLength: cdb.len() as u8,
-            SenseInfoLength: 32,
-            DataIn: SCSI_IOCTL_DATA_IN as u8,
-            DataTransferLength: u32::from(alloc),
-            TimeOutValue: 10,
-            DataBuffer: buffer.as_mut_ptr().cast(),
-            SenseInfoOffset: std::mem::offset_of!(SptdWithSense, sense) as u32,
-            ..Default::default()
-        },
-        sense: [0; 32],
-    };
-    request.sptd.Cdb[..cdb.len()].copy_from_slice(cdb);
-    let mut returned = 0u32;
-    unsafe {
-        DeviceIoControl(
-            handle,
-            IOCTL_SCSI_PASS_THROUGH_DIRECT,
-            Some((&request as *const SptdWithSense).cast()),
-            size_of::<SptdWithSense>() as u32,
-            Some((&mut request as *mut SptdWithSense).cast()),
-            size_of::<SptdWithSense>() as u32,
-            Some(&mut returned),
-            None,
-        )
+    let mut buffer = vec![0u8; usize::from(alloc)];
+    let done = sptd::send(handle, cdb, DataPhase::In(&mut buffer), SCSI_READ_TIMEOUT)
         .map_err(|err| format!("SCSI pass-through 0x{:02x} failed: {err}", cdb[0]))?;
-    }
-    if request.sptd.ScsiStatus != 0 {
+    if done.status != 0 {
         return Err(format!(
             "SCSI command 0x{:02x} returned status 0x{:02x}",
-            cdb[0], request.sptd.ScsiStatus
+            cdb[0], done.status
         ));
     }
-    let transferred = (request.sptd.DataTransferLength as usize).min(usize::from(alloc));
-    let bytes: Vec<u8> = buffer.iter().flat_map(|word| word.to_ne_bytes()).collect();
-    Ok(bytes[..transferred].to_vec())
+    buffer.truncate(done.transferred);
+    Ok(buffer)
 }
 
 /// Blank recordable CD in the drive, via READ DISC INFORMATION. `None` for anything else,
@@ -498,11 +464,16 @@ fn drive_display_name(drive_id: &str) -> String {
 }
 
 fn drives_from_letters(letters: &[String]) -> Vec<CdDrive> {
+    // Asking a volume for its name reaches the drive, which the writer needs to itself.
+    let burning = burning_drives();
     letters
         .iter()
         .map(|id| CdDrive {
             id: id.clone(),
-            name: drive_display_name(id),
+            name: match burning.iter().find(|drive| drive.id == *id) {
+                Some(drive) => drive.name.clone(),
+                None => drive_display_name(id),
+            },
             has_disc: false,
         })
         .collect()
@@ -519,6 +490,10 @@ pub fn list_drives_try() -> Option<Result<Vec<CdDrive>, String>> {
 }
 
 fn cached_probe_presence(drive_id: &str) -> Option<bool> {
+    // The writer needs the drive to itself.
+    if is_burning(drive_id) {
+        return Some(true);
+    }
     if is_read_in_progress(drive_id) {
         return Some(cached_has_audio_cd_for_drive(drive_id, PRESENCE_CACHE_TTL).unwrap_or(true));
     }
@@ -671,7 +646,14 @@ pub fn get_disc_info(drive_id: &str) -> Result<Option<CdDisc>, String> {
         Err(err) => return Err(err),
     };
 
-    Ok(Some(super::disc::build_disc(&drive_id, &contents)))
+    let mut disc = super::disc::build_disc(&drive_id, &contents);
+    if disc.state == CdDiscState::Blank && cd_burning_available() {
+        disc.write_capabilities = with_drive_lock(|| query_drive(&drive_id))?
+            .map_err(|err| eprintln!("cd: can't tell what {drive_id} can write: {err}"))
+            .ok()
+            .map(|report| report.write_capabilities());
+    }
+    Ok(Some(disc))
 }
 
 fn read_cd_text_raw(handle: HANDLE) -> Result<Vec<u8>, String> {
@@ -765,6 +747,7 @@ pub fn prune_missing_drive_sessions(drives: &[CdDrive]) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::super::session::begin_burning;
     use super::*;
 
     #[test]
@@ -775,6 +758,17 @@ mod tests {
         assert_eq!(normalize_drive_id(r"\\.\E:").as_deref(), Some("E:"));
         assert_eq!(normalize_drive_id("").as_deref(), None);
         assert_eq!(normalize_drive_id("1:").as_deref(), None);
+    }
+
+    #[test]
+    fn a_burning_drive_is_left_alone() {
+        let _burn = begin_burning("Q:", "Burner (Q:)").unwrap();
+        let drives = drives_from_letters(&["Q:".to_string()]);
+        assert_eq!(drives[0].name, "Burner (Q:)");
+        // Without the burn there would be no disc: nothing has this letter.
+        assert_eq!(probe_disc_presence("Q:"), Ok(true));
+        assert_eq!(probe_disc_presence_try("Q:"), Some(Ok(true)));
+        assert!(get_disc_info("Q:").is_err());
     }
 
     #[test]

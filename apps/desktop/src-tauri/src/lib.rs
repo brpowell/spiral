@@ -105,7 +105,10 @@ mod wikimedia_http;
 pub mod wms_import;
 
 /// Behind the `cd_burn` developer tool.
-#[cfg(all(feature = "dev-bins", any(target_os = "macos", target_os = "linux")))]
+#[cfg(all(
+    feature = "dev-bins",
+    any(target_os = "macos", target_os = "windows", target_os = "linux")
+))]
 pub use cd::burn::dev_tool as cd_burn_tool;
 mod zip_import;
 

@@ -4,6 +4,8 @@
 use super::linux as system;
 #[cfg(target_os = "macos")]
 use super::macos as system;
+#[cfg(target_os = "windows")]
+use super::windows as system;
 use crate::cd::burn::job::simulated::{self, DRIVE_ID};
 use crate::cd::types::{CdDisc, CdDiscCdText, CdDrive};
 
