@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { burnDiscText, type BurnGroup } from "@/lib/cd/burnList";
 import { burnNeedsAttention } from "@/lib/cd/cdBurnText";
 import { showCdBurnToast } from "@/lib/cd/cdBurnToast";
+import { t } from "@/lib/i18n/i18n";
 import { quitApplication } from "@/lib/skin/modeWindow/skinModeWindow";
 import { cdBurnFailedPayload } from "@/lib/toast/toastPayloads";
 import {
@@ -164,6 +165,7 @@ export const useCdBurnStore = create<CdBurnStoreState>((set, get) => ({
           options.speed != null && allowed.speeds.includes(options.speed)
             ? options.speed
             : null,
+        shutdownReason: t("dialogs:cdBurnShutdown.reason"),
       });
       // The job reports from its own thread, and may have got here first.
       // The page it was started from shows it.

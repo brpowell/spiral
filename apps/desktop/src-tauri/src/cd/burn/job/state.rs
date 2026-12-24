@@ -319,6 +319,7 @@ mod tests {
             "testFirst": false,
             "verifyAudio": false,
             "speed": null,
+            "shutdownReason": "",
         }));
         let mut state = super::super::first_state(&request.unwrap());
         for actual in [1411, 1420, 1390, 4234] {

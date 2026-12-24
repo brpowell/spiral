@@ -24,6 +24,8 @@ export interface CdBurnRequest {
   verifyAudio: boolean;
   /** One of `CdBurnerCheck.writeSpeeds`; null is the drive's maximum. */
   speed: number | null;
+  /** Windows shows this when the user shuts down during the burn. */
+  shutdownReason: string;
 }
 
 export interface CdBurnDowngrade {

@@ -68,6 +68,9 @@
     "confirm": "Quit",
     "confirmFinishing": "Quit When Done"
   },
+  "cdBurnShutdown": {
+    "reason": "Spiral is burning a CD. Stopping now can ruin the disc."
+  },
   "deletePlaylist": {
     "title": "Delete playlist?",
     "confirm": "Delete playlist",
