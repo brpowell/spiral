@@ -11,7 +11,7 @@ use super::mode::CANT_BURN;
 use super::session::Session;
 use crate::cd::platform::disc_state::mmc;
 use crate::cd::platform::disc_state::RecordingStatus;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 use crate::cd::types::CdWriteCapabilities;
 
 const FEATURE_CD_TRACK_AT_ONCE: u16 = 0x002D;
@@ -63,7 +63,7 @@ pub struct DriveReport {
     pub write_speeds: Vec<u32>,
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 impl DriveReport {
     /// What the UI is told about a blank disc in this drive.
     pub fn write_capabilities(&self) -> CdWriteCapabilities {

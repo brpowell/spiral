@@ -1,6 +1,6 @@
 //! Tries the CD writer on a real drive. See `--help`.
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 fn main() {
     if let Err(message) = tool::run() {
         eprintln!("{message}");
@@ -8,13 +8,13 @@ fn main() {
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 fn main() {
-    eprintln!("cd_burn only works on macOS and Linux so far.");
+    eprintln!("cd_burn only works on macOS, Windows and Linux.");
     std::process::exit(1);
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 mod tool {
     use std::path::PathBuf;
 
@@ -32,6 +32,7 @@ Commands:
 
 Options:
   --drive <disk>   The drive. Always needed. macOS: as in `drutil status`, e.g. disk6.
+                   Windows: its letter, e.g. D:.
                    Linux: its device, e.g. /dev/sr0.
   --dir <folder>   Where the test audio is kept. Needed by burn and verify.
   --claim          check: take the drive over first, as a burn does.

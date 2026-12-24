@@ -39,6 +39,10 @@ on:
         description: "Devices (Settings › Devices, connect a device)"
         type: boolean
         default: true
+      cd_burning:
+        description: "CD burning"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -143,10 +147,12 @@ jobs:
 
       # Release builds leave devices off unless SPIRAL_ENABLE_DEVICES is set at compile time
       # (see apps/desktop/src-tauri/src/library_host/gate.rs). Test builds turn it on by default.
+      # CD burning works the same way (src-tauri/src/cd/gate.rs), but is off unless ticked.
       - name: Build installers
         uses: tauri-apps/tauri-action@v1
         env:
           SPIRAL_ENABLE_DEVICES: ${{ inputs.devices && '1' || '0' }}
+          SPIRAL_ENABLE_CD_BURNING: ${{ inputs.cd_burning && '1' || '0' }}
         with:
           projectPath: apps/desktop
           args: ${{ matrix.args }} --config test-build.conf.json

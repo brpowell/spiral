@@ -251,7 +251,10 @@ fn emit_if_changed(
 }
 
 /// Have the UI read the disc in this drive again, because we may have written to it.
-#[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
+#[cfg_attr(
+    not(any(target_os = "macos", target_os = "windows", target_os = "linux")),
+    allow(dead_code)
+)]
 pub fn disc_rewritten(drive_id: String) {
     let tx = MONITOR_WAKE_TX.lock().expect("monitor wake tx poisoned");
     if let Some(tx) = tx.as_ref() {
