@@ -380,7 +380,6 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
         working-directory: apps/desktop
-        run: |
-          tag="${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
-          node scripts/release/check-release-assets.mjs "$tag"
+        run: node scripts/release/check-release-assets.mjs "$RELEASE_TAG"
