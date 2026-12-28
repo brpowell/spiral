@@ -33,6 +33,7 @@ use crate::library_organize::{self, OrganizeMetadata};
 use crate::lyrics_sidecar;
 use crate::source_scan;
 use crate::sources::{self, LibraryRoots, SourceRoots};
+use crate::track_identity;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -226,8 +227,9 @@ impl FilePlan {
 
 /// Key for comparing stored paths: case-folded, since macOS and Windows
 /// volumes usually are, and two targets differing only in case collide there.
+/// On Windows, names differing only in the dots at their end collide too.
 fn path_key(rel_path: &str) -> String {
-    rel_path.to_lowercase()
+    track_identity::fold_name_endings(&rel_path.to_lowercase()).into_owned()
 }
 
 /// Whether two paths are the same file on disk (a case-only rename on a
@@ -330,6 +332,7 @@ pub fn plan_organize_source(
     // Every row's path, missing ones included: a target must not collide
     // with a row even when its file is gone.
     let mut stored: HashSet<String> = HashSet::new();
+    let mut stored_paths: HashSet<String> = HashSet::new();
     let mut rows = Vec::new();
     {
         let mut stmt = conn
@@ -361,6 +364,7 @@ pub fn plan_organize_source(
         for row in mapped {
             let (row, missing) = row.map_err(|e| e.to_string())?;
             stored.insert(path_key(&row.rel_path));
+            stored_paths.insert(row.rel_path.clone());
             if !missing {
                 rows.push(row);
             }
@@ -456,6 +460,13 @@ pub fn plan_organize_source(
         let target_rel = roots.relative_path(source_id, &target)?;
         if target_rel == row.rel_path {
             // Already at the numbered name it would get.
+            plan.unchanged += 1;
+            continue;
+        }
+        if stored_paths.contains(&target_rel) && same_file(&from.path, &target) {
+            // Another row names this same file by the target's spelling (a
+            // duplicate not merged yet). The file is in place, and two rows
+            // can't hold one path; merging the duplicates settles it.
             plan.unchanged += 1;
             continue;
         }
@@ -1127,6 +1138,82 @@ mod tests {
             plan(Some("{title}.{ext}")),
             vec![(a, "Song.wav".into(), None)]
         );
+    }
+
+    /// The target is the track's own folder without the dot Windows dropped,
+    /// so it isn't taken.
+    #[cfg(windows)]
+    #[test]
+    fn a_row_with_a_trailing_dot_gets_its_own_path_not_a_numbered_one() {
+        let fx = Fixture::new("trailing-dot");
+        let src = fx.source("Collection");
+        let a = fx.track(
+            src,
+            "Collection/M.O.O.N./EP/Song.wav",
+            "M.O.O.N.",
+            "EP",
+            "Song",
+        );
+        // As imports stored it.
+        lock(&fx.db)
+            .execute(
+                "UPDATE tracks SET rel_path = 'M.O.O.N./EP/Song.wav' WHERE id = ?1",
+                params![a],
+            )
+            .unwrap();
+        let plan = fx.plan(src);
+        assert_eq!(
+            targets(&plan),
+            vec![(a, "M.O.O.N/EP/Song.wav".to_string(), None)]
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn organizing_a_row_with_a_trailing_dot_keeps_its_lyrics() {
+        let fx = Fixture::new("trailing-dot-lyrics");
+        let src = fx.source("Collection");
+        let a = fx.track(
+            src,
+            "Collection/M.O.O.N./EP/Song.wav",
+            "M.O.O.N.",
+            "EP",
+            "Song",
+        );
+        let lyrics = fx.path("Collection/M.O.O.N/EP/Song.lrc");
+        fs::write(&lyrics, "[00:01.00] Kept").unwrap();
+
+        let summary = fx.apply(&fx.plan(src));
+        assert_eq!((summary.moved, summary.failed), (1, 0));
+        assert_eq!(fx.rel_path(&a), "M.O.O.N/EP/Song.wav");
+        assert_eq!(fs::read_to_string(&lyrics).unwrap(), "[00:01.00] Kept");
+    }
+
+    /// The watcher added a second row for the folder's name on disk. The
+    /// dotted row can't take that path, and the rest of the plan still runs.
+    #[cfg(windows)]
+    #[test]
+    fn a_duplicate_of_a_row_with_a_trailing_dot_does_not_stop_the_plan() {
+        let fx = Fixture::new("trailing-dot-duplicate");
+        let src = fx.source("Collection");
+        let dotted = fx.track(
+            src,
+            "Collection/M.O.O.N./EP/Song.wav",
+            "M.O.O.N.",
+            "EP",
+            "Song",
+        );
+        let on_disk = fx.path("Collection/M.O.O.N/EP/Song.wav");
+        let duplicate = fx.row(src, &on_disk, "M.O.O.N.", "EP", "Song");
+        let other = fx.track(src, "Collection/z.wav", "Band", "Album", "Other");
+
+        let summary = fx.apply(&fx.plan(src));
+        assert_eq!((summary.moved, summary.failed), (1, 0));
+        assert_eq!(fx.rel_path(&dotted), "M.O.O.N./EP/Song.wav");
+        assert_eq!(fx.rel_path(&duplicate), "M.O.O.N/EP/Song.wav");
+        assert_eq!(fx.rel_path(&other), "Band/Album/Other.wav");
+        assert!(on_disk.is_file());
+        assert!(!fx.ctx().journal.exists());
     }
 
     #[test]

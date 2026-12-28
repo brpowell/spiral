@@ -137,4 +137,4 @@ jobs:
       # drive code differs per platform. None of them needs a drive.
       - name: Item path and CD tests
         run: |
-          cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --lib -- library_host::customization packs::install cd::
+          cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --lib -- library_host::customization packs::install cd:: trailing_dot

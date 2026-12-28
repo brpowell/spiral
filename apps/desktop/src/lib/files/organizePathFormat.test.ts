@@ -38,7 +38,7 @@ describe("formatOrganizeRelativePath", () => {
     };
     expect(
       formatOrganizeRelativePath(DEFAULT_ORGANIZE_PATH_FORMAT, sample),
-    ).toBe("Kendrick Lamar/DAMN./08 - LOYALTY..mp3");
+    ).toBe("Kendrick Lamar/DAMN/08 - LOYALTY..mp3");
   });
 
   it("supports custom path layouts", () => {
@@ -69,6 +69,18 @@ describe("path safety", () => {
         title: "Song",
       }),
     ).toBe("Example Artist/outside/Song.mp3");
+  });
+
+  it("drops trailing dots from folder names", () => {
+    const path = (albumArtist: string) =>
+      formatOrganizeRelativePath("{albumArtist}/{title}.{ext}", {
+        ...GENERIC_ORGANIZE_PATH_SAMPLE,
+        albumArtist,
+        title: "Etc.",
+      });
+    expect(path("M.O.O.N.")).toBe("M.O.O.N/Etc..mp3");
+    expect(path("Wait. . .")).toBe("Wait/Etc..mp3");
+    expect(path("...")).toBe("Unknown/Etc..mp3");
   });
 
   it("suffixes Windows reserved device names", () => {

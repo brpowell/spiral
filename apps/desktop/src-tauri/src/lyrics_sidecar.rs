@@ -1,6 +1,7 @@
 use crate::lyrics_lrc;
 use crate::lyrics_tags::{LyricsFormatHint, RawLyrics};
 use crate::models::{LyricsFormat, TrackLyricsInput};
+use crate::track_identity;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -64,7 +65,10 @@ pub fn move_sidecar(from: &Path, dest: &Path) {
     }
 
     let sidecar_to = sidecar_path_for(dest);
-    if sidecar_to.exists() {
+    // Two spellings of one path (only the case differs, or the dots Windows
+    // drops from a folder name) are the same file: clearing the way for the
+    // move would delete the lyrics being moved.
+    if sidecar_to.exists() && !track_identity::same_file(&sidecar_from, &sidecar_to) {
         if let Err(e) = fs::remove_file(&sidecar_to) {
             eprintln!("failed to remove existing lyrics sidecar: {e}");
             return;
@@ -187,6 +191,21 @@ mod tests {
         };
         sync_sidecar(&audio, Some(&plain)).expect("remove plain sidecar");
         assert!(!sidecar.exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn move_sidecar_onto_itself_keeps_the_lyrics() {
+        let dir = std::env::temp_dir().join(format!("spiral-sidecar-same-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let audio = dir.join("song.mp3");
+        let sidecar = dir.join("song.lrc");
+        fs::write(&sidecar, "[00:01.00] Kept").unwrap();
+
+        move_sidecar(&audio, &audio);
+        assert_eq!(fs::read_to_string(&sidecar).unwrap(), "[00:01.00] Kept");
 
         let _ = fs::remove_dir_all(&dir);
     }
