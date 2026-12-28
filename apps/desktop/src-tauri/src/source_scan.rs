@@ -2312,7 +2312,8 @@ mod tests {
         fx.reconcile(id);
         assert_eq!(fx.tracks(id)[0].0, on_disk.to_string_lossy());
         // The user removes the duplicate; the original row has the dotted path.
-        db::delete_track_keep_excluded(&lock(&fx.db), &fx.track_id(&on_disk)).unwrap();
+        let duplicate = fx.track_id(&on_disk);
+        db::delete_track_keep_excluded(&lock(&fx.db), &duplicate).unwrap();
         let ctx = &fx.ctx;
         let input = read_track(ctx, &song.to_string_lossy()).unwrap().input;
         let original = save(&lock(&fx.db), ctx, &input, id).unwrap();
