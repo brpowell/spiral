@@ -85,7 +85,7 @@ export function sanitizeFilename(name: string): string {
     out += ch;
   }
   const trimmed = out.split(/\s+/).filter(Boolean).join(" ");
-  return trimmed || "Unknown";
+  return /^[. ]*$/.test(trimmed) ? "Unknown" : trimmed;
 }
 
 function sanitizeExtension(ext: string): string {
@@ -167,7 +167,8 @@ function finalizePathSegment(segment: string): string {
   const trimmed = segment.trim();
   if (!trimmed || isForbiddenPathSegment(trimmed)) return "";
 
-  const cleaned = cleanFormattedStem(trimmed);
+  // Windows drops dots and spaces at the end of a file or folder name.
+  const cleaned = cleanFormattedStem(trimmed).replace(/[. ]+$/, "");
   if (!cleaned || isForbiddenPathSegment(cleaned)) return "";
 
   const dot = cleaned.lastIndexOf(".");
