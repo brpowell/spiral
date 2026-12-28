@@ -135,4 +135,4 @@ jobs:
       # Item path checks have Windows-only branches (reparse points, junctions,
       # hard links), so their tests run here as well as on macOS.
       - name: Item path tests
-        run: cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --lib -- library_host::customization packs::install
+        run: cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --lib -- library_host::customization packs::install trailing_dot

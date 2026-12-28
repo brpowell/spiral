@@ -33,6 +33,7 @@ use crate::library_organize::{self, OrganizeMetadata};
 use crate::lyrics_sidecar;
 use crate::source_scan;
 use crate::sources::{self, LibraryRoots, SourceRoots};
+use crate::track_identity;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -226,8 +227,9 @@ impl FilePlan {
 
 /// Key for comparing stored paths: case-folded, since macOS and Windows
 /// volumes usually are, and two targets differing only in case collide there.
+/// On Windows, names differing only in the dots at their end collide too.
 fn path_key(rel_path: &str) -> String {
-    rel_path.to_lowercase()
+    track_identity::fold_name_endings(&rel_path.to_lowercase()).into_owned()
 }
 
 /// Whether two paths are the same file on disk (a case-only rename on a
@@ -1126,6 +1128,34 @@ mod tests {
         assert_eq!(
             plan(Some("{title}.{ext}")),
             vec![(a, "Song.wav".into(), None)]
+        );
+    }
+
+    /// The target is the track's own folder without the dot Windows dropped,
+    /// so it isn't taken.
+    #[cfg(windows)]
+    #[test]
+    fn a_row_with_a_trailing_dot_gets_its_own_path_not_a_numbered_one() {
+        let fx = Fixture::new("trailing-dot");
+        let src = fx.source("Collection");
+        let a = fx.track(
+            src,
+            "Collection/M.O.O.N./EP/Song.wav",
+            "M.O.O.N.",
+            "EP",
+            "Song",
+        );
+        // As imports stored it.
+        lock(&fx.db)
+            .execute(
+                "UPDATE tracks SET rel_path = 'M.O.O.N./EP/Song.wav' WHERE id = ?1",
+                params![a],
+            )
+            .unwrap();
+        let plan = fx.plan(src);
+        assert_eq!(
+            targets(&plan),
+            vec![(a, "M.O.O.N/EP/Song.wav".to_string(), None)]
         );
     }
 

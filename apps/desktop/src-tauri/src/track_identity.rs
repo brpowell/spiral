@@ -2,21 +2,48 @@
 //!
 //! Path strings are not enough: APFS and most Windows volumes ignore case and
 //! Unicode normalization, so `Song.mp3` and `song.mp3` (or an NFC and an NFD
-//! spelling) can name one file. Paths are first matched by [`path_key`], then
+//! spelling) can name one file, and Windows drops dots and spaces at the end of
+//! a name (`R.E.M.` is `R.E.M` on disk). Paths are first matched by [`path_key`], then
 //! confirmed with the file system ([`same_file`]), so two different files on a
 //! case-sensitive volume are never treated as one.
 
 use crate::ids::TrackId;
 use crate::sources::SourceRoots;
 use rusqlite::{params, Connection};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use unicode_normalization::UnicodeNormalization;
 
 /// A key equal for every spelling of a path a case- and
-/// normalization-insensitive volume treats as the same: NFC, then lowercase.
+/// normalization-insensitive volume treats as the same: NFC, then lowercase,
+/// and on Windows without the name endings it drops ([`fold_name_endings`]).
 pub fn path_key(path: &str) -> String {
-    path.nfc().collect::<String>().to_lowercase()
+    fold_name_endings(&path.nfc().collect::<String>().to_lowercase()).into_owned()
+}
+
+/// On Windows, `path` without the dots and spaces at the end of each name,
+/// which Windows drops when it creates a file or folder. Elsewhere they are
+/// part of the name, so `path` is returned as it is.
+pub(crate) fn fold_name_endings(path: &str) -> Cow<'_, str> {
+    if cfg!(windows) {
+        Cow::Owned(trim_name_endings(path))
+    } else {
+        Cow::Borrowed(path)
+    }
+}
+
+/// `path` with the dots and spaces at the end of each name removed. A name of
+/// nothing else (`.`, `..`) is kept.
+fn trim_name_endings(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for part in path.split_inclusive(['/', '\\']) {
+        let name = part.trim_end_matches(['/', '\\']);
+        let trimmed = name.trim_end_matches(['.', ' ']);
+        out.push_str(if trimmed.is_empty() { name } else { trimmed });
+        out.push_str(&part[name.len()..]);
+    }
+    out
 }
 
 /// True when both paths name the same existing file (device and inode, or
@@ -220,6 +247,22 @@ pub(crate) mod tests {
         // "é" precomposed (NFC) and as "e" plus a combining accent (NFD).
         assert_eq!(path_key("/A/Caf\u{e9}.mp3"), path_key("/a/cafe\u{301}.MP3"));
         assert_ne!(path_key("/a/one.mp3"), path_key("/a/two.mp3"));
+    }
+
+    #[test]
+    fn name_endings_windows_drops_are_trimmed() {
+        assert_eq!(
+            trim_name_endings("C:\\Music\\R.E.M.\\Up. .\\01 - Etc..mp3"),
+            "C:\\Music\\R.E.M\\Up\\01 - Etc..mp3"
+        );
+        assert_eq!(trim_name_endings("M.O.O.N./EP/a.mp3"), "M.O.O.N/EP/a.mp3");
+        assert_eq!(trim_name_endings("../a/./...b/"), "../a/./...b/");
+    }
+
+    #[test]
+    fn path_keys_ignore_trailing_dots_only_on_windows() {
+        let same = path_key("R.E.M./Up/a.mp3") == path_key("R.E.M/Up/a.mp3");
+        assert_eq!(same, cfg!(windows));
     }
 
     /// A second name for `file` the way a case-insensitive volume gives one:

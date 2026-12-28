@@ -88,7 +88,11 @@ fn finalize_path_segment(segment: &str) -> String {
         return String::new();
     }
 
+    // Windows drops dots and spaces at the end of a name, so a folder made as
+    // "R.E.M." is "R.E.M" on disk and the stored path wouldn't match it. Done
+    // to whole segments, not tag values: "Etc." is fine in "Etc..flac".
     let cleaned = clean_path_segment(trimmed);
+    let cleaned = cleaned.trim_end_matches(['.', ' ']).to_string();
     if cleaned.is_empty() || is_forbidden_path_segment(&cleaned) {
         return String::new();
     }
@@ -661,6 +665,36 @@ mod tests {
             format_organize_relative_path("{albumArtist}/../outside/{title}.{ext}", &meta, "mp3"),
             "Artist/outside/Song.mp3"
         );
+    }
+
+    #[test]
+    fn folder_names_lose_trailing_dots() {
+        let path = |artist, album, title| {
+            let meta = OrganizeMetadata {
+                title,
+                artist: Some(artist),
+                album: Some(album),
+                album_artist: None,
+                track_number: None,
+                disc_number: None,
+                year: None,
+                genre: None,
+            };
+            format_organize_relative_path("{albumArtist}/{album}/{title}.{ext}", &meta, "flac")
+        };
+        assert_eq!(
+            path("M.O.O.N.", "MOON EP", "Paris"),
+            "M.O.O.N/MOON EP/Paris.flac"
+        );
+        assert_eq!(path("Wait. . .", "Vol. 1", "A"), "Wait/Vol. 1/A.flac");
+        // Dots at the start, and at the end of a title before the extension,
+        // are kept.
+        assert_eq!(
+            path("Artist", "...And Justice", "Etc."),
+            "Artist/...And Justice/Etc..flac"
+        );
+        // Without its dot this is a reserved name.
+        assert_eq!(path("CON.", "Album", "A"), "CON_/Album/A.flac");
     }
 
     #[test]

@@ -2298,6 +2298,43 @@ mod tests {
         assert_eq!(fx.reconcile(id).added, 1);
     }
 
+    /// Importing "M.O.O.N." on Windows stored `M.O.O.N./...` while the folder
+    /// became `M.O.O.N`. The watcher added the files again under that name, the
+    /// user removed those duplicates, and the next scan marked the originals
+    /// missing and skipped the files as removed.
+    #[cfg(windows)]
+    #[test]
+    fn a_track_stored_under_a_folder_with_a_trailing_dot_is_found() {
+        let fx = Fixture::new("trailing-dot");
+        let id = fx.watch("Music/Folder");
+        let song = fx.wav("Music/Folder/M.O.O.N./EP/Song.wav");
+        let on_disk = fx.path("Music/Folder").join("M.O.O.N\\EP\\Song.wav");
+        fx.reconcile(id);
+        assert_eq!(fx.tracks(id)[0].0, on_disk.to_string_lossy());
+        // The user removes the duplicate; the original row has the dotted path.
+        db::delete_track_keep_excluded(&lock(&fx.db), &fx.track_id(&on_disk)).unwrap();
+        let ctx = &fx.ctx;
+        let input = read_track(ctx, &song.to_string_lossy()).unwrap().input;
+        let original = save(&lock(&fx.db), ctx, &input, id).unwrap();
+        fx.listen_and_list(&original);
+        set_missing(&lock(&fx.db), &original, true).unwrap();
+
+        let summary = fx.reconcile(id);
+        assert_eq!(
+            (summary.restored, summary.added, summary.missing),
+            (1, 0, 0)
+        );
+        let tracks = fx.tracks(id);
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].0, on_disk.to_string_lossy());
+        assert!(!tracks[0].2);
+        assert_eq!(fx.track_id(&on_disk), original);
+
+        // And it stays found.
+        assert_eq!(fx.reconcile(id).missing, 0);
+        assert!(!fx.tracks(id)[0].2);
+    }
+
     #[test]
     fn removing_a_source_forgets_its_removed_files() {
         let fx = Fixture::new("removed-cascade");
