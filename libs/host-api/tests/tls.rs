@@ -621,6 +621,11 @@ async fn shutdown_stops_accepting_and_lets_requests_finish() {
 
     let started = Instant::now();
     server.stop.send(()).unwrap();
+    // Timed on its own: Windows takes about two seconds to refuse the connection below.
+    let stopped = tokio::spawn(async move {
+        server.task.await.unwrap();
+        started.elapsed()
+    });
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert!(
         TcpStream::connect(server.addr).await.is_err(),
@@ -632,12 +637,8 @@ async fn shutdown_stops_accepting_and_lets_requests_finish() {
     assert!(response.ends_with("done"), "{response}");
     // The idle connection is closed without waiting out the drain timeout.
     time_until_closed(&mut idle, Duration::from_secs(2)).await;
-    server.task.await.unwrap();
-    assert!(
-        started.elapsed() < Duration::from_secs(2),
-        "{:?}",
-        started.elapsed()
-    );
+    let took = stopped.await.unwrap();
+    assert!(took < Duration::from_secs(2), "{took:?}");
 }
 
 #[tokio::test]

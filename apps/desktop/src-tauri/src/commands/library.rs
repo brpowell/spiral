@@ -1191,7 +1191,7 @@ mod tests {
             let t = default_source_tracks(&conn);
             for (id, path) in [(t.managed, "/managed/m.mp3"), (t.user, "/user/u.mp3")] {
                 let (saved, file) = save_rating(&conn, &id, 80).unwrap();
-                assert_eq!(file, path);
+                assert_eq!(file, native_path(path));
                 assert_eq!(
                     db::get_track_by_id(&conn, &id).unwrap().unwrap().rating,
                     saved

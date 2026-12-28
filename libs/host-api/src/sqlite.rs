@@ -345,9 +345,11 @@ mod tests {
             resolve_stored_root("Tracks", spiral),
             Some(PathBuf::from("/spiral/Tracks"))
         );
+        // Windows needs a drive for a path to be absolute.
+        let absolute = if cfg!(windows) { r"C:\music" } else { "/music" };
         assert_eq!(
-            resolve_stored_root("/music", spiral),
-            Some(PathBuf::from("/music"))
+            resolve_stored_root(absolute, spiral),
+            Some(PathBuf::from(absolute))
         );
         assert_eq!(resolve_stored_root("../out", spiral), None);
     }

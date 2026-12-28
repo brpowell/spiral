@@ -786,8 +786,8 @@ mod tests {
         crate::artwork_paths::hydrate_track_art_path(&lib.conn, lib.root(), &mut track);
         assert_eq!(
             track.art_path.unwrap(),
-            lib.root()
-                .join("Artwork/albums/Artist/Two/front.jpg")
+            lib.tmp
+                .path("Artwork/albums/Artist/Two/front.jpg")
                 .to_string_lossy()
         );
     }
