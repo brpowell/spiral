@@ -553,7 +553,7 @@ mod tests {
             dest,
             media
                 .join("Kendrick Lamar")
-                .join("DAMN.")
+                .join("DAMN")
                 .join("08 - LOYALTY..mp3")
         );
     }
