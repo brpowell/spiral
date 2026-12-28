@@ -655,6 +655,27 @@ mod tests {
     }
 
     #[test]
+    fn front_art_is_placed_for_names_with_trailing_dots() {
+        for (name, label) in [("Wait...", "dots"), ("R.E.M.", "dot")] {
+            let lib = Library::new(&format!("front-trailing-{label}"));
+            let id = lib.track("Song", 1, "Album");
+            let target = FrontTarget {
+                track_id: &id,
+                album_artist: Some(name),
+                artist: Some(name),
+                album: Some(name),
+                title: "Song",
+                track_number: Some(1),
+            };
+            let hash = place_front(&lib.conn, lib.root(), &target, b"picture").unwrap();
+            let placed = files_in(&lib.conn, lib.root(), &target.album_dir(lib.root())).unwrap();
+            assert_eq!(placed.len(), 1, "{name}");
+            assert_eq!(placed[0].hash, hash);
+            assert!(placed[0].is_intact(lib.root()), "{name}");
+        }
+    }
+
+    #[test]
     fn an_album_with_two_covers_gets_a_front_and_an_override() {
         let lib = Library::new("two-covers");
         let common = b"CANONICAL-ART-BYTES";

@@ -52,8 +52,32 @@ pub fn album_artwork_dir(
 ) -> PathBuf {
     artwork_root(library_root)
         .join(ALBUMS_DIR)
-        .join(album_artist_for_path(album_artist, artist))
-        .join(album_title_for_path(album))
+        .join(usable_dir_name(album_artist_for_path(album_artist, artist)))
+        .join(usable_dir_name(album_title_for_path(album)))
+}
+
+/// `name` as a folder this OS can create and then write into. Windows creates
+/// "Wait..." as "Wait" but looks for "Wait.." inside a longer path, so there
+/// such a name gets a `_` at its end. One dot works, and art is already
+/// recorded under those names, so it stays.
+fn usable_dir_name(name: String) -> String {
+    if cfg!(windows) {
+        guard_trailing_dots(name)
+    } else {
+        name
+    }
+}
+
+/// `name` with a `_` added when it ends in more than one dot or space. One
+/// that ends that way before its own `_`s gets one more, so no two names
+/// become the same.
+fn guard_trailing_dots(name: String) -> String {
+    let base = name.trim_end_matches('_');
+    if base.len() - base.trim_end_matches(['.', ' ']).len() > 1 {
+        format!("{name}_")
+    } else {
+        name
+    }
 }
 
 /// Refuse to touch `target` unless it sits strictly inside `Artwork/{subdir}` (at least one
@@ -105,7 +129,9 @@ pub fn artist_artwork_dir(library_root: &Path, artist_key: &str) -> PathBuf {
             safe
         }
     };
-    artwork_root(library_root).join(ARTISTS_DIR).join(name)
+    artwork_root(library_root)
+        .join(ARTISTS_DIR)
+        .join(usable_dir_name(name))
 }
 
 const ARTIST_DIR_ESCAPE: char = '~';
@@ -299,6 +325,17 @@ mod tests {
         assert_eq!(dir("~Unknown Artist"), "~~Unknown Artist");
         assert_eq!(dir("~~Unknown Artist"), "~~~Unknown Artist");
         assert_eq!(dir("Kesha~"), "Kesha~");
+    }
+
+    #[test]
+    fn names_with_trailing_dots_stay_distinct() {
+        let guard = |name: &str| guard_trailing_dots(name.to_string());
+        assert_eq!(guard("Wait..."), "Wait..._");
+        assert_eq!(guard("Wait. ."), "Wait. ._");
+        assert_eq!(guard("Wait..._"), "Wait...__");
+        for kept in ["R.E.M.", "Wait", "Wait_", "...And Justice", "Vol. 1"] {
+            assert_eq!(guard(kept), kept);
+        }
     }
 
     #[test]
