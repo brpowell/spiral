@@ -1208,7 +1208,13 @@ async fn devices_db_never_holds_the_token() {
         serde_json::from_str(&pair(&host, &invite.secret, "Phone").await.body).unwrap();
     assert!(host.devices_dir.path().join(DEVICES_FILE).exists());
     for entry in std::fs::read_dir(host.devices_dir.path()).unwrap() {
-        let bytes = std::fs::read(entry.unwrap().path()).unwrap();
+        let path = entry.unwrap().path();
+        // The running store holds a lock on this one, which on Windows also stops reads.
+        if path.extension().is_some_and(|ext| ext == "lock") {
+            assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
+            continue;
+        }
+        let bytes = std::fs::read(path).unwrap();
         assert!(!bytes
             .windows(paired.token.len())
             .any(|w| w == paired.token.as_bytes()));

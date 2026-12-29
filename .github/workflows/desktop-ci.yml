@@ -132,9 +132,9 @@ jobs:
       - name: Cargo check
         run: cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets --features dev-bins
 
-      # Item path checks have Windows-only branches (reparse points, junctions,
-      # hard links), so their tests run here as well as on macOS. So do the CD tests: the
-      # drive code differs per platform. None of them needs a drive.
-      - name: Item path and CD tests
-        run: |
-          cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --lib -- library_host::customization packs::install cd:: trailing_dot
+      # The whole backend suite, as `npm test` runs it on Linux: paths, file moves and the
+      # folder watcher all behave differently on Windows, and so does the CD drive code (no test
+      # needs a drive).
+      - name: Backend tests
+        working-directory: apps/desktop
+        run: npm run test:backend

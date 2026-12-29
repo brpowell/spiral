@@ -1281,6 +1281,7 @@ pub fn get_lyrics_for_track_ids(
 mod tests {
     use super::*;
     use crate::models::{LyricsFormat, LyricsLine, LyricsSource, TrackInput, TrackMetadataUpdate};
+    use crate::source_test_support::native_path;
     use crate::sources::LibraryRoots;
 
     /// The source [`test_conn`] adds, rooted at `/music`.
@@ -1291,8 +1292,8 @@ mod tests {
         conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
         db_migrations::run(&conn, None).unwrap();
         conn.execute(
-            "INSERT INTO sources (name, root_path, created_at) VALUES ('Music', '/music', 'now')",
-            [],
+            "INSERT INTO sources (name, root_path, created_at) VALUES ('Music', ?1, 'now')",
+            [native_path("/music")],
         )
         .unwrap();
         assert_eq!(conn.last_insert_rowid(), MUSIC_SOURCE_ID);
@@ -1315,7 +1316,7 @@ mod tests {
             sample_rate: None,
             bitrate: None,
             codec: None,
-            file_path: path.into(),
+            file_path: native_path(path),
             art_path: None,
             rating: None,
             lyrics: None,
@@ -2034,14 +2035,14 @@ mod tests {
                 artist_mbids: existing.artist_mbids.clone(),
                 album_artist_mbids: existing.album_artist_mbids.clone(),
             },
-            Some("/music/album/track.m4a"),
+            Some(&native_path("/music/album/track.m4a")),
             None,
         )
         .unwrap();
 
         let updated = get_track_by_id(&conn, &id).unwrap().unwrap();
         assert_eq!(updated.id, id);
-        assert_eq!(updated.file_path, "/music/album/track.m4a");
+        assert_eq!(updated.file_path, native_path("/music/album/track.m4a"));
     }
 
     #[test]
@@ -2074,8 +2075,8 @@ mod tests {
         assert_eq!(track.missing_since, None);
 
         conn.execute(
-            "INSERT INTO sources (name, root_path, created_at) VALUES ('Sub', '/music/sub', 'now')",
-            [],
+            "INSERT INTO sources (name, root_path, created_at) VALUES ('Sub', ?1, 'now')",
+            [native_path("/music/sub")],
         )
         .unwrap();
         let sub = conn.last_insert_rowid();
@@ -2090,16 +2091,16 @@ mod tests {
 
         // Only into a source whose folder holds the file.
         conn.execute(
-            "INSERT INTO sources (name, root_path, created_at) VALUES ('Jazz', '/jazz', 'now')",
-            [],
+            "INSERT INTO sources (name, root_path, created_at) VALUES ('Jazz', ?1, 'now')",
+            [native_path("/jazz")],
         )
         .unwrap();
         assert!(set_track_source(&conn, &id, conn.last_insert_rowid()).is_err());
         set_track_source(&conn, &id, sub).unwrap();
         let track = get_track_by_id(&conn, &id).unwrap().unwrap();
         assert_eq!(
-            (track.source_id, track.file_path.as_str()),
-            (sub, "/music/sub/a.mp3")
+            (track.source_id, track.file_path),
+            (sub, native_path("/music/sub/a.mp3"))
         );
     }
 

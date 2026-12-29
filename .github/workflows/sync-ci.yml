@@ -71,3 +71,16 @@ jobs:
             echo "spiral-ffi pulls in spk-format's archive feature" >&2
             exit 1
           fi
+
+  # The desktop app links these on Windows too, where paths, file locks and sockets differ.
+  # spk-format is here because no other workflow runs its tests on Windows.
+  test-windows:
+    name: Test (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: sync-windows
+      - run: cargo test -p spiral-grouping -p spiral-appearance -p spiral-analyser -p spiral-sync -p spiral-host-api -p spiral-ffi -p spk-format --all-features

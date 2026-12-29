@@ -1095,7 +1095,7 @@ mod tests {
                 std::process::id(),
                 Utc::now().timestamp_nanos_opt().unwrap_or_default()
             ));
-            let library = dir.join("Music/Spiral Library");
+            let library = sources::join_rel_path(&dir, "Music/Spiral Library");
             fs::create_dir_all(library.join("Tracks")).unwrap();
             let conn = Connection::open_in_memory().unwrap();
             conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
@@ -1113,7 +1113,7 @@ mod tests {
         }
 
         fn path(&self, rel: &str) -> PathBuf {
-            self.dir.join(rel)
+            sources::join_rel_path(&self.dir, rel)
         }
 
         /// Write a small valid WAV at `rel`, creating its folders.
@@ -1628,9 +1628,15 @@ mod tests {
         let a = fx.wav("Collection/a.wav");
         fx.reconcile(id);
         let a_id = fx.track_id(&a);
+        let before = file_stat(&a);
 
+        let metadata = crate::models::TrackMetadataUpdate {
+            title: "Edited".into(),
+            ..Default::default()
+        };
         own_write(&fx.db, &a_id, &a, || {
-            crate::rating_tags::write_rating_to_file(&a, 204)?;
+            crate::metadata_writer::write_track_metadata(&a, &metadata)?;
+            assert_ne!(file_stat(&a), before, "the write changed the file");
             // The watcher's reconcile, between the write and its record.
             assert_eq!(fx.reconcile(id), summary(id, 0, 0, 0, 0));
             assert_eq!(

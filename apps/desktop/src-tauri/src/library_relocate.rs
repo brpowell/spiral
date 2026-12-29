@@ -530,6 +530,8 @@ pub fn relocate_library(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::source_test_support::native_path;
+    use crate::sources::join_rel_path;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn unique_temp_dir(label: &str) -> PathBuf {
@@ -545,19 +547,19 @@ mod tests {
     #[test]
     fn rewrite_linked_paths_follows_the_packs_folder_only() {
         let stored = vec![
-            "/Music/Spiral Library/Packs/themes/bryan.one".to_string(),
-            "/Users/bryan/dev/my-skin".to_string(),
+            native_path("/Music/Spiral Library/Packs/themes/bryan.one"),
+            native_path("/Users/bryan/dev/my-skin"),
         ];
         let out = rewrite_linked_paths(
             &stored,
-            &[PathBuf::from("/Music/Spiral Library/Packs")],
-            Path::new("/Volumes/Big/Spiral Library/Packs"),
+            &[PathBuf::from(native_path("/Music/Spiral Library/Packs"))],
+            Path::new(&native_path("/Volumes/Big/Spiral Library/Packs")),
         );
         assert_eq!(
             out,
             vec![
-                "/Volumes/Big/Spiral Library/Packs/themes/bryan.one".to_string(),
-                "/Users/bryan/dev/my-skin".to_string(),
+                native_path("/Volumes/Big/Spiral Library/Packs/themes/bryan.one"),
+                native_path("/Users/bryan/dev/my-skin"),
             ]
         );
     }
@@ -626,8 +628,8 @@ mod tests {
         fs::create_dir_all(old_root.join("Tracks/A")).unwrap();
         fs::create_dir_all(old_root.join("Rips/Vinyl")).unwrap();
         fs::create_dir_all(&outside).unwrap();
-        let tracks_file = old_root.join("Tracks/A/a.mp3");
-        let rips_file = old_root.join("Rips/Vinyl/b.mp3");
+        let tracks_file = join_rel_path(&old_root, "Tracks/A/a.mp3");
+        let rips_file = join_rel_path(&old_root, "Rips/Vinyl/b.mp3");
         let outside_file = outside.join("c.mp3");
         for file in [&tracks_file, &rips_file, &outside_file] {
             fs::write(file, b"x").unwrap();
@@ -704,11 +706,11 @@ mod tests {
         };
         assert_eq!(
             path_of(tracks_id),
-            new_root.join("Tracks/A/a.mp3").to_string_lossy()
+            join_rel_path(&new_root, "Tracks/A/a.mp3").to_string_lossy()
         );
         assert_eq!(
             path_of(rips_id),
-            new_root.join("Rips/Vinyl/b.mp3").to_string_lossy()
+            join_rel_path(&new_root, "Rips/Vinyl/b.mp3").to_string_lossy()
         );
         assert_eq!(path_of(outside_id), outside_file.to_string_lossy());
         for id in [tracks_id, rips_id, outside_id] {

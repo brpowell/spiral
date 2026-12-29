@@ -889,7 +889,7 @@ mod tests {
             },
         )
         .unwrap();
-        assert!(crop.ends_with(&design_file(&id, "Mix")));
+        assert_eq!(Path::new(&crop), lib.root().join(design_file(&id, "Mix")));
         let crop_bytes = std::fs::read(&crop).unwrap();
 
         update_playlist_with_cover(
