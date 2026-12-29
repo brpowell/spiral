@@ -35,6 +35,10 @@
   flex-shrink: 0;
 }
 
+.cd-detail__disc {
+  aspect-ratio: 1;
+}
+
 .cd-detail__meta {
   flex: 1;
   min-width: 0;
@@ -65,4 +69,14 @@
   padding: 0.75rem var(--main-content-padding-x) 0;
   font-size: 0.875rem;
   color: var(--color-text-secondary);
+}
+
+.cd-detail__storage {
+  max-width: 28rem;
+  margin-top: 1rem;
+}
+
+.cd-detail__alert {
+  max-width: 28rem;
+  margin-top: 1rem;
 }

@@ -42,6 +42,11 @@ name = "skin_convert_compare"
 path = "src/dev-bin/skin_convert_compare.rs"
 required-features = ["dev-bins"]
 
+[[bin]]
+name = "cd_burn"
+path = "src/dev-bin/cd_burn.rs"
+required-features = ["dev-bins"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
@@ -105,12 +110,14 @@ tokio = { version = "1", features = ["macros", "net", "rt", "rt-multi-thread", "
 # The host's listeners: an IPv4 and an IPv6 socket, served as one.
 socket2 = "0.6"
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+# Resamples non-44.1 kHz sources when preparing audio for a CD burn.
+rubato = "5"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 objc2 = { version = "0.6", features = ["exception"] }
 objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSOpenPanel", "NSWorkspace", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSWindow", "NSResponder"] }
-objc2-foundation = { version = "0.3", features = ["NSArray", "block2", "NSData", "NSDictionary", "NSNotification", "NSOperation", "NSString", "NSURL"] }
+objc2-foundation = { version = "0.3", features = ["NSArray", "block2", "NSData", "NSDictionary", "NSNotification", "NSOperation", "NSProcessInfo", "NSString", "NSURL"] }
 objc2-web-kit = { version = "0.3", default-features = false, features = ["WKWebViewConfiguration", "WKWebView", "WKContentWorld", "WKFrameInfo", "WKSnapshotConfiguration", "block2", "objc2-app-kit"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
@@ -121,12 +128,19 @@ windows = { version = "0.61", features = [
     "Win32_Graphics_Gdi",
     "Win32_Security",
     "Win32_Storage_FileSystem",
+    "Win32_Storage_IscsiDisc",
     "Win32_System_IO",
     "Win32_System_Ioctl",
     "Win32_System_LibraryLoader",
+    "Win32_System_Power",
+    "Win32_System_Shutdown",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
     "Win32_System_WindowsProgramming",
+    "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
     "Win32_Devices_Cdrom",
+    "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Media_Multimedia",
 ] }
 

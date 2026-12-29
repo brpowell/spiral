@@ -29,7 +29,7 @@ export function SidebarCdDriveItem({ drive }: SidebarCdDriveItemProps) {
   const isActive = cdDriveId === drive.id;
   const isEjecting = useCdStore((s) => s.ejectingDriveIds.has(drive.id));
   const isImporting = useCdImportStore((s) => s.importingDriveId === drive.id);
-  const { onContextMenu, contextMenu, eject } = useCdDriveMenu(drive);
+  const { onContextMenu, contextMenu, eject, canEject } = useCdDriveMenu(drive);
 
   return (
     <li className="sidebar-cd-drive-item">
@@ -52,7 +52,7 @@ export function SidebarCdDriveItem({ drive }: SidebarCdDriveItemProps) {
             ? t("library:cd.actions.ejectingDiscAria")
             : t("library:cd.actions.ejectDiscAria")
         }
-        disabled={isEjecting}
+        disabled={!canEject}
         onClick={(event) => {
           event.stopPropagation();
           eject();

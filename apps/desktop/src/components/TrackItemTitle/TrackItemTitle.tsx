@@ -1,5 +1,7 @@
 import { memo } from "react";
 import { EntityArt } from "@/components/EntityArt/EntityArt";
+import { Tooltip } from "@/components/common/Tooltip/Tooltip";
+import { IconInfo } from "@/components/icons";
 import type { Track } from "@/types/track";
 import "./TrackItemTitle.css";
 
@@ -7,12 +9,15 @@ export interface TrackItemTitleProps {
   track: Track;
   showAlbumArt?: boolean;
   className?: string;
+  /** Marks the title, and says why on hover. */
+  note?: string;
 }
 
 function TrackItemTitleComponent({
   track,
   showAlbumArt = false,
   className = "",
+  note,
 }: TrackItemTitleProps) {
   return (
     <span
@@ -35,6 +40,13 @@ function TrackItemTitleComponent({
       <span className="track-item-title__text" title={track.title}>
         {track.title}
       </span>
+      {note ? (
+        <Tooltip content={note} describeTrigger={false}>
+          <span className="track-item-title__note" role="img" aria-label={note}>
+            <IconInfo aria-hidden />
+          </span>
+        </Tooltip>
+      ) : null}
     </span>
   );
 }
@@ -44,5 +56,6 @@ export const TrackItemTitle = memo(
   (prev, next) =>
     prev.track === next.track &&
     prev.showAlbumArt === next.showAlbumArt &&
-    prev.className === next.className,
+    prev.className === next.className &&
+    prev.note === next.note,
 );

@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const items = vi.hoisted(() => new Map<string, { enabled?: boolean }>());
+const items = vi.hoisted(
+  () => new Map<string, { enabled?: boolean; checked?: boolean }>(),
+);
 const submenus = vi.hoisted(
   () => [] as { id?: string; text: string; items: { id?: string }[] }[],
 );
@@ -21,6 +23,12 @@ vi.mock("@tauri-apps/api/menu", () => {
           id: options.id,
           setAsAppMenu: () => Promise.resolve(),
         });
+      },
+    },
+    CheckMenuItem: {
+      new: (options: { id: string; checked?: boolean }) => {
+        items.set(options.id, options);
+        return Promise.resolve({ id: options.id });
       },
     },
     MenuItem: {
@@ -46,7 +54,23 @@ vi.mock("@/lib/tauri", () => ({
 
 import { setupAppMenu, type AppMenuHandlers } from "./appMenu";
 
-const handlers = new Proxy({}, { get: () => () => {} }) as AppMenuHandlers;
+const cdBurner = {
+  quirks: [
+    { id: "slow", label: "Slow" },
+    { id: "writeFails", label: "Write Fails" },
+  ],
+  hasQuirk: (id: string) => id === "writeFails",
+  toggleQuirk: () => {},
+  isFast: () => true,
+  toggleFast: () => {},
+  insertBlankCd: async () => {},
+  putDiscBack: async () => {},
+  unplug: async () => {},
+} as unknown as AppMenuHandlers["cdBurner"];
+const handlers = new Proxy(
+  {},
+  { get: (_, key) => (key === "cdBurner" ? cdBurner : () => {}) },
+) as AppMenuHandlers;
 const enabledIds = () =>
   [...items].filter(([, item]) => item.enabled !== false).map(([id]) => id);
 
@@ -86,7 +110,8 @@ describe("setupAppMenu", () => {
     const withoutDevices = new Proxy(
       {},
       {
-        get: (_target, key) => (key === "connectDevice" ? undefined : () => {}),
+        get: (_target, key) =>
+          key === "connectDevice" ? undefined : Reflect.get(handlers, key),
       },
     ) as AppMenuHandlers;
     await setupAppMenu(withoutDevices, false);
@@ -116,5 +141,24 @@ describe("setupAppMenu", () => {
     for (const lab of ["icon-lab", "sound-lab", "toast-lab"]) {
       expect(developerIds).not.toContain(lab);
     }
+  });
+
+  it("has the simulated CD burner under Developer, ticked as it is set", async () => {
+    await setupAppMenu(handlers, false);
+
+    const developer = submenus.find((menu) => menu.text === "Developer");
+    expect(developer?.items.map((item) => item.id)).toContain("cd-burner");
+    const burner = submenus.find((menu) => menu.id === "cd-burner");
+    expect(burner?.items.map((item) => item.id)).toEqual([
+      "cd-burner-insert",
+      "cd-burner-put-back",
+      "cd-burner-unplug",
+      undefined,
+      "cd-burner-fast",
+      "cd-burner-quirks",
+    ]);
+    expect(items.get("cd-burner-fast")?.checked).toBe(true);
+    expect(items.get("cd-burner-quirk-slow")?.checked).toBe(false);
+    expect(items.get("cd-burner-quirk-writeFails")?.checked).toBe(true);
   });
 });

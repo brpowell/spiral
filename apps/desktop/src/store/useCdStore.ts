@@ -17,6 +17,7 @@ import {
   mergeCdTextIntoDisc,
 } from "@/lib/cd/cdTracks";
 import { discFromActivePlayback } from "@/lib/cd/cdActivePlaybackDisc";
+import { isAudioDisc } from "@/lib/cd/cdDiscState";
 import { isCdImportBlockingPlayback } from "@/lib/cd/cdImportGuard";
 import {
   discMetadataOverrideHasEdits,
@@ -503,11 +504,9 @@ function removeDriveNow(
 ): void {
   cancelDriveRemoval(driveId);
   cancelAbsentVerification(driveId);
+  burnedDiscDriveIds.delete(driveId);
 
-  if (useNavigationStore.getState().cdDriveId === driveId) {
-    useNavigationStore.getState().closeCdDrive();
-  }
-
+  // `useCdMonitor` closes its page, unless a burn is waiting for the disc.
   usePlayerStore.getState().stopCdPlaybackForDrive(driveId);
 
   set((state) => ({
@@ -534,12 +533,13 @@ function scheduleDriveRemoval(
 }
 
 function applyDrivesWithDisc(
-  incoming: CdDrive[],
+  { drives: incoming, rewrittenDriveIds = [] }: CdDiscChangedPayload,
   set: (
     partial: Partial<CdState> | ((state: CdState) => Partial<CdState>),
   ) => void,
   get: () => CdState,
 ): void {
+  for (const driveId of rewrittenDriveIds) burnedDiscDriveIds.add(driveId);
   const withDisc = drivesWithDisc(incoming);
   const incomingIds = new Set(withDisc.map((drive) => drive.id));
   const prevDrivesById = new Map(
@@ -554,7 +554,7 @@ function applyDrivesWithDisc(
 
     if (!discAlreadyLoaded) {
       scheduleDiscLoad(drive.id, get);
-    } else if (!hadDisc) {
+    } else if (!hadDisc || rewrittenDriveIds.includes(drive.id)) {
       refreshDriveDisc(drive.id, set, get);
     }
   }
@@ -586,12 +586,20 @@ const inflightMetadataLoads = new Map<
   Promise<DiscMetadataLookup | undefined>
 >();
 
+/**
+ * Drives whose disc Spiral burned. It holds the user's own selection with its
+ * own names, so it isn't looked up on its own; they can still ask for it.
+ */
+const burnedDiscDriveIds = new Set<string>();
+
 async function maybeLoadDiscMetadata(
   driveId: string,
   get: () => CdState,
 ): Promise<void> {
   const disc = get().discsByDriveId[driveId];
-  if (disc == null) return;
+  // Blank and data discs have nothing to match to a release.
+  if (disc == null || !isAudioDisc(disc)) return;
+  if (burnedDiscDriveIds.has(driveId)) return;
 
   const discId = disc.discId ?? undefined;
   if (get().metadataByDriveId[driveId] != null) {
@@ -783,11 +791,14 @@ export const useCdStore = create<CdState>((set, get) => ({
       try {
         const previous = get().discsByDriveId[driveId];
         const disc = await getDiscInfo(driveId);
-        if (
-          previous?.discId &&
-          disc?.discId &&
-          previous.discId !== disc.discId
-        ) {
+        const discChanged =
+          (previous?.discId &&
+            disc?.discId &&
+            previous.discId !== disc.discId) ||
+          (previous != null &&
+            disc != null &&
+            isAudioDisc(previous) !== isAudioDisc(disc));
+        if (discChanged) {
           usePlayerStore.getState().stopCdPlaybackForDrive(driveId);
           set((state) => clearDriveDiscDerivedState(driveId, state));
         }
@@ -880,7 +891,7 @@ export const useCdStore = create<CdState>((set, get) => ({
   loadDiscMetadata: async (driveId, options) => {
     const force = options?.force ?? false;
     const disc = get().discsByDriveId[driveId];
-    if (disc == null) return;
+    if (disc == null || !isAudioDisc(disc)) return;
 
     const discId = disc.discId ?? undefined;
     if (!force && get().metadataByDriveId[driveId] != null) return;
@@ -1122,7 +1133,7 @@ export const useCdStore = create<CdState>((set, get) => ({
     const unlisten = await listen<CdDiscChangedPayload>(
       CD_DISC_CHANGED_EVENT,
       (event) => {
-        applyDrivesWithDisc(event.payload.drives, set, get);
+        applyDrivesWithDisc(event.payload, set, get);
       },
     );
 

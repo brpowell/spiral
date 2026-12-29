@@ -9,6 +9,7 @@ const scene = {
   dispose: vi.fn(),
 };
 
+vi.mock("@/lib/scheduling", () => ({ afterViewSwap: () => Promise.resolve() }));
 vi.mock("./deviceScene", () => ({ mountDeviceScene: vi.fn(() => scene) }));
 
 beforeEach(() => {

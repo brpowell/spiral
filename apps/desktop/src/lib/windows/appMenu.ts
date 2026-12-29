@@ -1,5 +1,6 @@
 import { listen } from "@tauri-apps/api/event";
 import {
+  CheckMenuItem,
   Menu,
   MenuItem,
   PredefinedMenuItem,
@@ -8,6 +9,7 @@ import {
 import { LINKED_PACKS_CHANGED_EVENT } from "./appearanceWindow";
 import { stubLocaleMenuLabel } from "@/lib/i18n/appLocale";
 import { t } from "@/lib/i18n/i18n";
+import type { DevCdBurnerMenu } from "@/lib/cd/devCdBurner";
 import { listItems } from "@/lib/tauri";
 
 export interface AppMenuHandlers {
@@ -38,6 +40,8 @@ export interface AppMenuHandlers {
   resetOnboarding?: () => void;
   /** DEV-only: persist the stub locale and reload to prove catalog switching. */
   toggleStubLocale?: () => void;
+  /** DEV-only: the simulated CD burner. */
+  cdBurner?: DevCdBurnerMenu;
 }
 
 export type AppMenuBarId = "app" | "file" | "edit" | "view" | "developer";
@@ -80,6 +84,53 @@ async function syncReloadLinkedPacksMenuEnabled(): Promise<void> {
  * {@link WindowTitleBar} instead. While `onboarding` is true, anything that
  * changes the library or opens over the welcome steps is disabled.
  */
+async function cdBurnerSubmenu(burner: DevCdBurnerMenu): Promise<Submenu> {
+  const quirks = await Promise.all(
+    burner.quirks.map(({ id, label }) =>
+      CheckMenuItem.new({
+        id: `cd-burner-quirk-${id}`,
+        text: label,
+        checked: burner.hasQuirk(id),
+        action: () => burner.toggleQuirk(id),
+      }),
+    ),
+  );
+  return Submenu.new({
+    id: "cd-burner",
+    text: "CD Burner",
+    items: [
+      await MenuItem.new({
+        id: "cd-burner-insert",
+        text: "Insert Blank CD",
+        accelerator: "CmdOrCtrl+Alt+B",
+        action: burner.insertBlankCd,
+      }),
+      await MenuItem.new({
+        id: "cd-burner-put-back",
+        text: "Put the Disc Back",
+        action: burner.putDiscBack,
+      }),
+      await MenuItem.new({
+        id: "cd-burner-unplug",
+        text: "Unplug the Burner",
+        action: burner.unplug,
+      }),
+      await PredefinedMenuItem.new({ item: "Separator" }),
+      await CheckMenuItem.new({
+        id: "cd-burner-fast",
+        text: "Fast Burns (10x)",
+        checked: burner.isFast(),
+        action: burner.toggleFast,
+      }),
+      await Submenu.new({
+        id: "cd-burner-quirks",
+        text: "Quirks for the Next Disc",
+        items: quirks,
+      }),
+    ],
+  });
+}
+
 export async function setupAppMenu(
   handlers: AppMenuHandlers,
   onboarding: boolean,
@@ -247,7 +298,8 @@ export async function setupAppMenu(
       handlers.toggleIconLab ||
       handlers.simulateMockUpdate ||
       handlers.resetOnboarding ||
-      handlers.toggleStubLocale)
+      handlers.toggleStubLocale ||
+      handlers.cdBurner)
   ) {
     const developerItems = [];
     const labItems = [];
@@ -285,6 +337,9 @@ export async function setupAppMenu(
       developerItems.push(
         await Submenu.new({ id: "labs", text: "Labs", items: labItems }),
       );
+    }
+    if (handlers.cdBurner) {
+      developerItems.push(await cdBurnerSubmenu(handlers.cdBurner));
     }
     if (handlers.simulateMockUpdate) {
       developerItems.push(

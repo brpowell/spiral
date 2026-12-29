@@ -28,6 +28,7 @@ import {
   EyeOff,
   FileMusic,
   FileQuestionMark,
+  FlaskConical,
   FolderCog,
   FolderOpen,
   FolderPen,
@@ -69,6 +70,7 @@ import {
   RotateCcwClock,
   Search,
   Settings,
+  ShieldCheck,
   Smartphone,
   Shuffle,
   SquareArrowOutUpRight,
@@ -114,6 +116,8 @@ export const IconRepeatOne = Repeat1;
 export const IconVolume = Volume2;
 export const IconVolumeMute = VolumeX;
 export const IconDisc2 = Disc3;
+export const IconTestBurn = FlaskConical;
+export const IconVerify = ShieldCheck;
 export const IconCassette = CassetteTape;
 export const IconBack = ArrowLeft;
 export const IconSearch = Search;

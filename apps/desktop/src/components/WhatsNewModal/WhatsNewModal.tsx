@@ -45,6 +45,7 @@ export function WhatsNewModal() {
     (s) => s.installAvailableUpdate,
   );
   const updaterStatus = useUpdaterStore((s) => s.status);
+  const installing = useUpdaterStore((s) => s.installing);
 
   const titleId = useId();
   const panelRef = useRef<HTMLDivElement>(null);
@@ -136,8 +137,7 @@ export function WhatsNewModal() {
     rows,
     availableUpdate,
   });
-  const updateBusy =
-    updaterStatus === "downloading" || updaterStatus === "checking";
+  const updateBusy = installing || updaterStatus === "checking";
 
   const handleRetry = () => {
     setReloadToken((token) => token + 1);

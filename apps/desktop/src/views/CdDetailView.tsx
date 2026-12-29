@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { CdBurnButton } from "@/components/cd/CdBurnButton/CdBurnButton";
+import { CdBurnAlerts } from "@/components/cd/CdBurnAlerts/CdBurnAlerts";
+import { CdBurnStorageBar } from "@/components/cd/CdBurnStorageBar/CdBurnStorageBar";
+import { CdBurnTrackList } from "@/components/cd/CdBurnTrackList/CdBurnTrackList";
+import { CdRender } from "@/components/cd/CdRender/CdRender";
 import { DetailArtistLink } from "@/components/DetailArtistLink/DetailArtistLink";
 import { EntityArt } from "@/components/EntityArt/EntityArt";
+import { Alert } from "@/components/common/Alert/Alert";
 import { Button } from "@/components/common/Button/Button";
 import {
   ContextMenuItem,
@@ -11,17 +17,32 @@ import { TrackList } from "@/components/TrackList/TrackList";
 import {
   IconAddToQueue,
   IconBack,
+  IconCheck,
   IconEject,
   IconImport,
+  IconListX,
   IconPencil,
   IconPlay,
   IconRefresh,
+  IconWarning,
 } from "@/components/icons";
 import {
   discMetadataOverrideHasEdits,
   mergeDiscDisplayLayers,
 } from "@/lib/cd/cdMetadata";
 import { ensureCdHeroArtValid } from "@/lib/cd/cdArt";
+import {
+  burnLayout,
+  burnListFits,
+  burnListProblem,
+  burnTrackCount,
+  CD_SECTORS_PER_SECOND,
+} from "@/lib/cd/burnList";
+import {
+  discFreeSeconds,
+  isAudioDisc,
+  isBlankDisc,
+} from "@/lib/cd/cdDiscState";
 import {
   startCdHeroArtFetch,
   startCdMetadataFetch,
@@ -35,17 +56,26 @@ import {
 } from "@/lib/cd/cdTracks";
 import { t } from "@/lib/i18n/i18n";
 import { startCdImport } from "@/lib/cd/cdImport";
-import { formatTime } from "@/lib/format/format";
+import { burnAttentionText } from "@/lib/cd/cdBurnText";
+import { formatDurationNatural, formatTime } from "@/lib/format/format";
 import { setCdDetailDrive } from "@/lib/tauri";
 import {
   isAlbumInLibrary,
   linkableArtistKey,
 } from "@/lib/tracks/trackNavigation";
+import { useCdBurnerCheck } from "@/hooks/useCdBurnerCheck";
+import { useCdBurnTextChanges } from "@/hooks/useCdBurnTextChanges";
 import { useTagGroupKeys } from "@/hooks/useTagGroupKeys";
 import {
   setAllTracksChecked,
   toggleTrackChecked,
 } from "@/lib/tracks/trackCheckSelection";
+import {
+  isBurnActive,
+  useCdBurnListLocked,
+  useCdBurnStore,
+} from "@/store/useCdBurnStore";
+import { useCdBurnListStore } from "@/store/useCdBurnListStore";
 import { getCdDriveById, useCdStore } from "@/store/useCdStore";
 import { useCdImportBlockingPlayback } from "@/hooks/useCdImportBlockingPlayback";
 import {
@@ -58,6 +88,8 @@ import { useNavigationStore } from "@/store/useNavigationStore";
 import { usePlayerStore } from "@/store/usePlayerStore";
 import type { Album } from "@/types/album";
 import type { Artist } from "@/types/artist";
+import type { CdDisc } from "@/types/cd";
+import type { CdBurnerCheck } from "@/types/cdBurn";
 import type { Track, TrackListId } from "@/types/track";
 import { AlertConfirmation } from "@/components/common/AlertConfirmation/AlertConfirmation";
 import "./CdDetailView.css";
@@ -132,6 +164,23 @@ export function CdDetailView({ driveId, albums, artists }: CdDetailViewProps) {
     [cdImportProgress, cdImportCompletedDisplay],
   );
 
+  const burnGroups = useCdBurnListStore((s) => s.groups);
+  const burnListTrackCount = burnTrackCount(burnGroups);
+  const [clearBurnListOpen, setClearBurnListOpen] = useState(false);
+  const clearBurnList = useCdBurnListStore((s) => s.clear);
+  const burnListLocked = useCdBurnListLocked();
+
+  // A burn that finished while this page was open stays on it until the user
+  // leaves, instead of making way for the disc it made.
+  const completed = useCdBurnStore((s) =>
+    s.completed?.burn.driveId === driveId ? s.completed : null,
+  );
+  const clearCompletedBurn = useCdBurnStore((s) => s.clearCompleted);
+  useEffect(
+    () => () => clearCompletedBurn(driveId),
+    [driveId, clearCompletedBurn],
+  );
+
   const [checkedTrackIds, setCheckedTrackIds] = useState<TrackListId[]>([]);
   const [refetchOverrideConfirmOpen, setRefetchOverrideConfirmOpen] =
     useState(false);
@@ -150,10 +199,76 @@ export function CdDetailView({ driveId, albums, artists }: CdDetailViewProps) {
     if (useCdImportStore.getState().progress?.driveId === driveId) return;
     clearCdImportCompletedDisplay(driveId);
   }, [discIdentity, driveId, clearCdImportCompletedDisplay]);
+  const burn = useCdBurnStore((s) =>
+    isBurnActive(s.burn) && s.burn?.driveId === driveId ? s.burn : null,
+  );
+  const isBurningHere = burn != null;
+  // The disc as it was before it was burned, for the page of its burn: the
+  // drive can't read it meanwhile, and pushes it out after some test burns.
+  const [lastBlank, setLastBlank] = useState<{
+    disc: CdDisc;
+    check: CdBurnerCheck | null;
+  } | null>(null);
   const disc = useMemo(() => {
+    if (completed || (isBurningHere && !isBlankDisc(rawDisc))) {
+      return (
+        lastBlank?.disc ?? { driveId, state: "blank" as const, tracks: [] }
+      );
+    }
     if (rawDisc == null) return rawDisc;
     return mergeDiscDisplayLayers(rawDisc, remoteMetadata, discOverride);
-  }, [rawDisc, remoteMetadata, discOverride]);
+  }, [
+    completed,
+    isBurningHere,
+    lastBlank,
+    driveId,
+    rawDisc,
+    remoteMetadata,
+    discOverride,
+  ]);
+  const { check: currentCheck, error: burnerError } = useCdBurnerCheck(
+    driveId,
+    // Not while it burns: the drive is busy, and would only answer with an error.
+    !completed && !isBurningHere && isBlankDisc(rawDisc)
+      ? (rawDisc ?? null)
+      : null,
+  );
+  // Meanwhile, what it said before still holds.
+  const latestCheck =
+    isBurningHere && lastBlank?.disc === rawDisc
+      ? (lastBlank?.check ?? null)
+      : currentCheck;
+  if (
+    !completed &&
+    rawDisc &&
+    isBlankDisc(rawDisc) &&
+    (lastBlank?.disc !== rawDisc || lastBlank.check !== latestCheck)
+  ) {
+    setLastBlank({ disc: rawDisc, check: latestCheck });
+  }
+  const burnerCheck =
+    completed || isBurningHere
+      ? (currentCheck ?? lastBlank?.check ?? null)
+      : currentCheck;
+  const writeCapabilities = burnerCheck
+    ? {
+        sessionAtOnce: burnerCheck.mode !== "trackAtOnce",
+        cdText: burnerCheck.mode === "gaplessWithCdText",
+      }
+    : disc?.writeCapabilities;
+  const burnTotalSeconds = useMemo(
+    () =>
+      burnLayout(completed?.groups ?? burnGroups, {
+        gapless: burnerCheck?.mode !== "trackAtOnce",
+      }).totalSeconds,
+    [completed, burnGroups, burnerCheck?.mode],
+  );
+  const burnTextChanges = useCdBurnTextChanges(
+    burnerCheck?.mode === "gaplessWithCdText",
+  );
+  // What the page shows of it, running or just finished.
+  const shownBurn = burn ?? completed?.burn ?? null;
+  const burnProblem = completed ? burnAttentionText(completed.burn) : null;
   const isLoading = loadingDriveIds.has(driveId) || disc === undefined;
   const isLoadingCdText = cdtextLoadingDriveIds.has(driveId);
   const heroArtPath =
@@ -288,14 +403,50 @@ export function CdDetailView({ driveId, albums, artists }: CdDetailViewProps) {
     startCdMetadataFetch(driveId);
   }, [clearDiscOverride, driveId]);
 
-  if (!drive) {
+  // The drive can drop out in the middle of a burn.
+  if (!drive && !shownBurn) {
     return null;
   }
 
-  const title = cdSidebarDiscLabel(disc);
-  const artistLine = disc
-    ? disc.artist?.trim() || t("common:unknownArtist")
-    : null;
+  const title = completed?.burn.discTitle || cdSidebarDiscLabel(disc);
+  const isBlank = isBlankDisc(disc);
+  // Nothing to play and no room to burn: data, or a burn that didn't finish.
+  // A disc being burned can read like that too.
+  const isUnusable =
+    disc != null && !isBlank && !isAudioDisc(disc) && burn == null;
+  const showBurnList = isBlank;
+  const artistLine =
+    disc && !isBlank ? disc.artist?.trim() || t("common:unknownArtist") : null;
+  const freeSeconds = disc && isBlank ? discFreeSeconds(disc) : null;
+  const blankStats = isBlank
+    ? [
+        disc?.rewritable ? t("library:cd.blank.rewritable") : null,
+        // With burning on, the disc space bar says this.
+        freeSeconds != null && !showBurnList
+          ? t("library:cd.blank.freeTime", {
+              time: formatDurationNatural(freeSeconds),
+            })
+          : null,
+      ].filter(Boolean)
+    : [];
+  // The drive's own answer can differ from what the system read; believe the
+  // smaller, since the burn is refused if it doesn't fit.
+  const freeSectors =
+    isBlank && disc?.freeSectors
+      ? Math.min(disc.freeSectors, burnerCheck?.capacitySectors ?? Infinity)
+      : (burnerCheck?.capacitySectors ?? null);
+  const burnFits = burnListFits(burnTotalSeconds, freeSectors);
+  const burnFreeSeconds =
+    isBlank && freeSectors != null && freeSectors > 0
+      ? freeSectors / CD_SECTORS_PER_SECOND
+      : null;
+  const listProblem = burnListProblem(burnGroups);
+  const canBurn =
+    !completed &&
+    isBlank &&
+    burnFits &&
+    burnListTrackCount > 0 &&
+    listProblem == null;
   const totalDuration = disc ? albumTotalDurationSecondsFromCd(disc.tracks) : 0;
   const hasTracks = disc != null && disc.tracks.length > 0;
   const checkedCount = checkedTrackIds.length;
@@ -304,6 +455,14 @@ export function CdDetailView({ driveId, albums, artists }: CdDetailViewProps) {
   const importLabel = allTracksChecked
     ? t("library:cd.import.toLibrary")
     : t("library:cd.import.tracks", { count: checkedCount });
+
+  const heroArt = (
+    <EntityArt
+      artPath={heroArtPath}
+      alt={title}
+      className="album-art--hero cd-detail__art"
+    />
+  );
 
   return (
     <div className="cd-detail detail-view">
@@ -324,11 +483,17 @@ export function CdDetailView({ driveId, albums, artists }: CdDetailViewProps) {
           ) : null}
 
           <section className="cd-detail__hero">
-            <EntityArt
-              artPath={heroArtPath}
-              alt={title}
-              className="album-art--hero cd-detail__art"
-            />
+            {isBlank || burn ? (
+              <CdRender
+                burn={shownBurn}
+                capacitySectors={freeSectors}
+                rewritable={disc?.rewritable === true}
+                className="cd-detail__art cd-detail__disc"
+                fallback={heroArt}
+              />
+            ) : (
+              heroArt
+            )}
             <div className="cd-detail__meta">
               <h1 className="cd-detail__title">{title}</h1>
               {artistLine ? (
@@ -349,8 +514,28 @@ export function CdDetailView({ driveId, albums, artists }: CdDetailViewProps) {
                     .join(" · ")}
                 </p>
               ) : null}
+              {blankStats.length > 0 ? (
+                <p className="cd-detail__stats">{blankStats.join(" · ")}</p>
+              ) : null}
+              {showBurnList ? (
+                <div className="cd-detail__storage">
+                  {burnFreeSeconds != null ? (
+                    <CdBurnStorageBar
+                      usedSeconds={burnTotalSeconds}
+                      freeSeconds={burnFreeSeconds}
+                    />
+                  ) : null}
+                </div>
+              ) : null}
               <div className="detail-view__actions">
-                {hasTracks ? (
+                {showBurnList || burn ? (
+                  <CdBurnButton
+                    driveId={driveId}
+                    check={completed ? null : burnerCheck}
+                    canBurn={canBurn}
+                  />
+                ) : null}
+                {hasTracks && !showBurnList ? (
                   <>
                     <Button
                       variant="secondary"
@@ -372,88 +557,172 @@ export function CdDetailView({ driveId, albums, artists }: CdDetailViewProps) {
                     </Button>
                   </>
                 ) : null}
-                <MenuButton
-                  ariaLabel={t("library:cd.actions.ariaLabel")}
-                  triggerPlacement="below-start"
-                  layoutDeps={[
-                    tracks.length,
-                    isEjecting,
-                    isFetchingMetadata,
-                    remoteMetadata != null,
-                    cdImportBlockingPlayback,
-                  ]}
-                  size="sm"
-                  variant="secondary"
-                >
-                  {(close) => (
-                    <>
-                      <ContextMenuItem
-                        icon={<IconPencil />}
-                        label={t("library:cd.editor.editAlbum")}
-                        disabled={disc == null || isLoading || isEjecting}
-                        onClick={() => {
-                          close();
-                          openCdAlbumEditor(driveId);
-                        }}
-                      />
-                      <ContextMenuItem
-                        icon={<IconRefresh />}
-                        label={
-                          isFetchingMetadata
-                            ? t("library:cd.actions.fetchingMetadata")
-                            : remoteMetadata != null
-                              ? t("library:cd.actions.refetchMetadata")
-                              : t("library:cd.actions.fetchMetadata")
-                        }
-                        disabled={
-                          disc == null ||
-                          isLoading ||
-                          isEjecting ||
-                          isFetchingMetadata
-                        }
-                        onClick={() => {
-                          close();
-                          handleRefetchMetadata();
-                        }}
-                      />
-                      {hasTracks ? (
+                {isUnusable ? (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={isEjecting}
+                    onClick={() => void ejectDrive(driveId)}
+                  >
+                    <IconEject />
+                    {isEjecting
+                      ? t("library:cd.actions.ejecting")
+                      : t("library:cd.actions.eject")}
+                  </Button>
+                ) : (
+                  <MenuButton
+                    ariaLabel={t("library:cd.actions.ariaLabel")}
+                    triggerPlacement="below-start"
+                    layoutDeps={[
+                      tracks.length,
+                      isEjecting,
+                      isBurningHere,
+                      isFetchingMetadata,
+                      remoteMetadata != null,
+                      cdImportBlockingPlayback,
+                      showBurnList,
+                      burnListTrackCount,
+                      burnListLocked,
+                    ]}
+                    size="sm"
+                    variant="secondary"
+                  >
+                    {(close) => {
+                      const eject = (
+                        <ContextMenuItem
+                          icon={<IconEject />}
+                          label={
+                            isEjecting
+                              ? t("library:cd.actions.ejecting")
+                              : t("library:cd.actions.eject")
+                          }
+                          disabled={isEjecting || isBurningHere}
+                          onClick={() => {
+                            close();
+                            void ejectDrive(driveId);
+                          }}
+                        />
+                      );
+
+                      if (showBurnList || burn) {
+                        return (
+                          <>
+                            {eject}
+                            <ContextMenuSeparator />
+                            <ContextMenuItem
+                              icon={<IconListX />}
+                              label={t("library:cd.burn.clearAll")}
+                              className="context-menu__danger"
+                              disabled={
+                                burnListLocked || burnListTrackCount === 0
+                              }
+                              onClick={() => {
+                                close();
+                                setClearBurnListOpen(true);
+                              }}
+                            />
+                          </>
+                        );
+                      }
+
+                      return (
                         <>
-                          <ContextMenuSeparator />
                           <ContextMenuItem
-                            icon={<IconAddToQueue />}
-                            label={t("library:cd.actions.addToQueue")}
-                            disabled={cdImportBlockingPlayback}
+                            icon={<IconPencil />}
+                            label={t("library:cd.editor.editAlbum")}
+                            disabled={
+                              disc == null || isBlank || isLoading || isEjecting
+                            }
                             onClick={() => {
                               close();
-                              handleAddToQueue();
+                              openCdAlbumEditor(driveId);
                             }}
                           />
+                          <ContextMenuItem
+                            icon={<IconRefresh />}
+                            label={
+                              isFetchingMetadata
+                                ? t("library:cd.actions.fetchingMetadata")
+                                : remoteMetadata != null
+                                  ? t("library:cd.actions.refetchMetadata")
+                                  : t("library:cd.actions.fetchMetadata")
+                            }
+                            disabled={
+                              disc == null ||
+                              isBlank ||
+                              isLoading ||
+                              isEjecting ||
+                              isFetchingMetadata
+                            }
+                            onClick={() => {
+                              close();
+                              handleRefetchMetadata();
+                            }}
+                          />
+                          {hasTracks ? (
+                            <>
+                              <ContextMenuSeparator />
+                              <ContextMenuItem
+                                icon={<IconAddToQueue />}
+                                label={t("library:cd.actions.addToQueue")}
+                                disabled={cdImportBlockingPlayback}
+                                onClick={() => {
+                                  close();
+                                  handleAddToQueue();
+                                }}
+                              />
+                            </>
+                          ) : null}
+                          <ContextMenuSeparator />
+                          {eject}
                         </>
-                      ) : null}
-                      <ContextMenuSeparator />
-                      <ContextMenuItem
-                        icon={<IconEject />}
-                        label={
-                          isEjecting
-                            ? t("library:cd.actions.ejecting")
-                            : t("library:cd.actions.eject")
-                        }
-                        disabled={isEjecting}
-                        onClick={() => {
-                          close();
-                          void ejectDrive(driveId);
-                        }}
-                      />
-                    </>
-                  )}
-                </MenuButton>
+                      );
+                    }}
+                  </MenuButton>
+                )}
               </div>
+              {isUnusable ? (
+                <Alert
+                  variant="warning"
+                  icon={<IconWarning />}
+                  className="cd-detail__alert"
+                >
+                  {t("library:cd.status.notAudioCd")}
+                </Alert>
+              ) : null}
+              {completed ? (
+                <Alert
+                  variant={burnProblem == null ? "success" : "warning"}
+                  icon={burnProblem == null ? <IconCheck /> : <IconWarning />}
+                  className="cd-detail__alert"
+                >
+                  {burnProblem == null
+                    ? t("library:cd.burn.finished")
+                    : t("library:cd.burn.finishedUnsure", {
+                        problem: burnProblem,
+                      })}
+                </Alert>
+              ) : showBurnList ? (
+                <CdBurnAlerts
+                  usedSeconds={burnTotalSeconds}
+                  freeSeconds={burnFreeSeconds}
+                  writeCapabilities={writeCapabilities}
+                  listProblem={listProblem}
+                  driveError={burnerError}
+                />
+              ) : null}
             </div>
           </section>
         </div>
 
         <div className="detail-view__tracks">
-          {isLoading ? (
+          {shownBurn ? (
+            <CdBurnTrackList
+              pageScrollRef={scrollRef}
+              burn={shownBurn}
+              burnedGroups={completed?.groups}
+            />
+          ) : isLoading ? (
             <p className="detail-view__status">
               {t("library:cd.status.readingDisc")}
             </p>
@@ -461,7 +730,16 @@ export function CdDetailView({ driveId, albums, artists }: CdDetailViewProps) {
             <p className="detail-view__status">
               {t("library:cd.status.noAudioCd")}
             </p>
-          ) : disc.tracks.length === 0 ? (
+          ) : showBurnList ? (
+            <CdBurnTrackList
+              pageScrollRef={scrollRef}
+              textChanges={burnTextChanges}
+            />
+          ) : isBlank ? (
+            <p className="detail-view__status">
+              {t("library:cd.blank.message")}
+            </p>
+          ) : isUnusable ? null : disc.tracks.length === 0 ? (
             <p className="detail-view__status">
               {t("library:cd.status.couldNotReadTracks")}
             </p>
@@ -499,6 +777,16 @@ export function CdDetailView({ driveId, albums, artists }: CdDetailViewProps) {
           )}
         </div>
       </div>
+
+      <AlertConfirmation
+        open={clearBurnListOpen}
+        onClose={() => setClearBurnListOpen(false)}
+        title={t("library:cd.burn.clearConfirm.title")}
+        confirmLabel={t("library:cd.burn.clearConfirm.confirm")}
+        onConfirm={clearBurnList}
+      >
+        {t("library:cd.burn.clearConfirm.body", { count: burnListTrackCount })}
+      </AlertConfirmation>
 
       <AlertConfirmation
         open={refetchOverrideConfirmOpen}

@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useEditorDiscardPrompt } from "@/hooks/useEditorDiscardPrompt";
 import { useFocusTrap } from "@/hooks/useFocusTrap";
@@ -133,8 +133,9 @@ export function SourceEditDialog({
     dismissDiscardPrompt,
   } = useEditorDiscardPrompt(dirty && !adding, cancel, saving);
 
-  // Start from the source as it is each time the dialog opens.
-  useEffect(() => {
+  // Start from the source as it is each time the dialog opens. A layout effect, so
+  // it can't run late and undo a change made as soon as the dialog appears.
+  useLayoutEffect(() => {
     if (!requested) return;
     setAutoOrganize(requested.autoOrganize);
     setFormat(requested.pathFormat ?? "");

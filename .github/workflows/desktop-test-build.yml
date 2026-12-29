@@ -143,6 +143,7 @@ jobs:
 
       # Release builds leave devices off unless SPIRAL_ENABLE_DEVICES is set at compile time
       # (see apps/desktop/src-tauri/src/library_host/gate.rs). Test builds turn it on by default.
+      # CD burning works the same way (src-tauri/src/cd/gate.rs), but is off unless ticked.
       - name: Build installers
         uses: tauri-apps/tauri-action@v1
         env:

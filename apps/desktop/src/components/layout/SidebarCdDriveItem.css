@@ -2,7 +2,9 @@
   position: relative;
 }
 
-.sidebar-cd-drive-item .sidebar-item__icon {
+/* The rip and burn indicator is smaller than an icon: keep it in the middle. */
+.sidebar-cd-drive-item .sidebar-item__icon,
+.sidebar-cd-burn-item .sidebar-item__icon {
   align-items: center;
   justify-content: center;
 }

@@ -1,0 +1,7 @@
+.cd-burn-alerts {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  max-width: 28rem;
+  margin-top: 1rem;
+}

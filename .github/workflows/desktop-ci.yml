@@ -130,10 +130,11 @@ jobs:
           npm run build
 
       - name: Cargo check
-        run: cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets
+        run: cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets --features dev-bins
 
       # The whole backend suite, as `npm test` runs it on Linux: paths, file moves and the
-      # folder watcher all behave differently on Windows.
+      # folder watcher all behave differently on Windows, and so does the CD drive code (no test
+      # needs a drive).
       - name: Backend tests
         working-directory: apps/desktop
         run: npm run test:backend

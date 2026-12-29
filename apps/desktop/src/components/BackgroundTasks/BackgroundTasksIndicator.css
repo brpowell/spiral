@@ -38,6 +38,11 @@
   align-items: flex-start;
 }
 
+/* The text changes with every stage; the toast shouldn't change size with it. */
+.background-tasks__item--staged {
+  width: 18rem;
+}
+
 .background-tasks__content {
   display: flex;
   flex-direction: column;
@@ -172,12 +177,38 @@
   font-variant-numeric: tabular-nums;
   display: -webkit-box;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
+  /* Room for what went wrong and what to do about it. */
+  -webkit-line-clamp: 5;
   overflow: hidden;
+}
+
+.background-tasks__meta-row {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 0.6rem;
+  min-width: 0;
+}
+
+.background-tasks__percent {
+  flex-shrink: 0;
+  /* As wide as "100%", so counting up doesn't resize the toast. */
+  min-width: 2.8em;
+  text-align: right;
+  align-self: flex-end;
+  font-size: 0.72rem;
+  line-height: 1.35;
+  color: var(--color-text-secondary);
+  font-variant-numeric: tabular-nums;
 }
 
 .background-tasks__progress {
   margin-top: 0.1rem;
+}
+
+/* Title → bar with no subtitle. */
+.background-tasks__progress:first-child {
+  margin-top: 0.3rem;
 }
 
 .background-tasks__actions {
@@ -185,26 +216,12 @@
   flex-wrap: wrap;
   gap: 0.35rem;
   align-items: center;
-}
-
-.background-tasks__actions--bottom {
   width: 100%;
 }
 
-.background-tasks__actions--end {
-  flex-shrink: 0;
-  flex-direction: column;
-  align-items: flex-end;
-}
-
-/*
- * Multi-line: the column is top-aligned, so give it exactly the title row's height (1rem, the
- * icon) and center its content in that box. A taller button then overflows evenly above and below,
- * putting its text at the same eye level as the title.
- */
-.background-tasks__item--multiline .background-tasks__actions--end {
-  height: 1rem;
-  justify-content: center;
+/* A line of text has room under its letters, a bar doesn't: make them look even. */
+.background-tasks__progress + .background-tasks__actions {
+  margin-top: 0.25rem;
 }
 
 .background-tasks__action {

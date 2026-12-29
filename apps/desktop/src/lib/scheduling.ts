@@ -55,6 +55,20 @@ export async function afterUiTransition(): Promise<void> {
   await waitForPaint();
 }
 
+/** A little over the view swap in `lib/ui/motion`, so its last frame is painted too. */
+const VIEW_SWAP_MS = 220;
+
+/**
+ * Wait until a view that was just mounted has faded in. Use before work that blocks the main
+ * thread and would make the swap stutter.
+ */
+export async function afterViewSwap(): Promise<void> {
+  await waitForPaint();
+  await new Promise<void>((resolve) => {
+    setTimeout(resolve, VIEW_SWAP_MS);
+  });
+}
+
 /** Yield so the browser can paint and handle input between heavy work chunks. */
 export function yieldToMain(): Promise<void> {
   const sched = (globalThis as { scheduler?: SchedulerWithYield }).scheduler;

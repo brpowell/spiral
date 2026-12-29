@@ -1,11 +1,26 @@
 import type { CdDisc, CdDiscCdText, CdTrack, DiscTocTrack } from "@/types/cd";
 import { mbidFieldsFrom, type Track, type TrackListId } from "@/types/track";
 import { t } from "@/lib/i18n/i18n";
+import { isBlankDisc } from "./cdDiscState";
 
 const PLACEHOLDER_TRACK_TITLE = /^Track \d+$/;
 
 export function discNeedsCdText(disc: CdDisc): boolean {
   return disc.tracks.some((track) => PLACEHOLDER_TRACK_TITLE.test(track.title));
+}
+
+/** A tag, so it isn't translated: the same in every library. */
+const VARIOUS_ARTISTS = "Various Artists";
+
+/**
+ * The artist of a disc that only names its tracks' artists. Without one, a mix
+ * would be imported as an album for each of them.
+ */
+function artistFromTracks(tracks: CdTrack[]): string | null {
+  const artists = new Set(tracks.map((track) => track.artist?.trim() || null));
+  const [first] = artists;
+  if (artists.size > 1) return VARIOUS_ARTISTS;
+  return first ?? null;
 }
 
 export function mergeCdTextIntoDisc(
@@ -15,18 +30,24 @@ export function mergeCdTextIntoDisc(
   const titleByNumber = new Map(
     cdText.trackTitles.map((entry) => [entry.number, entry.title]),
   );
+  const artistByNumber = new Map(
+    cdText.trackArtists.map((entry) => [entry.number, entry.artist]),
+  );
   const album = cdText.album?.trim() ? cdText.album : disc.album;
   const artist = cdText.artist?.trim() ? cdText.artist : disc.artist;
+
+  const tracks = disc.tracks.map((track) => ({
+    ...track,
+    title: titleByNumber.get(track.number) ?? track.title,
+    artist:
+      artistByNumber.get(track.number)?.trim() || (artist ?? track.artist),
+  }));
 
   return {
     ...disc,
     album,
-    artist,
-    tracks: disc.tracks.map((track) => ({
-      ...track,
-      title: titleByNumber.get(track.number) ?? track.title,
-      artist: artist ?? track.artist,
-    })),
+    artist: artist?.trim() ? artist : artistFromTracks(tracks),
+    tracks,
   };
 }
 
@@ -105,6 +126,7 @@ export function albumTotalDurationSecondsFromCd(tracks: CdTrack[]): number {
 }
 
 export function cdDiscTitle(disc: CdDisc): string {
+  if (isBlankDisc(disc)) return t("library:cd.blank.title");
   if (disc.album?.trim()) return disc.album.trim();
   if (disc.artist?.trim()) return disc.artist.trim();
   return t("common:unknownDisc");

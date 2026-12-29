@@ -1,9 +1,13 @@
 use crate::activity_log::{self, ActivityLogContext};
+use crate::cd::burn::job::{self, state::BurnState};
+use crate::cd::burn::writer::error::BurnError;
+use crate::cd::cd_text_encode::CdTextChange;
 use crate::cd::platform;
 use crate::cd::playback;
 use crate::cd::playback::{CdPlaybackPosition, CdPlaybackStarted};
-use crate::cd::types::{CdDisc, CdDiscCdText, CdDrive};
+use crate::cd::types::{CdDisc, CdDiscCdText, CdDiscState, CdDrive};
 use crate::cd::{cleanup_rip_temp, rip_cd_track as rip_cd_track_impl};
+use crate::commands::files::ensure_playable_path;
 use crate::disc_metadata_cache::{self, DiscMetadataCachePeek, DiscMetadataOverride};
 use crate::models::TrackMetadataUpdate;
 use crate::musicbrainz_disc::DiscMetadataLookup;
@@ -15,6 +19,74 @@ use tauri::AppHandle;
 pub(crate) struct DiscTocTrack {
     number: u32,
     duration_seconds: f64,
+}
+
+/// What a burn on this drive and its blank disc would be: see [`job`].
+#[tauri::command]
+pub async fn check_cd_burner(drive_id: String) -> Result<job::BurnerCheck, BurnError> {
+    tauri::async_runtime::spawn_blocking(move || job::check(&drive_id))
+        .await
+        .map_err(BurnError::internal)?
+}
+
+/// The titles and names a burn would have to change or leave out.
+#[tauri::command]
+pub fn preview_cd_burn_text(text: job::DiscText) -> Result<Vec<CdTextChange>, String> {
+    job::preview_text(&text)
+}
+
+#[tauri::command]
+pub async fn start_cd_burn(
+    app: AppHandle,
+    mut request: job::BurnRequest,
+) -> Result<BurnState, BurnError> {
+    // Looking at the files can take a while on a slow share.
+    tauri::async_runtime::spawn_blocking(move || {
+        job::allow_files(&mut request, |path| ensure_playable_path(&app, path))?;
+        job::start(app, request)
+    })
+    .await
+    .map_err(BurnError::internal)?
+}
+
+#[tauri::command]
+pub fn get_cd_burn_state() -> Option<BurnState> {
+    job::current()
+}
+
+#[tauri::command]
+pub fn cancel_cd_burn() {
+    job::cancel();
+}
+
+/// Ends the burn as soon as it can, checks included, because Spiral is about to quit.
+#[tauri::command]
+pub fn quit_cd_burn() {
+    job::quit();
+}
+
+/// The user has put back the disc that the drive pushed out after a test burn.
+#[tauri::command]
+pub fn continue_cd_burn() {
+    job::disc_returned();
+}
+
+#[tauri::command]
+pub fn dismiss_cd_burn() {
+    job::dismiss();
+}
+
+/// Plugs in a CD burner that isn't there, for trying out the app: see [`job::simulated`].
+#[cfg(all(debug_assertions, not(test)))]
+#[tauri::command]
+pub fn set_fake_cd_drive(traits: Option<Vec<String>>) -> Result<(), String> {
+    job::simulated::plug_in(traits)
+}
+
+#[cfg(all(debug_assertions, not(test)))]
+#[tauri::command]
+pub fn insert_fake_cd() {
+    job::simulated::insert_disc();
 }
 
 fn toc_tracks_from_disc(disc: &CdDisc) -> Vec<(u32, f64)> {
@@ -46,8 +118,9 @@ fn resolve_toc_tracks(
         }
     }
 
-    let disc =
-        platform::get_disc_info(drive_id)?.ok_or_else(|| "No audio CD in drive".to_string())?;
+    let disc = platform::get_disc_info(drive_id)?
+        .filter(|disc| disc.state == CdDiscState::Audio)
+        .ok_or_else(|| "No audio CD in drive".to_string())?;
     Ok(toc_tracks_from_disc(&disc))
 }
 

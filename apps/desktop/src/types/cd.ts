@@ -15,8 +15,30 @@ export interface CdTrack {
   artistMbids?: string[];
 }
 
+/**
+ * What kind of disc is in the drive (mirrors Rust `CdDiscState`).
+ * - `written`: recordable but already holds content we can't burn to.
+ * - `notWritable`: closed and not erasable (pressed, or a finalized CD-R without audio).
+ */
+export type CdDiscState = "audio" | "blank" | "written" | "notWritable";
+
+/** The write modes a drive offers for the inserted blank disc. */
+export interface CdWriteCapabilities {
+  /** Session-at-once: needed for gapless groups. */
+  sessionAtOnce: boolean;
+  cdText: boolean;
+}
+
 export interface CdDisc {
   driveId: string;
+  /** Omitted on discs built in the frontend (e.g. from playback), which are always audio. */
+  state?: CdDiscState;
+  /** Writable sectors (75 per second of audio). Only known for blank discs. */
+  freeSectors?: number | null;
+  /** CD-RW or other erasable media. */
+  rewritable?: boolean;
+  /** What the drive can write to this disc; absent until the writer asks it. */
+  writeCapabilities?: CdWriteCapabilities | null;
   discId?: string | null;
   album?: string | null;
   artist?: string | null;
@@ -32,18 +54,26 @@ export interface CdTrackTitle {
   title: string;
 }
 
+export interface CdTrackArtist {
+  number: number;
+  artist: string;
+}
+
 /** CD-Text overlay fetched after the fast status-XML track list. */
 export interface CdDiscCdText {
   driveId: string;
   album?: string | null;
   artist?: string | null;
   trackTitles: CdTrackTitle[];
+  trackArtists: CdTrackArtist[];
 }
 
 export const CD_DISC_CHANGED_EVENT = "cd-disc-changed";
 
 export interface CdDiscChangedPayload {
   drives: CdDrive[];
+  /** Drives whose disc Spiral wrote to: the same disc, with new contents. */
+  rewrittenDriveIds?: string[];
 }
 
 export interface DiscTrackMetadata {

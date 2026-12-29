@@ -4,6 +4,7 @@ import {
   albumTotalDurationSeconds,
   groupAlbumTracksByDisc,
 } from "@/lib/albums/albums";
+import { albumBurnSource } from "@/lib/cd/burnList";
 import { openConvertForTrackIds } from "@/lib/files/convertTracks";
 import { isTrackConvertible } from "@/lib/import/pendingImportTrack";
 import { confirmAndApplyTrackRatings } from "@/lib/tracks/applyTrackRating";
@@ -38,11 +39,14 @@ import {
   IconConvert,
   IconDelete,
   IconDisc,
+  IconDisc2,
   IconPencil,
   IconPlay,
 } from "@/components/icons";
 import { useRemoveTracksDialog } from "@/hooks/useRemoveTracksDialog";
 import { useDetailReturnLabel } from "@/hooks/useDetailReturnLabel";
+import { useCanAddToCd } from "@/hooks/useCanAddToCd";
+import { useCdBurnListStore } from "@/store/useCdBurnListStore";
 import { useNavigationStore } from "@/store/useNavigationStore";
 import { usePlayerStore } from "@/store/usePlayerStore";
 import type { Album } from "@/types/album";
@@ -79,6 +83,8 @@ export function AlbumDetailView({
   const openAlbumEditor = usePlayerStore((s) => s.openAlbumEditor);
   const addToQueue = usePlayerStore((s) => s.addToQueue);
   const updateTrackInLibrary = usePlayerStore((s) => s.updateTrackInLibrary);
+  const canAddToCd = useCanAddToCd();
+  const addGroupToCd = useCdBurnListStore((s) => s.addGroup);
 
   const playlistSubmenuRef = useRef<HTMLDivElement>(null);
   const album = albums.find((a) => a.key === albumKey);
@@ -252,7 +258,11 @@ export function AlbumDetailView({
                 </Button>
                 <MenuButton
                   ariaLabel={t("views.albums.actionsAria")}
-                  layoutDeps={[album.tracks.length, convertibleCount]}
+                  layoutDeps={[
+                    album.tracks.length,
+                    convertibleCount,
+                    canAddToCd,
+                  ]}
                   size="sm"
                   triggerPlacement="below-start"
                   variant="secondary"
@@ -287,6 +297,16 @@ export function AlbumDetailView({
                           trackIds={trackIds}
                           closeMenu={close}
                           panelRef={playlistSubmenuRef}
+                        />
+                      ) : null}
+                      {canAddToCd && album.tracks.length > 0 ? (
+                        <ContextMenuItem
+                          icon={<IconDisc2 />}
+                          label={t("actions.addToCd")}
+                          onClick={() => {
+                            close();
+                            addGroupToCd(albumBurnSource(album));
+                          }}
                         />
                       ) : null}
                       {convertibleCount > 0 ? (

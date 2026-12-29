@@ -1133,7 +1133,8 @@ mod tests {
             let started = start_inner(None, &flac_path, output).expect("start");
             let id = started.session_id;
             resume(id);
-            pump_until(&state, "audio", || position_frames(id) > 2000);
+            // Well before the end: the fixture only has 2205 frames.
+            pump_until(&state, "audio", || position_frames(id) > 500);
             pause(id);
             for _ in 0..4 {
                 state.pump(240);

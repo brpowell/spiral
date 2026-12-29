@@ -35,6 +35,15 @@ Convert-to-MP3 statically links LAME 3.100 via the vendored `mp3lame-sys` crate;
 
 `wms-import` and `read-tags` are Cargo bins behind `--features dev-bins` so Tauri does not copy them into installers. The npm scripts pass that flag. Do not enable `dev-bins` for `tauri build`.
 
+`cd_burn` tries the CD writer on a real drive (macOS, Windows and Linux). It is never run by the tests or CI. Name the drive with `--drive`, as shown by `drutil status` on macOS, by its letter on Windows (`D:`), or by its device on Linux (`/dev/sr0`). The laser stays off unless you pass `--real-burn`, which uses up the disc for good:
+
+```bash
+cd src-tauri
+cargo run --features dev-bins --bin cd_burn -- check --drive disk6
+```
+
+To try burning in the app on Windows, follow [the Windows burn test](cd-burning-windows.md).
+
 ## Removed: free trial and Spiral Card
 
 The 24-track free-trial library cap, the Spiral Card (`.spcard`) registration flow, the `spiral://` card handoff, license key verification, and the `--dev-license` / `release:dev` installer flag were removed from the app. The full pre-removal implementation is preserved on the `archive/free-trial-and-spiral-card` branch (last commit before removal) for potential reuse. Older docs that mention licenses or Spiral Cards are historical.

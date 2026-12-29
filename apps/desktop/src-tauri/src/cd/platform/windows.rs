@@ -1,7 +1,6 @@
 //! Windows CD-ROM platform: drive enum, TOC, presence, eject via Win32 IOCTLs.
 #![cfg(target_os = "windows")]
 
-use std::collections::HashMap;
 use std::mem::{size_of, zeroed};
 use std::sync::Mutex;
 use std::thread;
@@ -26,14 +25,18 @@ use windows::Win32::System::WindowsProgramming::DRIVE_CDROM;
 use windows::Win32::System::IO::DeviceIoControl;
 
 use super::session::{
-    begin_phase, cached_has_audio_cd_for_drive, drive_had_successful_read,
-    invalidate_all_presence_cache, invalidate_presence_cache, is_any_drive_busy,
+    begin_phase, burning_drives, cached_has_audio_cd_for_drive, drive_had_successful_read,
+    invalidate_all_presence_cache, invalidate_presence_cache, is_any_drive_busy, is_burning,
     is_read_in_progress, mark_drive_read_success, prune_missing_drives, remove_drive,
     should_defer_user_disc_read, update_status_cache, DriveSessionPhase, PRESENCE_CACHE_TTL,
 };
-use crate::cd::types::{CdDisc, CdDiscCdText, CdDrive, CdTrackTitle};
+use super::sptd;
+use crate::cd::burn::drive::query_drive;
+use crate::cd::burn::writer::connection::DataPhase;
+use crate::cd::types::{CdDisc, CdDiscCdText, CdDiscState, CdDrive};
 
 use super::cd_text_packs::parse_cd_text_response;
+use super::disc_state::{blank_disc, mmc, BlankDisc, DiscContents};
 
 const DISC_READ_ATTEMPTS: u32 = 4;
 const DISC_READ_ATTEMPTS_KNOWN: u32 = 2;
@@ -44,6 +47,7 @@ const SECTORS_PER_SECOND: f64 = 75.0;
 
 /// Output buffer for `IOCTL_CDROM_READ_TOC_EX` Format=CDTEXT (same ballpark as macOS).
 const CDTEXT_READ_BUFFER_SIZE: usize = 0x2000;
+const SCSI_READ_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Serialize in-process optical I/O — concurrent DeviceIoControl can confuse drives.
 static DRIVE_IO_LOCK: Mutex<()> = Mutex::new(());
@@ -98,12 +102,17 @@ fn to_wide_null(s: &str) -> Vec<u16> {
 
 /// Open `\\.\D:` for IOCTL access.
 pub fn open_drive_handle(drive_id: &str) -> Result<HANDLE, String> {
+    open_drive_handle_with_access(drive_id, GENERIC_READ.0)
+}
+
+/// SCSI pass-through needs a read/write handle.
+fn open_drive_handle_with_access(drive_id: &str, access: u32) -> Result<HANDLE, String> {
     let path = device_path(drive_id).ok_or_else(|| format!("Invalid drive id: {drive_id}"))?;
     let wide = to_wide_null(&path);
     unsafe {
         CreateFileW(
             PCWSTR(wide.as_ptr()),
-            GENERIC_READ.0,
+            access,
             FILE_SHARE_READ | FILE_SHARE_WRITE,
             None,
             OPEN_EXISTING,
@@ -140,6 +149,42 @@ impl Drop for DriveHandle {
     fn drop(&mut self) {
         close_handle(self.handle);
     }
+}
+
+/// Send a data-in MMC command and return the bytes the drive transferred.
+fn scsi_read(handle: HANDLE, cdb: &[u8], alloc: u16) -> Result<Vec<u8>, String> {
+    let mut buffer = vec![0u8; usize::from(alloc)];
+    let done = sptd::send(handle, cdb, DataPhase::In(&mut buffer), SCSI_READ_TIMEOUT)
+        .map_err(|err| format!("SCSI pass-through 0x{:02x} failed: {err}", cdb[0]))?;
+    if done.status != 0 {
+        return Err(format!(
+            "SCSI command 0x{:02x} returned status 0x{:02x}",
+            cdb[0], done.status
+        ));
+    }
+    buffer.truncate(done.transferred);
+    Ok(buffer)
+}
+
+/// Blank recordable CD in the drive, via READ DISC INFORMATION. `None` for anything else,
+/// including drives that refuse pass-through.
+fn read_blank_disc(drive_id: &str) -> Option<BlankDisc> {
+    let raw = open_drive_handle_with_access(drive_id, GENERIC_READ.0 | GENERIC_WRITE.0).ok()?;
+    let handle = DriveHandle { handle: raw };
+    let profile = scsi_read(
+        handle.as_raw(),
+        &mmc::get_configuration_cdb(),
+        mmc::CONFIGURATION_ALLOC,
+    )
+    .ok()
+    .and_then(|buf| mmc::parse_current_profile(&buf));
+    let info = scsi_read(
+        handle.as_raw(),
+        &mmc::read_disc_information_cdb(),
+        mmc::DISC_INFORMATION_ALLOC,
+    )
+    .ok()?;
+    blank_disc(&mmc::parse_disc_information(&info, profile)?)
 }
 
 fn ioctl_empty(handle: HANDLE, control_code: u32) -> Result<(), String> {
@@ -290,14 +335,30 @@ fn probe_presence_unlocked(drive_id: &str) -> Result<bool, String> {
         Ok(()) => {}
         Err(_) => return Ok(false),
     }
-    // Prefer TOC: empty trays / data-only media without readable TOC ⇒ no audio disc.
+    // Prefer TOC; a blank disc has none, so ask the drive whether it is blank.
     match read_toc(handle.as_raw()) {
-        Ok(toc) => Ok(!toc_audio_tracks(&toc).is_empty()),
-        Err(_) => Ok(false),
+        Ok(toc) if !toc_audio_tracks(&toc).is_empty() => Ok(true),
+        _ => Ok(read_blank_disc(drive_id).is_some()),
     }
 }
 
-fn read_disc_tracks_user(drive_id: &str) -> Result<Vec<(u32, f64)>, String> {
+/// Audio tracks from the TOC, else a blank disc. `Ok(None)`: TOC read but no audio.
+fn read_disc_contents(drive_id: &str) -> Result<Option<DiscContents>, String> {
+    let handle = DriveHandle::open(drive_id)?;
+    let toc = read_toc(handle.as_raw());
+    if let Ok(toc) = &toc {
+        let tracks = toc_audio_tracks(toc);
+        if !tracks.is_empty() {
+            return Ok(Some(DiscContents::Audio(tracks)));
+        }
+    }
+    if let Some(blank) = read_blank_disc(drive_id) {
+        return Ok(Some(DiscContents::Blank(blank)));
+    }
+    toc.map(|_| None)
+}
+
+fn read_disc_contents_user(drive_id: &str) -> Result<DiscContents, String> {
     let attempts = if drive_had_successful_read(drive_id) {
         DISC_READ_ATTEMPTS_KNOWN
     } else {
@@ -305,18 +366,14 @@ fn read_disc_tracks_user(drive_id: &str) -> Result<Vec<(u32, f64)>, String> {
     };
     let mut last_error = "Disc present but track info not ready yet".to_string();
     for attempt in 0..attempts {
-        let result = with_drive_lock(|| {
-            let handle = DriveHandle::open(drive_id)?;
-            let toc = read_toc(handle.as_raw())?;
-            Ok::<_, String>(toc_audio_tracks(&toc))
-        });
+        let result = with_drive_lock(|| read_disc_contents(drive_id));
         match result {
-            Ok(Ok(tracks)) if !tracks.is_empty() => {
+            Ok(Ok(Some(contents))) => {
                 update_status_cache(drive_id, Some(true), None);
                 mark_drive_read_success(drive_id);
-                return Ok(tracks);
+                return Ok(contents);
             }
-            Ok(Ok(_)) => {
+            Ok(Ok(None)) => {
                 last_error = "Disc present but track info not ready yet".into();
             }
             Ok(Err(err)) | Err(err) => {
@@ -406,11 +463,16 @@ fn drive_display_name(drive_id: &str) -> String {
 }
 
 fn drives_from_letters(letters: &[String]) -> Vec<CdDrive> {
+    // Asking a volume for its name reaches the drive, which the writer needs to itself.
+    let burning = burning_drives();
     letters
         .iter()
         .map(|id| CdDrive {
             id: id.clone(),
-            name: drive_display_name(id),
+            name: match burning.iter().find(|drive| drive.id == *id) {
+                Some(drive) => drive.name.clone(),
+                None => drive_display_name(id),
+            },
             has_disc: false,
         })
         .collect()
@@ -427,6 +489,10 @@ pub fn list_drives_try() -> Option<Result<Vec<CdDrive>, String>> {
 }
 
 fn cached_probe_presence(drive_id: &str) -> Option<bool> {
+    // The writer needs the drive to itself.
+    if is_burning(drive_id) {
+        return Some(true);
+    }
     if is_read_in_progress(drive_id) {
         return Some(cached_has_audio_cd_for_drive(drive_id, PRESENCE_CACHE_TTL).unwrap_or(true));
     }
@@ -482,7 +548,7 @@ pub fn eject_disc(drive_id: &str) -> Result<(), String> {
 
     crate::cd::playback::stop_for_drive(&drive_id);
 
-    let _eject_guard = begin_phase(&drive_id, DriveSessionPhase::Ejecting);
+    let _eject_guard = begin_phase(&drive_id, DriveSessionPhase::Ejecting)?;
     remove_drive(&drive_id);
 
     with_drive_lock(|| match eject_via_ioctl(&drive_id) {
@@ -571,21 +637,22 @@ pub fn get_disc_info(drive_id: &str) -> Result<Option<CdDisc>, String> {
         return Err("Disc read deferred while drive is busy".into());
     }
 
-    let _read_guard = begin_phase(&drive_id, DriveSessionPhase::ReadingMetadata);
+    let _read_guard = begin_phase(&drive_id, DriveSessionPhase::ReadingMetadata)?;
 
-    let toc_tracks = match read_disc_tracks_user(&drive_id) {
-        Ok(tracks) => tracks,
+    let contents = match read_disc_contents_user(&drive_id) {
+        Ok(contents) => contents,
         Err(err) if err == "No audio CD in drive" => return Ok(None),
         Err(err) => return Err(err),
     };
 
-    Ok(Some(super::disc::build_disc_from_tracks(
-        &drive_id,
-        &toc_tracks,
-        None,
-        None,
-        &HashMap::new(),
-    )))
+    let mut disc = super::disc::build_disc(&drive_id, &contents);
+    if disc.state == CdDiscState::Blank {
+        disc.write_capabilities = with_drive_lock(|| query_drive(&drive_id))?
+            .map_err(|err| eprintln!("cd: can't tell what {drive_id} can write: {err}"))
+            .ok()
+            .map(|report| report.write_capabilities());
+    }
+    Ok(Some(disc))
 }
 
 fn read_cd_text_raw(handle: HANDLE) -> Result<Vec<u8>, String> {
@@ -624,7 +691,7 @@ pub fn get_disc_cdtext(drive_id: &str) -> Result<Option<CdDiscCdText>, String> {
         return Err("CD-Text read deferred while drive is busy".into());
     }
 
-    let _read_guard = begin_phase(&drive_id, DriveSessionPhase::ReadingMetadata);
+    let _read_guard = begin_phase(&drive_id, DriveSessionPhase::ReadingMetadata)?;
 
     let raw = match with_drive_lock(|| {
         let handle = DriveHandle::open(&drive_id)?;
@@ -634,24 +701,7 @@ pub fn get_disc_cdtext(drive_id: &str) -> Result<Option<CdDiscCdText>, String> {
         Ok(Err(_)) | Err(_) => return Ok(None),
     };
 
-    let parsed = parse_cd_text_response(&raw);
-    if parsed.is_empty() {
-        return Ok(None);
-    }
-
-    let mut track_titles: Vec<CdTrackTitle> = parsed
-        .track_titles
-        .into_iter()
-        .map(|(number, title)| CdTrackTitle { number, title })
-        .collect();
-    track_titles.sort_by_key(|track| track.number);
-
-    Ok(Some(CdDiscCdText {
-        drive_id,
-        album: parsed.album,
-        artist: parsed.artist,
-        track_titles,
-    }))
+    Ok(parse_cd_text_response(&raw).into_disc_text(drive_id))
 }
 
 pub fn is_optical_disc_volume(volume_path: &str) -> bool {
@@ -696,6 +746,7 @@ pub fn prune_missing_drive_sessions(drives: &[CdDrive]) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::super::session::begin_burning;
     use super::*;
 
     #[test]
@@ -706,6 +757,17 @@ mod tests {
         assert_eq!(normalize_drive_id(r"\\.\E:").as_deref(), Some("E:"));
         assert_eq!(normalize_drive_id("").as_deref(), None);
         assert_eq!(normalize_drive_id("1:").as_deref(), None);
+    }
+
+    #[test]
+    fn a_burning_drive_is_left_alone() {
+        let _burn = begin_burning("Q:", "Burner (Q:)").unwrap();
+        let drives = drives_from_letters(&["Q:".to_string()]);
+        assert_eq!(drives[0].name, "Burner (Q:)");
+        // Without the burn there would be no disc: nothing has this letter.
+        assert_eq!(probe_disc_presence("Q:"), Ok(true));
+        assert_eq!(probe_disc_presence_try("Q:"), Some(Ok(true)));
+        assert!(get_disc_info("Q:").is_err());
     }
 
     #[test]

@@ -18,6 +18,14 @@ pub fn format_wav_read_failure(path: &Path, detail: &str) -> String {
     )
 }
 
+pub fn format_deep_wav_to_lossless(path: &Path, bits_per_sample: u32) -> String {
+    format!(
+        "{} is {bits_per_sample}-bit, and Spiral's lossless formats only hold 16-bit audio. \
+         Convert it to AAC or MP3, or keep the WAV.",
+        file_label(path)
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

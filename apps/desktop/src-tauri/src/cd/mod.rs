@@ -1,8 +1,11 @@
+pub mod burn;
 pub mod events;
 pub mod monitor;
 pub mod platform;
 pub mod playback;
 pub mod types;
+
+pub(crate) mod cd_text_encode;
 
 pub mod disc_id;
 mod rip;

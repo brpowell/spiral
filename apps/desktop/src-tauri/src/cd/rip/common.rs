@@ -74,7 +74,7 @@ pub fn rip_cd_track(
     profile_id: &str,
     metadata: &TrackMetadataUpdate,
 ) -> Result<String, String> {
-    let _guard = begin_phase(drive_id, DriveSessionPhase::Ripping);
+    let _guard = begin_phase(drive_id, DriveSessionPhase::Ripping)?;
 
     // A damaged disc can make the drive block for seconds per read. The budget abandons the
     // track (the caller moves on to the next) instead of grinding through it for minutes.

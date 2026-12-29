@@ -1,14 +1,17 @@
 use super::disc_recording;
+use super::disc_state::DiscContents;
 use super::session::{
-    any_cached_disc_present, begin_phase, cached_has_audio_cd_for_drive, cached_volume_path,
-    drive_had_successful_read, invalidate_all_presence_cache, invalidate_presence_cache,
-    is_any_drive_busy, is_read_in_progress, mark_drive_read_success, prune_missing_drives,
-    remove_drive, should_defer_user_disc_read, update_status_cache, DriveSessionPhase,
-    PRESENCE_CACHE_TTL,
+    any_cached_disc_present, begin_phase, burning_drives, cached_has_audio_cd_for_drive,
+    cached_volume_path, drive_had_successful_read, invalidate_all_presence_cache,
+    invalidate_presence_cache, is_any_drive_busy, is_burning, is_read_in_progress,
+    mark_drive_read_success, prune_missing_drives, remove_drive, should_defer_user_disc_read,
+    update_status_cache, DriveSessionPhase, PRESENCE_CACHE_TTL,
 };
 
-use crate::cd::types::{CdDisc, CdDiscCdText, CdDrive, CdTrackTitle};
-use std::collections::HashMap;
+use crate::cd::burn::drive::query_drive;
+use crate::cd::types::{
+    CdDisc, CdDiscCdText, CdDiscState, CdDrive, CdWriteCapabilities, ParsedCdText,
+};
 use std::process::Command;
 use std::sync::Mutex;
 use std::thread;
@@ -214,55 +217,54 @@ fn decode_xml_entities(value: &str) -> String {
         .replace("&apos;", "'")
 }
 
-fn parse_cdtext(cdtext: &str) -> (Option<String>, Option<String>, HashMap<u32, String>) {
-    let mut album = None;
-    let mut artist = None;
-    let mut track_titles = HashMap::new();
-
-    if !cdtext.contains("<key>Tracks</key>") {
-        return (album, artist, track_titles);
-    }
-
-    let tracks_section = cdtext.split("<key>Tracks</key>").nth(1).unwrap_or("");
-    for (index, dict) in tracks_section.split("<dict>").enumerate().skip(1) {
+fn parse_cdtext(cdtext: &str) -> ParsedCdText {
+    let mut text = ParsedCdText::default();
+    let Some(tracks) = cdtext.split("<key>Tracks</key>").nth(1) else {
+        return text;
+    };
+    for (number, dict) in (0..).zip(tracks.split("<dict>").skip(1)) {
         let title = plist_string_value(dict, "DRCDTextTitleKey");
-        let performer = plist_string_value(dict, "DRCDTextPerformerKey");
-        if index == 1 {
-            album = title;
-            artist = performer;
+        let artist = plist_string_value(dict, "DRCDTextPerformerKey");
+        // The first one is about the disc itself.
+        if number == 0 {
+            (text.album, text.artist) = (title, artist);
             continue;
         }
-        if index >= 2 {
-            if let Some(title) = title {
-                track_titles.insert((index - 1) as u32, title);
-            }
-        }
+        text.track_titles.extend(title.map(|title| (number, title)));
+        text.track_artists
+            .extend(artist.map(|artist| (number, artist)));
     }
-
-    (album, artist, track_titles)
+    text
 }
 
-fn drives_from_list(devices: &[(String, String)]) -> Vec<CdDrive> {
-    devices
+/// The drives DiscRecording lists, plus those it can't see because we are burning with them.
+fn drives_from_list(devices: &[(String, String)], burning: Vec<CdDrive>) -> Vec<CdDrive> {
+    let mut drives: Vec<CdDrive> = devices
         .iter()
         .map(|(id, name)| CdDrive {
             id: id.clone(),
             name: name.clone(),
             has_disc: false,
         })
-        .collect()
+        .collect();
+    for drive in burning {
+        if !drives.iter().any(|listed| listed.id == drive.id) {
+            drives.push(drive);
+        }
+    }
+    drives
 }
 
 /// Enumerate optical drives without touching the disc (fast — no drive spin-up).
 pub fn list_drives() -> Result<Vec<CdDrive>, String> {
     let devices = with_drive_lock(|| disc_recording::list_devices())?;
-    Ok(drives_from_list(&devices))
+    Ok(drives_from_list(&devices, burning_drives()))
 }
 
 /// Fast drive list for the background monitor — yields if the drive lock is busy.
 pub fn list_drives_try() -> Option<Result<Vec<CdDrive>, String>> {
     let devices = try_with_drive_lock(|| disc_recording::list_devices())?;
-    Some(Ok(drives_from_list(&devices)))
+    Some(Ok(drives_from_list(&devices, burning_drives())))
 }
 
 fn cached_probe_presence(drive_id: &str) -> Option<bool> {
@@ -274,6 +276,10 @@ fn cached_probe_presence(drive_id: &str) -> Option<bool> {
 
 /// Resolve a cached presence value, clearing stale positives when the device is gone.
 fn resolve_cached_presence(drive_id: &str) -> Option<bool> {
+    // The writer owns the drive, and the system doesn't list it meanwhile.
+    if is_burning(drive_id) {
+        return Some(true);
+    }
     let cached = cached_probe_presence(drive_id)?;
     if !cached {
         return Some(false);
@@ -328,7 +334,7 @@ pub fn probe_disc_presence_try(drive_id: &str) -> Option<Result<bool, String>> {
     Some(Ok(has_disc))
 }
 
-fn read_disc_tracks_user(drive_id: &str) -> Result<Vec<(u32, f64)>, String> {
+fn read_disc_contents_user(drive_id: &str) -> Result<DiscContents, String> {
     let attempts = if drive_had_successful_read(drive_id) {
         DISC_READ_ATTEMPTS_KNOWN
     } else {
@@ -336,17 +342,14 @@ fn read_disc_tracks_user(drive_id: &str) -> Result<Vec<(u32, f64)>, String> {
     };
     let mut last_error = "Disc present but track info not ready yet".to_string();
     for attempt in 0..attempts {
-        let tracks = with_drive_lock(|| disc_recording::read_tracks(drive_id))
+        let contents = with_drive_lock(|| disc_recording::read_contents(drive_id))
             .ok()
             .flatten();
-        match tracks {
-            Some(tracks) if !tracks.is_empty() => {
+        match contents {
+            Some(contents) => {
                 update_status_cache(drive_id, Some(true), None);
                 mark_drive_read_success(drive_id);
-                return Ok(tracks);
-            }
-            Some(_) => {
-                last_error = "Disc present but track info not ready yet".into();
+                return Ok(contents);
             }
             None => {
                 let present = with_drive_lock(|| disc_recording::probe_presence(drive_id))
@@ -368,6 +371,10 @@ fn read_disc_tracks_user(drive_id: &str) -> Result<Vec<(u32, f64)>, String> {
 }
 
 pub fn eject_disc(drive_id: &str) -> Result<(), String> {
+    // Not listed while burning, so the check below would give the wrong reason.
+    if is_burning(drive_id) {
+        return Err("The drive is busy burning a disc".into());
+    }
     // Only drives DiscRecording lists are optical; anything else (a USB disk's BSD name)
     // would otherwise reach `diskutil eject` below.
     let drive_id = super::resolve_ejectable_drive(
@@ -380,7 +387,7 @@ pub fn eject_disc(drive_id: &str) -> Result<(), String> {
     // Playback holds the cddafs volume open — release it before unmounting.
     crate::cd::playback::stop_for_drive(drive_id);
 
-    let _eject_guard = begin_phase(drive_id, DriveSessionPhase::Ejecting);
+    let _eject_guard = begin_phase(drive_id, DriveSessionPhase::Ejecting)?;
     remove_drive(drive_id);
 
     // Prefer diskutil on the mounted volume (Finder / Music path), then DRDevice.ejectMedia.
@@ -404,41 +411,37 @@ pub fn get_disc_info(drive_id: &str) -> Result<Option<CdDisc>, String> {
         return Err("Disc read deferred while drive is busy".into());
     }
 
-    let _read_guard = begin_phase(drive_id, DriveSessionPhase::ReadingMetadata);
+    let _read_guard = begin_phase(drive_id, DriveSessionPhase::ReadingMetadata)?;
 
-    let toc_tracks = match read_disc_tracks_user(drive_id) {
-        Ok(tracks) => tracks,
+    let contents = match read_disc_contents_user(drive_id) {
+        Ok(contents) => contents,
         Err(err) if err == "No audio CD in drive" => return Ok(None),
         Err(err) => return Err(err),
     };
 
-    Ok(Some(super::disc::build_disc_from_tracks(
-        drive_id,
-        &toc_tracks,
-        None,
-        None,
-        &HashMap::new(),
-    )))
+    let mut disc = super::disc::build_disc(drive_id, &contents);
+    if disc.state == CdDiscState::Blank {
+        disc.write_capabilities = read_write_capabilities(drive_id);
+    }
+    Ok(Some(disc))
 }
 
-fn cdtext_tuple(
-    data: disc_recording::CdTextData,
-) -> (Option<String>, Option<String>, HashMap<u32, String>) {
-    (data.album, data.artist, data.track_titles)
+/// What a burn on this blank disc could include. Without an answer the UI promises nothing.
+fn read_write_capabilities(drive_id: &str) -> Option<CdWriteCapabilities> {
+    let report = with_drive_lock(|| query_drive(drive_id))
+        .ok()?
+        .map_err(|err| eprintln!("cd: can't tell what {drive_id} can write: {err}"))
+        .ok()?;
+    Some(report.write_capabilities())
 }
 
-fn read_cdtext_in_process(
-    drive_id: &str,
-) -> Option<(Option<String>, Option<String>, HashMap<u32, String>)> {
+fn read_cdtext_in_process(drive_id: &str) -> Option<ParsedCdText> {
     with_drive_lock(|| disc_recording::read_cdtext(drive_id))
         .ok()
         .flatten()
-        .map(cdtext_tuple)
 }
 
-fn read_cdtext_drutil(
-    drive_id: &str,
-) -> Option<(Option<String>, Option<String>, HashMap<u32, String>)> {
+fn read_cdtext_drutil(drive_id: &str) -> Option<ParsedCdText> {
     let drutil_drive = disc_recording::drutil_drive_number(drive_id)?;
     let cdtext = with_drive_lock(|| {
         run_command(
@@ -448,15 +451,10 @@ fn read_cdtext_drutil(
     })
     .ok()
     .and_then(|result| result.ok())?;
-    let parsed = parse_cdtext(&cdtext);
-    if parsed.0.is_none() && parsed.1.is_none() && parsed.2.is_empty() {
-        None
-    } else {
-        Some(parsed)
-    }
+    Some(parse_cdtext(&cdtext))
 }
 
-fn read_cdtext(drive_id: &str) -> Option<(Option<String>, Option<String>, HashMap<u32, String>)> {
+fn read_cdtext(drive_id: &str) -> Option<ParsedCdText> {
     read_cdtext_in_process(drive_id).or_else(|| read_cdtext_drutil(drive_id))
 }
 
@@ -466,28 +464,9 @@ pub fn get_disc_cdtext(drive_id: &str) -> Result<Option<CdDiscCdText>, String> {
         return Err("CD-Text read deferred while drive is busy".into());
     }
 
-    let _read_guard = begin_phase(drive_id, DriveSessionPhase::ReadingMetadata);
+    let _read_guard = begin_phase(drive_id, DriveSessionPhase::ReadingMetadata)?;
 
-    let Some((album, artist, track_titles_map)) = read_cdtext(drive_id) else {
-        return Ok(None);
-    };
-
-    if album.is_none() && artist.is_none() && track_titles_map.is_empty() {
-        return Ok(None);
-    }
-
-    let mut track_titles: Vec<CdTrackTitle> = track_titles_map
-        .into_iter()
-        .map(|(number, title)| CdTrackTitle { number, title })
-        .collect();
-    track_titles.sort_by_key(|track| track.number);
-
-    Ok(Some(CdDiscCdText {
-        drive_id: drive_id.to_string(),
-        album,
-        artist,
-        track_titles,
-    }))
+    Ok(read_cdtext(drive_id).and_then(|text| text.into_disc_text(drive_id)))
 }
 
 #[cfg(test)]
@@ -554,6 +533,21 @@ mod tests {
     }
 
     #[test]
+    fn a_burning_drive_stays_in_the_list() {
+        let listed = |id: &str| (id.to_string(), format!("Drive {id}"));
+        let burning = CdDrive {
+            id: "disk6".to_string(),
+            name: "Burner".to_string(),
+            has_disc: true,
+        };
+        let ids = |drives: Vec<CdDrive>| drives.into_iter().map(|d| d.id).collect::<Vec<_>>();
+        let hidden = drives_from_list(&[listed("disk4")], vec![burning.clone()]);
+        assert_eq!(ids(hidden), ["disk4", "disk6"]);
+        let visible = drives_from_list(&[listed("disk6")], vec![burning]);
+        assert_eq!(ids(visible), ["disk6"]);
+    }
+
+    #[test]
     fn diskutil_info_detects_audio_cd() {
         let info = r#"   Device Identifier:         disk4s0
    Volume Name:               Audio CD
@@ -572,7 +566,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_cdtext_reads_album_artist_and_track_titles() {
+    fn parse_cdtext_reads_the_disc_and_its_tracks() {
         let cdtext = r#"<plist>
 <dict>
 <key>Tracks</key>
@@ -583,6 +577,7 @@ mod tests {
 </dict>
 <dict>
 <key>DRCDTextTitleKey</key><string>First Song</string>
+<key>DRCDTextPerformerKey</key><string>Guest</string>
 </dict>
 <dict>
 <key>DRCDTextTitleKey</key><string>Second Song</string>
@@ -590,10 +585,12 @@ mod tests {
 </array>
 </dict>
 </plist>"#;
-        let (album, artist, titles) = parse_cdtext(cdtext);
-        assert_eq!(album.as_deref(), Some("My Album"));
-        assert_eq!(artist.as_deref(), Some("My Artist"));
-        assert_eq!(titles.get(&1), Some(&"First Song".to_string()));
-        assert_eq!(titles.get(&2), Some(&"Second Song".to_string()));
+        let text = parse_cdtext(cdtext);
+        assert_eq!(text.album.as_deref(), Some("My Album"));
+        assert_eq!(text.artist.as_deref(), Some("My Artist"));
+        assert_eq!(text.track_titles[&1], "First Song");
+        assert_eq!(text.track_titles[&2], "Second Song");
+        assert_eq!(text.track_artists[&1], "Guest");
+        assert_eq!(text.track_artists.get(&2), None);
     }
 }

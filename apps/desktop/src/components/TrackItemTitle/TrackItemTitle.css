@@ -22,3 +22,15 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+.track-item-title__note {
+  display: inline-flex;
+  flex-shrink: 0;
+  margin-left: 0.4rem;
+  color: var(--color-text-secondary);
+}
+
+.track-item-title__note svg {
+  width: 0.95rem;
+  height: 0.95rem;
+}
