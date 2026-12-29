@@ -2,6 +2,7 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { burnState } from "@/lib/cd/cdBurnTestState";
 import { useCdBurnListStore } from "@/store/useCdBurnListStore";
+import { useCdBurnStore } from "@/store/useCdBurnStore";
 import { usePlayerStore } from "@/store/usePlayerStore";
 import type { Track } from "@/types/track";
 import { CdBurnTrackList } from "./CdBurnTrackList";
@@ -35,6 +36,7 @@ function row(title: string): HTMLElement {
 
 beforeEach(() => {
   usePlayerStore.setState({ selectedTrackIds: [], library: [] });
+  useCdBurnStore.setState(useCdBurnStore.getInitialState());
   const store = useCdBurnListStore.getState();
   store.clear();
   store.addGroup({
@@ -67,6 +69,15 @@ describe("CdBurnTrackList", () => {
     fireEvent.contextMenu(row("Song 1"), { clientX: 10, clientY: 10 });
     fireEvent.click(screen.getByRole("menuitem", { name: "Remove 2 from CD" }));
     expect(titles()).toEqual(["3"]);
+  });
+
+  it("can't be changed while another drive burns it", () => {
+    useCdBurnStore.setState({ burn: burnState() });
+    render(<CdBurnTrackList />);
+    fireEvent.keyDown(row("Song 2"), { key: "Delete" });
+    fireEvent.contextMenu(row("Song 1"), { clientX: 10, clientY: 10 });
+    expect(screen.queryByRole("menuitem")).toBeNull();
+    expect(titles()).toEqual(["1", "2", "3"]);
   });
 
   it("shows how far a burn got, and can't be changed meanwhile", () => {

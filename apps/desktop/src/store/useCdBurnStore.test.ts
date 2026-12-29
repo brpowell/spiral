@@ -447,6 +447,31 @@ describe("quitting", () => {
     expect(quitApplication).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    ["the burn failed", burnState({ status: "failed", canCancel: false })],
+    [
+      "the disc isn't right",
+      burnState({
+        status: "finished",
+        verification: {
+          trackList: "passed",
+          cdText: "skipped",
+          audio: "failed",
+        },
+      }),
+    ],
+  ])("stays open to say so when %s", async (_, ended) => {
+    store().receive(
+      burnState({ canCancel: false, phase: { name: "finishing" } }),
+    );
+    store().openQuitPrompt();
+    await store().resolveQuitPrompt(true);
+    store().receive(ended);
+    expect(quitApplication).not.toHaveBeenCalled();
+    expect(store().quitting).toBe(false);
+    expect(store().quitPromptOpen).toBe(false);
+  });
+
   it("keeps burning if the user thinks better of it", async () => {
     store().receive(burnState());
     store().openQuitPrompt();

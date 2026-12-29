@@ -70,7 +70,11 @@ import {
   setAllTracksChecked,
   toggleTrackChecked,
 } from "@/lib/tracks/trackCheckSelection";
-import { isBurnActive, useCdBurnStore } from "@/store/useCdBurnStore";
+import {
+  isBurnActive,
+  useCdBurnListLocked,
+  useCdBurnStore,
+} from "@/store/useCdBurnStore";
 import { useCdBurnListStore } from "@/store/useCdBurnListStore";
 import { getCdDriveById, useCdStore } from "@/store/useCdStore";
 import { useCdImportBlockingPlayback } from "@/hooks/useCdImportBlockingPlayback";
@@ -164,6 +168,7 @@ export function CdDetailView({ driveId, albums, artists }: CdDetailViewProps) {
   const burnListTrackCount = burnTrackCount(burnGroups);
   const [clearBurnListOpen, setClearBurnListOpen] = useState(false);
   const clearBurnList = useCdBurnListStore((s) => s.clear);
+  const burnListLocked = useCdBurnListLocked();
 
   // A burn that finished while this page was open stays on it until the user
   // leaves, instead of making way for the disc it made.
@@ -223,15 +228,23 @@ export function CdDetailView({ driveId, albums, artists }: CdDetailViewProps) {
   ]);
   const { check: currentCheck, error: burnerError } = useCdBurnerCheck(
     driveId,
-    !completed && isBlankDisc(rawDisc) ? (rawDisc ?? null) : null,
+    // Not while it burns: the drive is busy, and would only answer with an error.
+    !completed && !isBurningHere && isBlankDisc(rawDisc)
+      ? (rawDisc ?? null)
+      : null,
   );
+  // Meanwhile, what it said before still holds.
+  const latestCheck =
+    isBurningHere && lastBlank?.disc === rawDisc
+      ? (lastBlank?.check ?? null)
+      : currentCheck;
   if (
     !completed &&
     rawDisc &&
     isBlankDisc(rawDisc) &&
-    (lastBlank?.disc !== rawDisc || lastBlank.check !== currentCheck)
+    (lastBlank?.disc !== rawDisc || lastBlank.check !== latestCheck)
   ) {
-    setLastBlank({ disc: rawDisc, check: currentCheck });
+    setLastBlank({ disc: rawDisc, check: latestCheck });
   }
   const burnerCheck =
     completed || isBurningHere
@@ -569,6 +582,7 @@ export function CdDetailView({ driveId, albums, artists }: CdDetailViewProps) {
                       cdImportBlockingPlayback,
                       showBurnList,
                       burnListTrackCount,
+                      burnListLocked,
                     ]}
                     size="sm"
                     variant="secondary"
@@ -599,7 +613,9 @@ export function CdDetailView({ driveId, albums, artists }: CdDetailViewProps) {
                               icon={<IconListX />}
                               label={t("library:cd.burn.clearAll")}
                               className="context-menu__danger"
-                              disabled={burnListTrackCount === 0}
+                              disabled={
+                                burnListLocked || burnListTrackCount === 0
+                              }
                               onClick={() => {
                                 close();
                                 setClearBurnListOpen(true);

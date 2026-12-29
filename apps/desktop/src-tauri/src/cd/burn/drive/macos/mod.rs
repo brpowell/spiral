@@ -15,6 +15,7 @@ use objc2::runtime::{NSObjectProtocol, ProtocolObject};
 use objc2_foundation::{NSActivityOptions, NSProcessInfo, NSString};
 
 use super::common::{failure, reserve};
+use super::Whereabouts;
 use crate::cd::burn::writer::capabilities::DriveReport;
 use crate::cd::burn::writer::check_drive;
 use crate::cd::burn::writer::commands::{eject, prevent_removal, PREVENT_ALLOW_MEDIUM_REMOVAL};
@@ -32,6 +33,27 @@ const DISC_WAIT: Duration = Duration::from_secs(30);
 /// Ask what the drive and its disc can do. Others can keep using the drive.
 pub fn query_drive(drive_id: &str) -> Result<DriveReport, BurnError> {
     check_drive(&mut SharedDrive(open(drive_id)?))
+}
+
+/// The drive itself, whatever its disc is called. `None` if there is no such CD writer.
+pub fn hardware_id(drive_id: &str) -> Option<u64> {
+    Service::writers()
+        .into_iter()
+        .find(|writer| writer.bsd_name().as_deref() == Some(drive_id))?
+        .id()
+}
+
+/// Where the drive with this [`hardware_id`] can be found now.
+pub fn locate(hardware_id: u64) -> Whereabouts {
+    match Service::writers()
+        .into_iter()
+        .find(|writer| writer.id() == Some(hardware_id))
+    {
+        None => Whereabouts::Unknown,
+        Some(writer) => writer
+            .bsd_name()
+            .map_or(Whereabouts::Empty, Whereabouts::Named),
+    }
 }
 
 fn open(drive_id: &str) -> Result<Drive, BurnError> {

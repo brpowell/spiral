@@ -24,6 +24,7 @@ import { burnTitleNotes } from "@/lib/cd/cdBurnText";
 import { t } from "@/lib/i18n/i18n";
 import { tracksForContextAction } from "@/lib/tracks/trackSelection";
 import { useCdBurnListStore } from "@/store/useCdBurnListStore";
+import { useCdBurnListLocked } from "@/store/useCdBurnStore";
 import { usePlayerStore } from "@/store/usePlayerStore";
 import type { CdBurnState, CdBurnTextChange } from "@/types/cdBurn";
 import type { Track } from "@/types/track";
@@ -141,6 +142,8 @@ export function CdBurnTrackList({
   const groups = burnedGroups ?? listGroups;
   const moveTrack = useCdBurnListStore((s) => s.moveTrack);
   const removeTracks = useCdBurnListStore((s) => s.removeTracks);
+  // It may be burning in another drive than the one on this page.
+  const locked = useCdBurnListLocked() || burn != null;
   const selectedTrackIds = usePlayerStore((s) => s.selectedTrackIds);
   const selectTracksInList = usePlayerStore((s) => s.selectTracksInList);
   const playTracks = usePlayerStore((s) => s.playTracks);
@@ -198,7 +201,7 @@ export function CdBurnTrackList({
   );
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (burn) return;
+    if (locked) return;
     if (event.key !== "Delete" && event.key !== "Backspace") return;
     const row = (event.target as HTMLElement).closest(".track-list__row");
     if (!row) return;
@@ -227,9 +230,9 @@ export function CdBurnTrackList({
         playbackState="stopped"
         onSelectTrack={handleSelectTrack}
         onPlayTrack={handlePlayTrack}
-        reorderable={burn == null}
+        reorderable={!locked}
         onReorderTracks={handleReorder}
-        rowMenu={burn ? CdBurnRowWithoutMenu : CdBurnRowMenu}
+        rowMenu={locked ? CdBurnRowWithoutMenu : CdBurnRowMenu}
         cdImportingTrackIds={progress?.pendingIds}
         cdImportingActiveTrackId={progress?.activeId}
         cdImportCompletedTrackIds={progress?.writtenIds}

@@ -77,6 +77,11 @@ export function isBurnActive(burn: CdBurnState | null): boolean {
   return burn?.status === "running" || burn?.status === "needsDisc";
 }
 
+/** Whether the burn list has to stay as it is, whichever drive burns it. */
+export function useCdBurnListLocked(): boolean {
+  return useCdBurnStore((s) => s.starting || isBurnActive(s.burn));
+}
+
 function isBurnError(error: unknown): error is CdBurnError {
   return typeof error === "object" && error != null && "code" in error;
 }
@@ -137,7 +142,10 @@ export const useCdBurnStore = create<CdBurnStoreState>((set, get) => ({
     }
     const { quitting } = get();
     set({ cancelPromptOpen: false, quitPromptOpen: false, quitting: false });
-    if (quitting) void quitApplication();
+    // A disc that didn't work out is worth staying for: quitting would hide it.
+    const wentWrong =
+      burn?.status === "failed" || (burn != null && burnNeedsAttention(burn));
+    if (quitting && !wentWrong) void quitApplication();
   },
 
   start: async (driveId, allowed) => {

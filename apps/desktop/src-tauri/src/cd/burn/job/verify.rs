@@ -172,7 +172,8 @@ fn normalize(text: &str) -> String {
 }
 
 /// Compares the audio of every track with the prepared file. `read_track` is given the track's
-/// number; `keep_going` is asked before each track, with the share of the disc done so far.
+/// number; `keep_going` is asked before each track, with the share of the disc done so far. Told to
+/// stop, this still reports a difference it has already found.
 pub fn check_audio(
     pcm_path: &Path,
     expected: &[ExpectedTrack],
@@ -184,6 +185,11 @@ pub fn check_audio(
     let mut comparison = Comparison::default();
     let mut done = 0;
     let mut featureless = Vec::new();
+    // Stopping early doesn't undo what was found by then.
+    let stopped = |comparison: &Comparison| match comparison.different {
+        0 => Check::Skipped,
+        _ => Check::Failed,
+    };
     let mut add = |comparison: &mut Comparison, index: usize| -> Result<TrackMatch, String> {
         let track = &expected[index];
         let mut read = read_track(index as u32 + 1)?;
@@ -194,7 +200,7 @@ pub fn check_audio(
     };
     for (index, track) in expected.iter().enumerate() {
         if !keep_going(done as f64 / total) {
-            return Ok((Check::Skipped, comparison));
+            return Ok((stopped(&comparison), comparison));
         }
         match add(&mut comparison, index)? {
             TrackMatch::Compared => {}
@@ -208,7 +214,7 @@ pub fn check_audio(
         comparison.offset.get_or_insert(0);
         for index in featureless {
             if !keep_going(1.0) {
-                return Ok((Check::Skipped, comparison));
+                return Ok((stopped(&comparison), comparison));
             }
             add(&mut comparison, index)?;
         }
@@ -377,5 +383,34 @@ mod tests {
         assert_eq!(run(0, true).1.compared, 50_000);
         assert_eq!(run(1, true).0, Check::Failed);
         assert_eq!(run(0, false).0, Check::Skipped);
+    }
+
+    #[test]
+    fn stopping_early_keeps_a_difference_that_was_found() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("sent.pcm");
+        let frames = 30_000usize;
+        let sent: Vec<i16> = (0..frames as u32 * 4)
+            .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as i16)
+            .collect();
+        let bytes: Vec<u8> = sent.iter().flat_map(|s| s.to_le_bytes()).collect();
+        std::fs::write(&path, bytes).unwrap();
+        let expected = [0, frames as u64].map(|start_frame| ExpectedTrack {
+            sectors: 0..=0,
+            start_frame,
+            frames: frames as u64,
+            unbroken: 0..2 * frames as u64,
+        });
+        for (damage, result) in [(0, Check::Skipped), (1, Check::Failed)] {
+            let mut read = |_| {
+                let mut track = sent[..frames * 2].to_vec();
+                track[frames] ^= damage;
+                Ok(track)
+            };
+            // Stops before the second track.
+            let mut keep_going = |done: f64| done == 0.0;
+            let (check, _) = check_audio(&path, &expected, &mut read, &mut keep_going).unwrap();
+            assert_eq!(check, result);
+        }
     }
 }

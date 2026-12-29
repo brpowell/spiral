@@ -7,6 +7,7 @@ use crate::cd::playback;
 use crate::cd::playback::{CdPlaybackPosition, CdPlaybackStarted};
 use crate::cd::types::{CdDisc, CdDiscCdText, CdDiscState, CdDrive};
 use crate::cd::{cleanup_rip_temp, rip_cd_track as rip_cd_track_impl};
+use crate::commands::files::ensure_playable_path;
 use crate::disc_metadata_cache::{self, DiscMetadataCachePeek, DiscMetadataOverride};
 use crate::models::TrackMetadataUpdate;
 use crate::musicbrainz_disc::DiscMetadataLookup;
@@ -35,8 +36,17 @@ pub fn preview_cd_burn_text(text: job::DiscText) -> Result<Vec<CdTextChange>, St
 }
 
 #[tauri::command]
-pub fn start_cd_burn(app: AppHandle, request: job::BurnRequest) -> Result<BurnState, BurnError> {
-    job::start(app, request)
+pub async fn start_cd_burn(
+    app: AppHandle,
+    mut request: job::BurnRequest,
+) -> Result<BurnState, BurnError> {
+    // Looking at the files can take a while on a slow share.
+    tauri::async_runtime::spawn_blocking(move || {
+        job::allow_files(&mut request, |path| ensure_playable_path(&app, path))?;
+        job::start(app, request)
+    })
+    .await
+    .map_err(BurnError::internal)?
 }
 
 #[tauri::command]

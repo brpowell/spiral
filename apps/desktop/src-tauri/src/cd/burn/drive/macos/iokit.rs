@@ -162,6 +162,7 @@ extern "C" {
     ) -> IOReturn;
     fn IOIteratorNext(iterator: IoObject) -> IoObject;
     fn IOObjectRelease(object: IoObject) -> IOReturn;
+    fn IORegistryEntryGetRegistryEntryID(entry: IoObject, id: *mut u64) -> IOReturn;
     fn IORegistryEntryInPlane(entry: IoObject, plane: *const c_char) -> i32;
     fn IORegistryEntrySearchCFProperty(
         entry: IoObject,
@@ -243,6 +244,13 @@ impl Service {
             .ok()
             .and_then(|limit| usize::try_from(limit.as_u64()).ok())
             .filter(|&limit| limit > 0)
+    }
+
+    /// Tells this drive from every other until it is unplugged. Never used twice.
+    pub fn id(&self) -> Option<u64> {
+        let mut id = 0;
+        let result = unsafe { IORegistryEntryGetRegistryEntryID(self.0, &mut id) };
+        (result == SUCCESS).then_some(id)
     }
 
     /// Whether the drive is still plugged in.

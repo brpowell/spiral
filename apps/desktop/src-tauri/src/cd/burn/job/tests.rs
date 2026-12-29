@@ -594,3 +594,55 @@ fn the_burn_logs_what_it_does() {
         assert!(kinds.iter().any(|k| k == kind), "{kind} in {kinds:?}");
     }
 }
+
+#[test]
+fn quitting_after_wrong_text_was_read_still_reports_it() {
+    let setup = Setup::new();
+    let handle = Handle::new(first_state(&setup.request), Box::new(|_| {}));
+    setup.change(|world| world.damages_titles = true);
+    let mut burner = SimulatedBurner {
+        world: Arc::clone(&setup.world),
+    };
+    run(&handle, &mut burner, &setup.request);
+    let album = setup.request.text.album();
+    let changes = encode_cd_text(&album).unwrap().changes;
+    let mut job = Job {
+        handle: &handle,
+        burner: &mut burner,
+        request: &setup.request,
+        drive_id: handle.snapshot().drive_id,
+        start: Instant::now(),
+        pace: Pace::default(),
+    };
+    handle.cancel();
+    assert_eq!(job.verify_text(&album, &changes), Check::Failed);
+}
+
+#[test]
+fn a_drive_that_is_burning_is_not_asked_anything() {
+    let _burn = crate::cd::platform::session::begin_burning("job-test", "Burner").unwrap();
+    assert_eq!(
+        check("job-test").unwrap_err().code,
+        BurnErrorCode::DriveInUse
+    );
+}
+
+#[test]
+fn a_file_spiral_may_not_open_is_refused_by_number() {
+    let mut request = Setup::new().request;
+    let count = request.groups.iter().flatten().count();
+    assert!(count > 1);
+    let refused = request.groups.iter().flatten().last().unwrap().path.clone();
+    let error = allow_files(&mut request, |path| {
+        if Path::new(path) == refused {
+            Err("Not allowed".to_string())
+        } else {
+            Ok(PathBuf::from("/checked").join(path.trim_start_matches('/')))
+        }
+    })
+    .unwrap_err();
+    assert_eq!(error.code, BurnErrorCode::TrackUnreadable);
+    assert_eq!(error.track.map(usize::from), Some(count));
+    // What was checked is what gets opened.
+    assert!(request.groups[0][0].path.starts_with("/checked"));
+}

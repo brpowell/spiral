@@ -17,10 +17,22 @@ mod unsupported;
 #[cfg(target_os = "windows")]
 mod windows;
 
+/// Where a drive went, on a system that names drives after the disc in them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub enum Whereabouts {
+    /// It goes by this id now.
+    Named(String),
+    /// Plugged in, but without a disc it has no id.
+    Empty,
+    /// Unplugged since, or ids don't change here.
+    Unknown,
+}
+
 #[cfg(target_os = "linux")]
 pub use linux::{query_drive, ClaimedDrive};
 #[cfg(target_os = "macos")]
-pub use macos::{query_drive, ClaimedDrive};
+pub use macos::{hardware_id, locate, query_drive, ClaimedDrive};
 #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 pub use unsupported::{query_drive, ClaimedDrive};
 #[cfg(target_os = "windows")]

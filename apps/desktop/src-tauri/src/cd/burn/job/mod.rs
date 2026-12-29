@@ -39,6 +39,7 @@ use crate::activity_log::{self, LogLevel};
 use crate::cd::cd_text_encode::{
     encode_cd_text, CdTextAlbum, CdTextChange, CdTextTrack, EncodedCdText,
 };
+use crate::cd::platform::session::is_burning;
 use crate::cd::types::{CdDisc, CdDiscState};
 use awake::KeepAwake;
 use burner::{Burned, Burner, SystemBurner};
@@ -295,17 +296,43 @@ fn burner_for(drive_id: &str) -> Box<dyn Burner> {
         return Box::new(simulated::SimulatedBurner::of_the_app());
     }
     let _ = drive_id;
-    Box::new(SystemBurner)
+    Box::new(SystemBurner::default())
 }
 
-/// What a burn on this drive would be. Changes nothing.
+/// What a burn on this drive would be. Changes nothing, and leaves a drive that is burning alone:
+/// not every system keeps our own questions away from it.
 pub fn check(drive_id: &str) -> Result<BurnerCheck, BurnError> {
+    if is_burning(drive_id) {
+        return Err(early_failure(
+            BurnErrorCode::DriveInUse,
+            "Spiral is burning a disc in this drive.",
+        ));
+    }
     BurnerCheck::new(&burner_for(drive_id).check(drive_id)?)
 }
 
 /// What has to be changed or left out to write this text on a disc.
 pub fn preview_text(text: &DiscText) -> Result<Vec<CdTextChange>, String> {
     Ok(encode_cd_text(&text.album())?.changes)
+}
+
+/// Swaps each file of the list for the one that `allow` lets it open. The list comes from the web
+/// view, which may only name files that Spiral may play.
+pub fn allow_files(
+    request: &mut BurnRequest,
+    allow: impl Fn(&str) -> Result<PathBuf, String>,
+) -> Result<(), BurnError> {
+    for (track, number) in request.groups.iter_mut().flatten().zip(1usize..) {
+        track.path = allow(&track.path.to_string_lossy()).map_err(|message| BurnError {
+            track: u8::try_from(number).ok(),
+            ..failure(
+                BurnPhase::PreparingAudio,
+                BurnErrorCode::TrackUnreadable,
+                message,
+            )
+        })?;
+    }
+    Ok(())
 }
 
 /// Starts a burn, unless one is running.
@@ -713,11 +740,12 @@ impl Job<'_> {
             cd_text: Check::Skipped,
             audio: Check::Skipped,
         };
-        let Some(found) = self.read_disc() else {
-            if self.handle.is_cancelled() {
-                verification.track_list = Check::Skipped;
+        let found = match self.read_disc() {
+            Ok(found) => found,
+            Err(check) => {
+                verification.track_list = check;
+                return verification;
             }
-            return verification;
         };
         let expected = expected_tracks(&disc.layout, mode);
         verification.track_list = check_track_list(&found, &expected);
@@ -731,23 +759,38 @@ impl Job<'_> {
     }
 
     /// The disc, once the system has got to know it. A blank one is what it was before the burn.
-    fn read_disc(&mut self) -> Option<CdDisc> {
+    /// Without one, what to say about it.
+    fn read_disc(&mut self) -> Result<CdDisc, Check> {
+        /// A good disc can take a moment. After this many failures, giving up is no reason to
+        /// call it fine.
+        const SUSPICIOUS: u32 = 2;
         for attempt in 0..READ_ATTEMPTS {
             if attempt > 0 {
                 self.burner.pause(READ_RETRY);
             }
             if self.handle.is_cancelled() {
-                return None;
+                return Err(if attempt < SUSPICIOUS {
+                    Check::Skipped
+                } else {
+                    Check::Unreadable
+                });
             }
-            let drive_id = self.find_disc(DISC_WAIT)?;
+            let Some(drive_id) = self.find_disc(DISC_WAIT) else {
+                // Not there, or not waited for.
+                return Err(if self.handle.is_cancelled() && attempt < SUSPICIOUS {
+                    Check::Skipped
+                } else {
+                    Check::Unreadable
+                });
+            };
             self.move_to(drive_id);
             match self.burner.read_disc(&self.drive_id) {
-                Ok(Some(disc)) if disc.state == CdDiscState::Audio => return Some(disc),
+                Ok(Some(disc)) if disc.state == CdDiscState::Audio => return Ok(disc),
                 Ok(_) => {}
                 Err(err) => log_debug(format!("The new disc can't be read yet: {err}")),
             }
         }
-        None
+        Err(Check::Unreadable)
     }
 
     fn verify_text(&mut self, album: &CdTextAlbum, changes: &[CdTextChange]) -> Check {
@@ -766,7 +809,11 @@ impl Job<'_> {
                 break;
             }
             if self.handle.is_cancelled() {
-                return Check::Skipped;
+                // Text that was read and is wrong stays wrong.
+                return match check {
+                    Check::Failed => Check::Failed,
+                    _ => Check::Skipped,
+                };
             }
         }
         check

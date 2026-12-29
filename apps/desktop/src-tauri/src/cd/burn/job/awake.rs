@@ -1,13 +1,14 @@
 //! Keeps the computer from falling asleep over a burn, which would cost the disc.
 
-/// Holds off idle sleep until dropped. Closing the lid still puts a laptop to sleep.
+/// Holds off idle sleep until dropped, and shutting down on Linux, where nothing else does. Closing
+/// the lid still puts a laptop to sleep.
 pub struct KeepAwake {
     #[cfg(target_os = "macos")]
     activity:
         objc2::rc::Retained<objc2::runtime::ProtocolObject<dyn objc2_foundation::NSObjectProtocol>>,
-    /// The lock lasts as long as this is open.
+    /// The locks last as long as these are open.
     #[cfg(target_os = "linux")]
-    _inhibitor: Option<zbus::zvariant::OwnedFd>,
+    _inhibitors: Vec<zbus::zvariant::OwnedFd>,
     /// The request lasts as long as this is open.
     #[cfg(target_os = "windows")]
     _request: Option<std::os::windows::io::OwnedHandle>,
@@ -26,12 +27,18 @@ impl KeepAwake {
 
     #[cfg(target_os = "linux")]
     pub fn new() -> Self {
-        // A system without logind burns all the same.
-        let inhibitor = inhibit_sleep()
-            .map_err(|err| eprintln!("cd burn: can't hold off sleep: {err}"))
-            .ok();
+        // Asked for one by one, since a system may allow only some. One without logind burns all
+        // the same.
+        let inhibitors = ["sleep:idle", "shutdown"]
+            .into_iter()
+            .filter_map(|what| {
+                inhibit(what)
+                    .map_err(|err| eprintln!("cd burn: can't hold off {what}: {err}"))
+                    .ok()
+            })
+            .collect();
         Self {
-            _inhibitor: inhibitor,
+            _inhibitors: inhibitors,
         }
     }
 
@@ -51,16 +58,16 @@ impl KeepAwake {
     }
 }
 
-/// Asks logind not to suspend, whether the desktop or an idle timer wants to.
+/// Asks logind to refuse `what`, whoever wants it.
 #[cfg(target_os = "linux")]
-fn inhibit_sleep() -> zbus::Result<zbus::zvariant::OwnedFd> {
+fn inhibit(what: &str) -> zbus::Result<zbus::zvariant::OwnedFd> {
     zbus::blocking::Connection::system()?
         .call_method(
             Some("org.freedesktop.login1"),
             "/org/freedesktop/login1",
             Some("org.freedesktop.login1.Manager"),
             "Inhibit",
-            &("sleep:idle", "Spiral", "Burning a CD", "block"),
+            &(what, "Spiral", "Burning a CD", "block"),
         )?
         .body()
         .deserialize()
@@ -73,7 +80,8 @@ fn request_power() -> windows::core::Result<std::os::windows::io::OwnedHandle> {
     use windows::core::{w, PWSTR};
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::System::Power::{
-        PowerCreateRequest, PowerRequestSystemRequired, PowerSetRequest,
+        PowerCreateRequest, PowerRequestDisplayRequired, PowerRequestSystemRequired,
+        PowerSetRequest,
     };
     use windows::Win32::System::SystemServices::POWER_REQUEST_CONTEXT_VERSION;
     use windows::Win32::System::Threading::{
@@ -92,6 +100,13 @@ fn request_power() -> windows::core::Result<std::os::windows::io::OwnedHandle> {
         // Ours alone, and closed once.
         let request = OwnedHandle::from_raw_handle(PowerCreateRequest(&context)?.0);
         PowerSetRequest(HANDLE(request.as_raw_handle()), PowerRequestSystemRequired)?;
+        // On battery, newer laptops drop the request above a few minutes after they would have
+        // gone to sleep, unless the screen has to stay on too.
+        if let Err(err) =
+            PowerSetRequest(HANDLE(request.as_raw_handle()), PowerRequestDisplayRequired)
+        {
+            eprintln!("cd burn: can't keep the screen on: {err}");
+        }
         Ok(request)
     }
 }

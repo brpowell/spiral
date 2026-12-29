@@ -1,11 +1,14 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { burnState } from "@/lib/cd/cdBurnTestState";
+import { checkCdBurner } from "@/lib/tauri";
+import { useCdBurnListStore } from "@/store/useCdBurnListStore";
 import { useCdBurnStore } from "@/store/useCdBurnStore";
 import { useCdStore } from "@/store/useCdStore";
 import { useNavigationStore } from "@/store/useNavigationStore";
 import type { CdDisc, CdDiscState } from "@/types/cd";
 import type { CdBurnState } from "@/types/cdBurn";
+import type { Track } from "@/types/track";
 import { CdDetailView } from "./CdDetailView";
 
 vi.mock("@/lib/tauri", async (original) => ({
@@ -69,6 +72,31 @@ describe("CdDetailView", () => {
     expect(alert()).toBeNull();
     expect(screen.getByTestId("burn-list")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Cancel" })).toBeInTheDocument();
+  });
+
+  it("doesn't ask the drive anything when opened during its burn", () => {
+    useCdBurnStore.setState({ burn: burnState() });
+    show("blank");
+    expect(checkCdBurner).not.toHaveBeenCalled();
+    act(() => useCdBurnStore.setState({ burn: null }));
+    expect(checkCdBurner).toHaveBeenCalledWith("disk6");
+  });
+
+  it.each([
+    ["this drive", "disk6"],
+    ["another drive", "disk9"],
+  ])("can't clear the list while %s burns it", (_, driveId) => {
+    const track = { id: "1", title: "One", durationSeconds: 60 } as Track;
+    useCdBurnListStore.getState().addTracks([track]);
+    show("blank");
+    const openMenu = () =>
+      fireEvent.click(screen.getByRole("button", { name: "Disc actions" }));
+    openMenu();
+    const clearAll = () => screen.getByRole("menuitem", { name: "Clear All" });
+    expect(clearAll()).toBeEnabled();
+    act(() => useCdBurnStore.setState({ burn: burnState({ driveId }) }));
+    if (!screen.queryByRole("menuitem", { name: "Clear All" })) openMenu();
+    expect(clearAll()).toBeDisabled();
   });
 
   it("stays as it was while the test burn's disc is out", () => {
