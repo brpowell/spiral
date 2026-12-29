@@ -2301,6 +2301,8 @@ mod tests {
         let sql = std::fs::read_to_string(host_schema_fixture()).unwrap_or_else(|e| {
             panic!("missing libs/sync/tests/fixtures/host_schema.sql ({e}); run {REGENERATE_HOST_SCHEMA}")
         });
+        // SQLite keeps each statement's text, and git may check the file out with CRLF on Windows.
+        let sql = sql.replace("\r\n", "\n");
         let fixture = mem();
         fixture.execute_batch(&sql).unwrap();
 

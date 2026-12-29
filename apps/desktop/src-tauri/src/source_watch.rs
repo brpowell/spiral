@@ -920,20 +920,26 @@ fn record(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::source_test_support::native_path;
     use notify::event::{AccessKind, CreateKind, EventKind, ModifyKind, RemoveKind, RenameMode};
     use notify::Event;
+
+    /// See [`native_path`].
+    fn native(path: &str) -> PathBuf {
+        native_path(path).into()
+    }
 
     fn event(kind: EventKind, paths: &[&str]) -> Event {
         paths
             .iter()
-            .fold(Event::new(kind), |e, p| e.add_path(PathBuf::from(p)))
+            .fold(Event::new(kind), |e, p| e.add_path(native(p)))
     }
 
     /// The Spiral folder at `library`, with `/music` and the Spiral folder's
     /// `Tracks` as sources (a library from before sources couldn't overlap).
     fn roots(library: &str) -> LibraryRoots {
-        let mut roots = LibraryRoots::for_library_root(Path::new(library));
-        roots.source_roots = vec!["/music".into(), Path::new(library).join("Tracks")];
+        let mut roots = LibraryRoots::for_library_root(&native(library));
+        roots.source_roots = vec![native("/music"), native(library).join("Tracks")];
         roots
     }
 
@@ -945,7 +951,7 @@ mod tests {
         );
         assert_eq!(
             classify(&rename),
-            Change::Paths(vec!["/m/a.mp3".into(), "/m/b.mp3".into()])
+            Change::Paths(vec![native("/m/a.mp3"), native("/m/b.mp3")])
         );
     }
 
@@ -957,23 +963,23 @@ mod tests {
         let rescan = Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan);
         assert_eq!(classify(&rescan), Change::Rescan);
         let removed = event(EventKind::Remove(RemoveKind::File), &["/m/a.mp3"]);
-        assert_eq!(classify(&removed), Change::Paths(vec!["/m/a.mp3".into()]));
+        assert_eq!(classify(&removed), Change::Paths(vec![native("/m/a.mp3")]));
     }
 
     #[test]
     fn pending_waits_for_quiet_and_coalesces() {
         let t0 = Instant::now();
         let mut p = Pending::default();
-        p.record([PathBuf::from("/m/a.mp3")], t0);
+        p.record([native("/m/a.mp3")], t0);
         p.record(
-            [PathBuf::from("/m/a.mp3"), PathBuf::from("/m/b.mp3")],
+            [native("/m/a.mp3"), native("/m/b.mp3")],
             t0 + Duration::from_millis(1000),
         );
         assert!(!p.is_due(t0 + Duration::from_millis(2000)));
         assert!(p.is_due(t0 + Duration::from_millis(2500)));
         assert_eq!(
             p.take(),
-            Some(Batch::Paths(vec!["/m/a.mp3".into(), "/m/b.mp3".into()]))
+            Some(Batch::Paths(vec![native("/m/a.mp3"), native("/m/b.mp3")]))
         );
         assert!(p.is_empty());
         assert_eq!(p.take(), None);
@@ -985,11 +991,11 @@ mod tests {
         let mut p = Pending::default();
         let mut now = t0;
         while now < t0 + MAX_WAIT {
-            p.record([PathBuf::from("/m/a.mp3")], now);
+            p.record([native("/m/a.mp3")], now);
             assert!(!p.is_due(now));
             now += Duration::from_millis(500);
         }
-        p.record([PathBuf::from("/m/a.mp3")], now);
+        p.record([native("/m/a.mp3")], now);
         assert!(p.is_due(now));
     }
 
@@ -997,24 +1003,21 @@ mod tests {
     fn a_large_burst_becomes_a_full_reconcile() {
         let now = Instant::now();
         let mut p = Pending::default();
-        p.record(
-            (0..MAX_PATHS).map(|i| PathBuf::from(format!("/m/{i}.mp3"))),
-            now,
-        );
+        p.record((0..MAX_PATHS).map(|i| native(&format!("/m/{i}.mp3"))), now);
         assert!(!p.full);
-        p.record([PathBuf::from("/m/one-more.mp3")], now);
+        p.record([native("/m/one-more.mp3")], now);
         assert!(p.full);
         assert!(p.paths.is_empty());
         // Later paths don't pile up once the whole source is due.
-        p.record([PathBuf::from("/m/later.mp3")], now);
+        p.record([native("/m/later.mp3")], now);
         assert_eq!(p.take(), Some(Batch::All));
     }
 
     #[test]
     fn record_filters_paths_and_handles_rescans_and_errors() {
         let root = WatchRoot {
-            root: "/music".into(),
-            resolved: "/music".into(),
+            root: native("/music"),
+            resolved: native("/music"),
         };
         let lib = roots("/music/Spiral Library");
         let mut pending = HashMap::new();
@@ -1050,7 +1053,7 @@ mod tests {
         );
         assert_eq!(
             pending.get_mut(&(3, 1)).unwrap().take(),
-            Some(Batch::Paths(vec!["/music/a.mp3".into()]))
+            Some(Batch::Paths(vec![native("/music/a.mp3")]))
         );
 
         send(
@@ -1073,55 +1076,55 @@ mod tests {
     #[test]
     fn accept_drops_paths_outside_the_root_in_spiral_data_and_nested_sources() {
         let root = WatchRoot {
-            root: "/music".into(),
-            resolved: "/music".into(),
+            root: native("/music"),
+            resolved: native("/music"),
         };
         let lib = roots("/music/Spiral Library");
         assert_eq!(
-            root.accept(Path::new("/music/a/b.mp3"), &lib),
-            Some("/music/a/b.mp3".into())
+            root.accept(&native("/music/a/b.mp3"), &lib),
+            Some(native("/music/a/b.mp3"))
         );
-        assert_eq!(root.accept(Path::new("/other/b.mp3"), &lib), None);
-        assert_eq!(root.accept(Path::new("/musicians/b.mp3"), &lib), None);
+        assert_eq!(root.accept(&native("/other/b.mp3"), &lib), None);
+        assert_eq!(root.accept(&native("/musicians/b.mp3"), &lib), None);
         assert_eq!(
-            root.accept(Path::new("/music/Spiral Library/Tracks/x.mp3"), &lib),
+            root.accept(&native("/music/Spiral Library/Tracks/x.mp3"), &lib),
             None
         );
         assert_eq!(
-            root.accept(Path::new("/music/Spiral Library/Packs/x.wav"), &lib),
+            root.accept(&native("/music/Spiral Library/Packs/x.wav"), &lib),
             None
         );
         assert_eq!(
-            root.accept(Path::new("/music/Spiral Library/Library.db"), &lib),
+            root.accept(&native("/music/Spiral Library/Library.db"), &lib),
             None
         );
         // The rest of the Spiral folder is an ordinary folder.
         assert_eq!(
-            root.accept(Path::new("/music/Spiral Library/Loose/x.mp3"), &lib),
-            Some("/music/Spiral Library/Loose/x.mp3".into())
+            root.accept(&native("/music/Spiral Library/Loose/x.mp3"), &lib),
+            Some(native("/music/Spiral Library/Loose/x.mp3"))
         );
-        assert_eq!(root.accept(Path::new("/music/a/.b.mp3"), &lib), None);
+        assert_eq!(root.accept(&native("/music/a/.b.mp3"), &lib), None);
     }
 
     #[test]
     fn accept_keeps_a_spiral_folder_sources_own_files() {
         let lib = roots("/music/Spiral Library");
-        let tracks = PathBuf::from("/music/Spiral Library/Tracks");
+        let tracks = native("/music/Spiral Library/Tracks");
         let root = WatchRoot {
             root: tracks.clone(),
             resolved: tracks,
         };
         assert_eq!(
-            root.accept(Path::new("/music/Spiral Library/Tracks/A/x.mp3"), &lib),
-            Some("/music/Spiral Library/Tracks/A/x.mp3".into())
+            root.accept(&native("/music/Spiral Library/Tracks/A/x.mp3"), &lib),
+            Some(native("/music/Spiral Library/Tracks/A/x.mp3"))
         );
         assert_eq!(
-            root.accept(Path::new("/music/Spiral Library/Packs/x.wav"), &lib),
+            root.accept(&native("/music/Spiral Library/Packs/x.wav"), &lib),
             None
         );
         assert_eq!(
             root.accept(
-                Path::new("/music/Spiral Library/Tracks/.spiral-convert/1.m4a"),
+                &native("/music/Spiral Library/Tracks/.spiral-convert/1.m4a"),
                 &lib
             ),
             None
@@ -1131,17 +1134,17 @@ mod tests {
     #[test]
     fn accept_maps_resolved_paths_back_to_the_stored_root() {
         let root = WatchRoot {
-            root: "/tmp/music".into(),
-            resolved: "/private/tmp/music".into(),
+            root: native("/tmp/music"),
+            resolved: native("/private/tmp/music"),
         };
         let lib = roots("/elsewhere/Spiral Library");
         assert_eq!(
-            root.accept(Path::new("/private/tmp/music/a.mp3"), &lib),
-            Some("/tmp/music/a.mp3".into())
+            root.accept(&native("/private/tmp/music/a.mp3"), &lib),
+            Some(native("/tmp/music/a.mp3"))
         );
         assert_eq!(
-            root.accept(Path::new("/tmp/music/a.mp3"), &lib),
-            Some("/tmp/music/a.mp3".into())
+            root.accept(&native("/tmp/music/a.mp3"), &lib),
+            Some(native("/tmp/music/a.mp3"))
         );
     }
 

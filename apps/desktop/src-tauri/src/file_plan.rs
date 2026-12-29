@@ -963,7 +963,7 @@ mod tests {
                 std::process::id(),
                 Utc::now().timestamp_nanos_opt().unwrap_or_default()
             ));
-            let library = dir.join("Music/Spiral Library");
+            let library = sources::join_rel_path(&dir, "Music/Spiral Library");
             fs::create_dir_all(library.join("Tracks")).unwrap();
             let conn = Connection::open_in_memory().unwrap();
             conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
@@ -977,7 +977,7 @@ mod tests {
         }
 
         fn path(&self, rel: &str) -> PathBuf {
-            self.dir.join(rel)
+            sources::join_rel_path(&self.dir, rel)
         }
 
         fn roots(&self) -> LibraryRoots {

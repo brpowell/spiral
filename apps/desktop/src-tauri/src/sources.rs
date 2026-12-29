@@ -828,7 +828,7 @@ mod tests {
         }
 
         fn dir(&self, rel: &str) -> PathBuf {
-            let path = self.0.join(rel);
+            let path = join_rel_path(&self.0, rel);
             std::fs::create_dir_all(&path).unwrap();
             path
         }
@@ -978,7 +978,7 @@ mod tests {
         );
         assert_eq!(
             resolver.resolve(rock.id, "b.flac"),
-            s(&tmp.0.join("Collection/Rock/b.flac"))
+            s(&join_rel_path(&tmp.0, "Collection/Rock/b.flac"))
         );
 
         // And back, with `/` separators whatever the platform.

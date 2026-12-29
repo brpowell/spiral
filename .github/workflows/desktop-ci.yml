@@ -132,7 +132,8 @@ jobs:
       - name: Cargo check
         run: cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets
 
-      # Item path checks have Windows-only branches (reparse points, junctions,
-      # hard links), so their tests run here as well as on macOS.
-      - name: Item path tests
-        run: cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --lib -- library_host::customization packs::install trailing_dot
+      # The whole backend suite, as `npm test` runs it on Linux: paths, file moves and the
+      # folder watcher all behave differently on Windows.
+      - name: Backend tests
+        working-directory: apps/desktop
+        run: npm run test:backend

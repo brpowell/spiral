@@ -2,8 +2,20 @@
 
 use crate::db_migrations;
 use crate::ids::TrackId;
+use crate::sources::join_rel_path;
 use rusqlite::{params, Connection};
 use std::path::{Path, PathBuf};
+
+/// `path`, written as on Unix (`/music/a.mp3`), as an absolute path of the
+/// platform the tests run on. Windows needs a drive for a path to be absolute,
+/// so there it is `C:\music\a.mp3`. A path with a drive already is kept.
+pub fn native_path(path: &str) -> String {
+    if cfg!(windows) && path.starts_with('/') {
+        format!("C:{}", path.replace('/', "\\"))
+    } else {
+        path.to_string()
+    }
+}
 
 pub struct TempDir(pub PathBuf);
 
@@ -18,9 +30,14 @@ impl TempDir {
         Self(dir)
     }
 
+    /// The path of `rel` (`/`-separated), with the platform's separators.
+    pub fn path(&self, rel: &str) -> PathBuf {
+        join_rel_path(&self.0, rel)
+    }
+
     /// Create `rel` (a folder) and return its path.
     pub fn dir(&self, rel: &str) -> PathBuf {
-        let path = self.0.join(rel);
+        let path = self.path(rel);
         std::fs::create_dir_all(&path).unwrap();
         path
     }
@@ -96,5 +113,9 @@ pub fn source_tracks(conn: &Connection, managed: &Path, user: &Path) -> SourceTr
 }
 
 pub fn default_source_tracks(conn: &Connection) -> SourceTracks {
-    source_tracks(conn, Path::new("/managed/m.mp3"), Path::new("/user/u.mp3"))
+    source_tracks(
+        conn,
+        Path::new(&native_path("/managed/m.mp3")),
+        Path::new(&native_path("/user/u.mp3")),
+    )
 }
