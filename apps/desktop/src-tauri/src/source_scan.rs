@@ -299,6 +299,16 @@ pub fn record_stat(
     .map_err(|e| e.to_string())
 }
 
+/// Record the stat of the file at `path` that track `track_id` was just saved
+/// from, so its size shows without waiting for a scan. A row that already had
+/// a different stat gets a new `audio_version`, as a scan would give it.
+pub fn record_saved_stat(conn: &Connection, track_id: &TrackId, path: &Path) -> Result<(), String> {
+    let changed = stored_stat(conn, track_id)
+        .zip(file_stat(path))
+        .is_some_and(|(stored, now)| stored != now);
+    record_stat(conn, track_id, path, changed)
+}
+
 fn bump_audio_version(conn: &Connection, id: &TrackId) -> Result<(), String> {
     conn.execute(
         "UPDATE tracks SET audio_version = audio_version + 1 WHERE id = ?1",
@@ -1579,6 +1589,37 @@ mod tests {
         fx.set_mtime(&b, 1_000_000);
         fx.reconcile(id);
         assert_eq!(audio_version(&fx, &b_id), 2);
+    }
+
+    #[test]
+    fn a_saved_track_has_its_file_size_before_any_scan() {
+        let fx = Fixture::new("saved-stat");
+        let id = fx.watch("Collection");
+        let a = fx.wav("Collection/a.wav");
+        let input = crate::models::TrackInput {
+            title: "Song".into(),
+            file_path: s(&a),
+            ..Default::default()
+        };
+        let save = || {
+            let conn = lock(&fx.db);
+            let track_id = db::save_track(&conn, &input, id).unwrap();
+            record_saved_stat(&conn, &track_id, &a).unwrap();
+            db::get_track_by_id(&conn, &track_id).unwrap().unwrap()
+        };
+
+        let track = save();
+        assert_eq!(track.file_size, Some(fs::metadata(&a).unwrap().len()));
+        assert_eq!(audio_version(&fx, &track.id), 1);
+        assert_eq!(fx.reconcile(id), summary(id, 0, 0, 0, 0));
+
+        // Saved again over a file that changed since: new audio for devices.
+        fs::copy(wav::tagged_fixture_path(), &a).unwrap();
+        let track = save();
+        assert_eq!(track.file_size, Some(fs::metadata(&a).unwrap().len()));
+        assert_eq!(audio_version(&fx, &track.id), 2);
+        save();
+        assert_eq!(audio_version(&fx, &track.id), 2, "unchanged file");
     }
 
     #[test]
