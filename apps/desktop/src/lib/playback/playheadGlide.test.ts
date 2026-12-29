@@ -3,9 +3,20 @@ import { createPlayheadGlide, playheadRatio } from "./playheadGlide";
 
 function fakeTarget() {
   const cancel = vi.fn();
-  const animate = vi.fn(() => ({ cancel }) as unknown as Animation);
+  /** The latest animation; tests move its `currentTime` by hand. */
+  const animation = { currentTime: 0 as number | null, cancel };
+  const animate = vi.fn(() => {
+    animation.currentTime = 0;
+    return animation as unknown as Animation;
+  });
   const el = { style: { transform: "" }, animate } as unknown as HTMLElement;
-  return { el, animate, cancel, transform: (r: number) => `scaleX(${r})` };
+  return {
+    el,
+    animate,
+    animation,
+    cancel,
+    transform: (r: number) => `scaleX(${r})`,
+  };
 }
 
 describe("playheadRatio", () => {
@@ -20,7 +31,7 @@ describe("playheadRatio", () => {
 describe("createPlayheadGlide", () => {
   it("animates to the end of the track while playing", () => {
     const target = fakeTarget();
-    const glide = createPlayheadGlide([target], { nowMs: () => 0 });
+    const glide = createPlayheadGlide([target]);
     glide.sync(25, 100, true);
 
     expect(target.el.style.transform).toBe("scaleX(0.25)");
@@ -31,11 +42,10 @@ describe("createPlayheadGlide", () => {
   });
 
   it("keeps the running animation when the clock agrees", () => {
-    let now = 0;
     const target = fakeTarget();
-    const glide = createPlayheadGlide([target], { nowMs: () => now });
+    const glide = createPlayheadGlide([target]);
     glide.sync(10, 100, true);
-    now = 1000;
+    target.animation.currentTime = 1000;
     glide.sync(11.1, 100, true);
 
     expect(target.animate).toHaveBeenCalledTimes(1);
@@ -43,11 +53,10 @@ describe("createPlayheadGlide", () => {
   });
 
   it("restarts after a seek", () => {
-    let now = 0;
     const target = fakeTarget();
-    const glide = createPlayheadGlide([target], { nowMs: () => now });
+    const glide = createPlayheadGlide([target]);
     glide.sync(10, 100, true);
-    now = 1000;
+    target.animation.currentTime = 1000;
     glide.sync(60, 100, true);
 
     expect(target.cancel).toHaveBeenCalledTimes(1);
@@ -55,9 +64,22 @@ describe("createPlayheadGlide", () => {
     expect(target.el.style.transform).toBe("scaleX(0.6)");
   });
 
+  it("catches up when the animation stalled in a hidden window", () => {
+    const target = fakeTarget();
+    const glide = createPlayheadGlide([target]);
+    // The track changed while hidden, so WebKit has not started the animation.
+    glide.sync(0, 100, true);
+    target.animation.currentTime = 200;
+    glide.sync(24, 100, true);
+
+    expect(target.cancel).toHaveBeenCalledTimes(1);
+    expect(target.animate).toHaveBeenCalledTimes(2);
+    expect(target.el.style.transform).toBe("scaleX(0.24)");
+  });
+
   it("stops and holds position when paused", () => {
     const target = fakeTarget();
-    const glide = createPlayheadGlide([target], { nowMs: () => 0 });
+    const glide = createPlayheadGlide([target]);
     glide.sync(10, 100, true);
     glide.sync(12, 100, false);
 
@@ -77,7 +99,7 @@ describe("createPlayheadGlide", () => {
 
   it("cancels on dispose", () => {
     const target = fakeTarget();
-    const glide = createPlayheadGlide([target], { nowMs: () => 0 });
+    const glide = createPlayheadGlide([target]);
     glide.sync(10, 100, true);
     glide.dispose();
 
