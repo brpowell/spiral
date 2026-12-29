@@ -58,6 +58,7 @@ pub fn join_artist_field(values: impl IntoIterator<Item = impl AsRef<str>>) -> O
 /// part matches one of `anchors` (the track's album artists), since names like
 /// AC/DC are common. iTunes and the ID3v2.3 spec join artists with `/`, so
 /// `Kendrick Lamar/SZA` on an album by Kendrick Lamar becomes two artists.
+/// Stores also join artists with `, `, which [`split_on_commas`] handles.
 /// MusicBrainz ID counts don't confirm a split: `AC/DC feat. X` has two IDs
 /// and two `/` parts, neither of them an artist.
 pub fn split_tag_artists(raw: &str, anchors: &[String]) -> Vec<String> {
@@ -79,7 +80,38 @@ pub fn split_tag_artists(raw: &str, anchors: &[String]) -> Vec<String> {
                 vec![name]
             }
         })
+        .flat_map(|name| split_on_commas(name, &anchors))
         .collect()
+}
+
+/// Split `name` on `, ` only when one of `anchors` (lowercased) is a whole part
+/// of it and another name remains, since names like Tyler, The Creator are
+/// common. An anchor containing commas is kept whole. A guest's name containing
+/// one is not: nothing in the tag tells it apart from two guests.
+fn split_on_commas(name: String, anchors: &[String]) -> Vec<String> {
+    const SEPARATOR: &str = ", ";
+    let segments: Vec<&str> = name.split(SEPARATOR).collect();
+    let mut parts = Vec::new();
+    let mut confirmed = false;
+    let mut start = 0;
+    while start < segments.len() {
+        // Longest anchor first, so "Tyler, The Creator" wins over "Tyler".
+        let anchor_end = (start + 1..=segments.len())
+            .rev()
+            .find(|&end| anchors.contains(&segments[start..end].join(SEPARATOR).to_lowercase()));
+        confirmed |= anchor_end.is_some();
+        let end = anchor_end.unwrap_or(start + 1);
+        let part = normalize_artist_name(&segments[start..end].join(SEPARATOR));
+        if !part.is_empty() {
+            parts.push(part);
+        }
+        start = end;
+    }
+    if confirmed && parts.len() > 1 {
+        parts
+    } else {
+        vec![name]
+    }
 }
 
 /// A track's artist and album artist as the library stores them: each split
@@ -161,6 +193,76 @@ mod tests {
         assert_eq!(
             split_tag_artists("Body/Head", &anchors(&["Various Artists"])),
             vec!["Body/Head"]
+        );
+    }
+
+    #[test]
+    fn tag_artists_split_comma_when_a_part_is_the_album_artist() {
+        for (raw, album_artist, expected) in [
+            ("Bad Bunny, RaiNao", "Bad Bunny", "Bad Bunny; RaiNao"),
+            (
+                "Bad Bunny, Omar Courtz, Dei V",
+                "Bad Bunny",
+                "Bad Bunny; Omar Courtz; Dei V",
+            ),
+            ("RaiNao, Bad Bunny", "Bad Bunny", "RaiNao; Bad Bunny"),
+            ("bad bunny, RaiNao", "Bad Bunny", "bad bunny; RaiNao"),
+            ("Bad Bunny, RaiNao", "Chuwi; Bad Bunny", "Bad Bunny; RaiNao"),
+            (
+                "Tyler, The Creator, Kali Uchis",
+                "Tyler, The Creator",
+                "Tyler, The Creator; Kali Uchis",
+            ),
+            (
+                "Natalie Merchant, 10,000 Maniacs",
+                "Natalie Merchant",
+                "Natalie Merchant; 10,000 Maniacs",
+            ),
+            ("AC/DC, Axl Rose", "AC/DC", "AC/DC; Axl Rose"),
+            (
+                "Bad Bunny, Omar Courtz & Dei V",
+                "Bad Bunny",
+                "Bad Bunny; Omar Courtz & Dei V",
+            ),
+        ] {
+            let (artist, _) = split_artist_fields(Some(raw), Some(album_artist));
+            assert_eq!(artist.as_deref(), Some(expected), "{raw} on {album_artist}");
+        }
+    }
+
+    #[test]
+    fn tag_artists_keep_comma_names_without_confirmation() {
+        for (raw, album_artist) in [
+            ("Tyler, The Creator", "Tyler, The Creator"),
+            ("Tyler, The Creator", "Various Artists"),
+            ("Earth, Wind & Fire", "Earth, Wind & Fire"),
+            (
+                "Crosby, Stills, Nash & Young",
+                "Crosby, Stills, Nash & Young",
+            ),
+            ("Bad Bunny, RaiNao", "Various Artists"),
+            ("Bad Bunny, RaiNao", ""),
+            ("Bad Bunny, RaiNao", "Bad Bunny, RaiNao"),
+            ("Bad Bunny,RaiNao", "Bad Bunny"),
+            ("Bad Bunny feat. RaiNao", "Bad Bunny"),
+            // Already separated, e.g. a hand-corrected guest name.
+            ("Bad Bunny; Tyler, The Creator", "Bad Bunny"),
+        ] {
+            let (artist, _) = split_artist_fields(Some(raw), Some(album_artist));
+            assert_eq!(artist.as_deref(), Some(raw), "{raw} on {album_artist}");
+        }
+    }
+
+    /// Known limits of the comma rule: the tag alone can't settle these.
+    #[test]
+    fn tag_artists_split_commas_inside_other_names_once_confirmed() {
+        assert_eq!(
+            split_tag_artists("Bad Bunny, Tyler, The Creator", &anchors(&["Bad Bunny"])),
+            vec!["Bad Bunny", "Tyler", "The Creator"]
+        );
+        assert_eq!(
+            split_tag_artists("Crosby, Stills & Nash", &anchors(&["Crosby"])),
+            vec!["Crosby", "Stills & Nash"]
         );
     }
 
