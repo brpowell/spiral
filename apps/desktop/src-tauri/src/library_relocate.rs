@@ -344,6 +344,10 @@ fn index_audio_in_sources(app: &AppHandle, state: &DbState, root: &Path) -> Resu
         };
         match db::save_track(&conn, &input, source_id) {
             Ok(id) => {
+                if let Err(e) = crate::source_scan::record_saved_stat(&conn, &id, Path::new(&path))
+                {
+                    eprintln!("fresh import stat for {path}: {e}");
+                }
                 if let Err(e) = lyrics_normalize::persist_import_lyrics(&conn, &id, &input.lyrics) {
                     eprintln!("fresh import lyrics for {path}: {e}");
                 }

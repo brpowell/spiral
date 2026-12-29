@@ -208,6 +208,7 @@ pub fn save_track(
         eprintln!("save_track error: {e}");
         e.to_string()
     })?;
+    source_scan::record_saved_stat(&conn, &id, Path::new(&track.file_path))?;
     lyrics_normalize::persist_import_lyrics(&conn, &id, &track.lyrics).map_err(|e| {
         eprintln!("persist_import_lyrics error: {e}");
         e.to_string()
@@ -1058,6 +1059,7 @@ fn convert_track_impl(
             eprintln!("convert_track save_track error: {e}");
             e.to_string()
         })?;
+        source_scan::record_saved_stat(&conn, &id, &final_path)?;
         crate::artwork_extract::link_front_from_file(
             &conn,
             &root,
