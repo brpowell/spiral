@@ -321,7 +321,7 @@ fn read_unsplit_tags(path: &Path, ext: &str) -> (BasicTags, Option<(Vec<u8>, Str
     }
 }
 
-/// Split joined artists (`\0`, `;`, confirmed `/`) and store them `; `-joined.
+/// Split joined artists (`\0`, `;`, confirmed `/` or `, `) and store them `; `-joined.
 fn normalize_artists(tags: &mut BasicTags) {
     (tags.artist, tags.album_artist) =
         split_artist_fields(tags.artist.as_deref(), tags.album_artist.as_deref());
