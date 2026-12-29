@@ -61,8 +61,12 @@ export function useTrackListVirtualizer({
   }, [enabled, count, getScrollElement, listRef, bodyRef, scrollRef]);
 
   const virtualizer = useVirtualizer({
+    // Without this, a short list still attaches to the scroller and scrolls it.
+    enabled,
     count: enabled ? count : 0,
     getScrollElement,
+    // Attaching scrolls to this offset, and can happen after the user has scrolled.
+    initialOffset: () => getScrollElement()?.scrollTop ?? 0,
     estimateSize: () => estimateSize,
     overscan,
     scrollMargin,
