@@ -29,9 +29,18 @@ export interface PlayheadGlide {
 }
 
 interface RunningGlide {
+  animation: Animation;
   anchorSeconds: number;
-  anchorAtMs: number;
   durationSeconds: number;
+}
+
+/**
+ * Where the glide is on screen. Read from the animation, not the wall clock: WebKit does not
+ * start an animation created in a hidden window until the window is shown, so a glide begun by
+ * a background track change would otherwise stay behind for the rest of the track.
+ */
+function glideSeconds({ animation, anchorSeconds }: RunningGlide): number {
+  return anchorSeconds + Number(animation.currentTime ?? 0) / 1000;
 }
 
 export function playheadRatio(
@@ -44,10 +53,9 @@ export function playheadRatio(
 
 export function createPlayheadGlide(
   targets: readonly PlayheadGlideTarget[],
-  options: { animate?: boolean; nowMs?: () => number } = {},
+  options: { animate?: boolean } = {},
 ): PlayheadGlide {
   const animate = options.animate ?? true;
-  const nowMs = options.nowMs ?? (() => performance.now());
   let animations: Animation[] = [];
   let running: RunningGlide | null = null;
 
@@ -63,11 +71,7 @@ export function createPlayheadGlide(
         running &&
         playing &&
         running.durationSeconds === durationSeconds &&
-        Math.abs(
-          running.anchorSeconds +
-            (nowMs() - running.anchorAtMs) / 1000 -
-            seconds,
-        ) < DRIFT_RESTART_SECONDS
+        Math.abs(glideSeconds(running) - seconds) < DRIFT_RESTART_SECONDS
       ) {
         return;
       }
@@ -100,11 +104,10 @@ export function createPlayheadGlide(
           ),
         );
       }
-      running = {
-        anchorSeconds: seconds,
-        anchorAtMs: nowMs(),
-        durationSeconds,
-      };
+      const [animation] = animations;
+      if (animation) {
+        running = { animation, anchorSeconds: seconds, durationSeconds };
+      }
     },
     dispose: cancel,
   };
