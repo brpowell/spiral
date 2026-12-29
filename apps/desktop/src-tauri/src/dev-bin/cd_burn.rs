@@ -38,9 +38,7 @@ Options:
   --claim          check: take the drive over first, as a burn does.
   --speed <kB/s>   burn: one of the speeds that check lists. Default: the fastest.
   --stretch <n>    burn: make every track n times as long.
-  --real-burn      burn: turn the laser on. This uses up the disc for good.
-
-Burning needs a build with SPIRAL_ENABLE_CD_BURNING=1.";
+  --real-burn      burn: turn the laser on. This uses up the disc for good.";
 
     pub fn run() -> Result<(), String> {
         let mut args = std::env::args().skip(1);

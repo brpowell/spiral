@@ -9,7 +9,6 @@ use super::session::{
 };
 
 use crate::cd::burn::drive::query_drive;
-use crate::cd::gate::cd_burning_available;
 use crate::cd::types::{
     CdDisc, CdDiscCdText, CdDiscState, CdDrive, CdWriteCapabilities, ParsedCdText,
 };
@@ -421,7 +420,7 @@ pub fn get_disc_info(drive_id: &str) -> Result<Option<CdDisc>, String> {
     };
 
     let mut disc = super::disc::build_disc(drive_id, &contents);
-    if disc.state == CdDiscState::Blank && cd_burning_available() {
+    if disc.state == CdDiscState::Blank {
         disc.write_capabilities = read_write_capabilities(drive_id);
     }
     Ok(Some(disc))

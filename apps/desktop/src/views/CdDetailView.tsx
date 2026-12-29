@@ -70,7 +70,6 @@ import {
   setAllTracksChecked,
   toggleTrackChecked,
 } from "@/lib/tracks/trackCheckSelection";
-import { useCdBurningAvailable } from "@/store/useCdBurningAvailableStore";
 import { isBurnActive, useCdBurnStore } from "@/store/useCdBurnStore";
 import { useCdBurnListStore } from "@/store/useCdBurnListStore";
 import { getCdDriveById, useCdStore } from "@/store/useCdStore";
@@ -161,7 +160,6 @@ export function CdDetailView({ driveId, albums, artists }: CdDetailViewProps) {
     [cdImportProgress, cdImportCompletedDisplay],
   );
 
-  const cdBurningAvailable = useCdBurningAvailable();
   const burnGroups = useCdBurnListStore((s) => s.groups);
   const burnListTrackCount = burnTrackCount(burnGroups);
   const [clearBurnListOpen, setClearBurnListOpen] = useState(false);
@@ -225,9 +223,7 @@ export function CdDetailView({ driveId, albums, artists }: CdDetailViewProps) {
   ]);
   const { check: currentCheck, error: burnerError } = useCdBurnerCheck(
     driveId,
-    cdBurningAvailable && !completed && isBlankDisc(rawDisc)
-      ? (rawDisc ?? null)
-      : null,
+    !completed && isBlankDisc(rawDisc) ? (rawDisc ?? null) : null,
   );
   if (
     !completed &&
@@ -405,7 +401,7 @@ export function CdDetailView({ driveId, albums, artists }: CdDetailViewProps) {
   // A disc being burned can read like that too.
   const isUnusable =
     disc != null && !isBlank && !isAudioDisc(disc) && burn == null;
-  const showBurnList = cdBurningAvailable && isBlank;
+  const showBurnList = isBlank;
   const artistLine =
     disc && !isBlank ? disc.artist?.trim() || t("common:unknownArtist") : null;
   const freeSeconds = disc && isBlank ? discFreeSeconds(disc) : null;
@@ -571,7 +567,6 @@ export function CdDetailView({ driveId, albums, artists }: CdDetailViewProps) {
                       isFetchingMetadata,
                       remoteMetadata != null,
                       cdImportBlockingPlayback,
-                      cdBurningAvailable,
                       showBurnList,
                       burnListTrackCount,
                     ]}

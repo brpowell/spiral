@@ -1,9 +1,5 @@
 import { fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import {
-  resetCdBurningAvailableForTests,
-  setCdBurningAvailableForTests,
-} from "@/store/useCdBurningAvailableStore";
+import { beforeEach, describe, expect, it } from "vitest";
 import { burnState } from "@/lib/cd/cdBurnTestState";
 import { useBackgroundTasksStore } from "@/store/useBackgroundTasksStore";
 import { useCdBurnListStore } from "@/store/useCdBurnListStore";
@@ -112,24 +108,10 @@ beforeEach(() => {
   insert();
 });
 
-afterEach(() => {
-  resetCdBurningAvailableForTests();
-});
-
 describe("Add to CD", () => {
-  it.each(harnesses)("is hidden on the %s menu without the flag", (_, H) => {
-    setCdBurningAvailableForTests(false);
-    render(<H />);
-    openMenu();
-    expect(
-      screen.queryByRole("menuitem", { name: /to CD/ }),
-    ).not.toBeInTheDocument();
-  });
-
   it.each(harnesses)(
     "is hidden on the %s menu with no blank disc in a drive",
     (_, H) => {
-      setCdBurningAvailableForTests(true);
       insert("audio");
       render(<H />);
       openMenu();
@@ -140,7 +122,6 @@ describe("Add to CD", () => {
   );
 
   it("is hidden while a disc burns", () => {
-    setCdBurningAvailableForTests(true);
     useCdBurnStore.setState({ burn: burnState() });
     render(<TrackHarness />);
     openMenu();
@@ -150,7 +131,6 @@ describe("Add to CD", () => {
   });
 
   it("adds a track as a group of its own", () => {
-    setCdBurningAvailableForTests(true);
     render(<TrackHarness />);
     openMenu();
     fireEvent.click(screen.getByRole("menuitem", { name: "Add to CD" }));
@@ -159,7 +139,6 @@ describe("Add to CD", () => {
   });
 
   it("comes after Add to Playlist on the track menu", () => {
-    setCdBurningAvailableForTests(true);
     render(<TrackHarness />);
     openMenu();
     const names = screen
@@ -171,7 +150,6 @@ describe("Add to CD", () => {
   });
 
   it("adds an album whole, as one group", () => {
-    setCdBurningAvailableForTests(true);
     render(<AlbumHarness />);
     openMenu();
     fireEvent.click(screen.getByRole("menuitem", { name: "Add to CD" }));
@@ -185,7 +163,6 @@ describe("Add to CD", () => {
   });
 
   it("adds a playlist whole, in playlist order", () => {
-    setCdBurningAvailableForTests(true);
     render(<PlaylistHarness />);
     openMenu();
     fireEvent.click(screen.getByRole("menuitem", { name: "Add to CD" }));

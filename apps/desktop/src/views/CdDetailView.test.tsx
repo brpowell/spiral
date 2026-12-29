@@ -1,7 +1,6 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { burnState } from "@/lib/cd/cdBurnTestState";
-import { useCdBurningAvailable } from "@/store/useCdBurningAvailableStore";
 import { useCdBurnStore } from "@/store/useCdBurnStore";
 import { useCdStore } from "@/store/useCdStore";
 import { useNavigationStore } from "@/store/useNavigationStore";
@@ -17,10 +16,6 @@ vi.mock("@/lib/tauri", async (original) => ({
 vi.mock("@/lib/cd/cdArt", async (original) => ({
   ...(await original<object>()),
   ensureCdHeroArtValid: vi.fn(async () => true),
-}));
-vi.mock("@/store/useCdBurningAvailableStore", async (original) => ({
-  ...(await original<object>()),
-  useCdBurningAvailable: vi.fn(() => true),
 }));
 vi.mock("@/components/cd/CdBurnTrackList/CdBurnTrackList", () => ({
   CdBurnTrackList: ({ burn }: { burn?: { status: string } | null }) => (
@@ -43,21 +38,15 @@ function show(state: CdDiscState) {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  vi.mocked(useCdBurningAvailable).mockReturnValue(true);
   useCdBurnStore.setState(useCdBurnStore.getInitialState());
 });
 
 const alert = () => screen.queryByText(/isn't a usable audio CD/);
 
 describe("CdDetailView", () => {
-  it.each([
-    ["written", true],
-    ["notWritable", true],
-    ["written", false],
-  ] as const)(
-    "offers only to eject a %s disc (burning on: %s)",
-    (state, burning) => {
-      vi.mocked(useCdBurningAvailable).mockReturnValue(burning);
+  it.each([["written"], ["notWritable"]] as const)(
+    "offers only to eject a %s disc",
+    (state) => {
       show(state);
       expect(alert()).toBeInTheDocument();
       expect(screen.queryByTestId("burn-list")).toBeNull();

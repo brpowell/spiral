@@ -39,7 +39,7 @@ Convert-to-MP3 statically links LAME 3.100 via the vendored `mp3lame-sys` crate;
 
 ```bash
 cd src-tauri
-SPIRAL_ENABLE_CD_BURNING=1 cargo run --features dev-bins --bin cd_burn -- check --drive disk6
+cargo run --features dev-bins --bin cd_burn -- check --drive disk6
 ```
 
 To try burning in the app on Windows, follow [the Windows burn test](cd-burning-windows.md).

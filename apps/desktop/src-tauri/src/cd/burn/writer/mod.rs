@@ -33,12 +33,11 @@ use std::sync::atomic::AtomicBool;
 use serde::Serialize;
 
 use crate::cd::burn::audio::layout::DiscLayout;
-use crate::cd::gate::cd_burning_available;
 
 use capabilities::DriveReport;
 use clock::{Clock, SystemClock};
 use connection::DriveConnection;
-use error::{BurnError, BurnErrorCode};
+use error::BurnError;
 use events::{BurnEvent, BurnPhase, Downgrade};
 use mode::BurnMode;
 use session::Session;
@@ -98,16 +97,6 @@ pub fn burn(
     cancel: &AtomicBool,
     events: &mut dyn FnMut(BurnEvent),
 ) -> Result<BurnOutcome, BurnError> {
-    if !cd_burning_available() {
-        let clock = SystemClock::new();
-        let mut session = Session::new(connection, &clock, events, cancel, false);
-        let error = session.error(
-            BurnErrorCode::Unavailable,
-            "This version of Spiral can't burn CDs.",
-        );
-        session.emit(BurnEvent::Error(error.clone()));
-        return Err(error);
-    }
     burn_with_clock(
         connection,
         plan,

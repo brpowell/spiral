@@ -39,7 +39,6 @@ use crate::activity_log::{self, LogLevel};
 use crate::cd::cd_text_encode::{
     encode_cd_text, CdTextAlbum, CdTextChange, CdTextTrack, EncodedCdText,
 };
-use crate::cd::gate::cd_burning_available;
 use crate::cd::types::{CdDisc, CdDiscState};
 use awake::KeepAwake;
 use burner::{Burned, Burner, SystemBurner};
@@ -301,17 +300,7 @@ fn burner_for(drive_id: &str) -> Box<dyn Burner> {
 
 /// What a burn on this drive would be. Changes nothing.
 pub fn check(drive_id: &str) -> Result<BurnerCheck, BurnError> {
-    if !cd_burning_available() {
-        return Err(unavailable());
-    }
     BurnerCheck::new(&burner_for(drive_id).check(drive_id)?)
-}
-
-fn unavailable() -> BurnError {
-    early_failure(
-        BurnErrorCode::Unavailable,
-        "This version of Spiral can't burn CDs.",
-    )
 }
 
 /// What has to be changed or left out to write this text on a disc.
@@ -321,9 +310,6 @@ pub fn preview_text(text: &DiscText) -> Result<Vec<CdTextChange>, String> {
 
 /// Starts a burn, unless one is running.
 pub fn start(app: AppHandle, request: BurnRequest) -> Result<BurnState, BurnError> {
-    if !cd_burning_available() {
-        return Err(unavailable());
-    }
     let mut current = lock(&CURRENT);
     if current
         .as_ref()

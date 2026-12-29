@@ -8,7 +8,7 @@ use super::capabilities::DiscReport;
 use super::clock::Clock;
 use super::commands as mmc;
 use super::connection::{CommandError, DataPhase, SenseData};
-use super::error::RetryHint;
+use super::error::{BurnErrorCode, RetryHint};
 use super::events::{DowngradeReason, DroppedFeature};
 use super::fake::{FakeConfig, FakeDrive, Fault, LOST_STREAM};
 use super::source::AUDIO_SECTOR_BYTES;
@@ -1292,23 +1292,4 @@ fn a_plan_that_doesnt_match_its_audio_is_refused() {
     let lose = |plan: &mut BurnPlan| plan.pcm_path = Path::new("/nowhere.pcm").to_path_buf();
     let burned = burn_changed(FakeConfig::default(), BurnOptions::default(), lose);
     assert_eq!(burned.error().code, BurnErrorCode::Source);
-}
-
-#[test]
-fn the_public_entry_point_is_behind_the_flag() {
-    if cd_burning_available() {
-        return;
-    }
-    let fixture = Fixture::new();
-    let mut drive = FakeDrive::new(FakeConfig::default());
-    let error = burn(
-        &mut drive,
-        &fixture.plan,
-        &BurnOptions::default(),
-        &AtomicBool::new(false),
-        &mut |_| {},
-    )
-    .unwrap_err();
-    assert_eq!(error.code, BurnErrorCode::Unavailable);
-    assert!(drive.opcodes.is_empty());
 }

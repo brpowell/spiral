@@ -1776,11 +1776,6 @@ export const LIBRARY_HOST_DEVICES_EVENT = "library-host://devices";
  * Whether this build ships Settings › Devices. When false, every other
  * devices command rejects with `{ kind: "disabled" }`.
  */
-/** Whether this build ships CD burning (`SPIRAL_ENABLE_CD_BURNING`). */
-export async function getCdBurningAvailable(): Promise<boolean> {
-  return invoke<boolean>("get_cd_burning_available");
-}
-
 /** What a burn on this drive would be. Rejects with a `CdBurnError`. */
 export async function checkCdBurner(driveId: string): Promise<CdBurnerCheck> {
   return invoke<CdBurnerCheck>("check_cd_burner", { driveId });

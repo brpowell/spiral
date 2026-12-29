@@ -20,13 +20,6 @@ pub(crate) struct DiscTocTrack {
     duration_seconds: f64,
 }
 
-/// Whether this build ships CD burning ([`crate::cd::gate`]). The frontend
-/// hides everything about burning when it's false.
-#[tauri::command]
-pub fn get_cd_burning_available() -> bool {
-    crate::cd::gate::cd_burning_available()
-}
-
 /// What a burn on this drive and its blank disc would be: see [`job`].
 #[tauri::command]
 pub async fn check_cd_burner(drive_id: String) -> Result<job::BurnerCheck, BurnError> {

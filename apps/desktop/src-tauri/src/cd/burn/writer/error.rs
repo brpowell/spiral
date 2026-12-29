@@ -8,7 +8,11 @@ use super::events::BurnPhase;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum BurnErrorCode {
-    /// This build doesn't ship CD burning.
+    /// Spiral can't burn on this platform.
+    #[cfg_attr(
+        any(target_os = "macos", target_os = "windows", target_os = "linux"),
+        allow(dead_code)
+    )]
     Unavailable,
     /// The plan contradicts itself: a bug or a changed temp file, not the drive.
     InvalidPlan,

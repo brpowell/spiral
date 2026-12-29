@@ -21,7 +21,6 @@ use super::session::{
 use super::sg_io;
 use crate::cd::burn::drive::query_drive;
 use crate::cd::burn::writer::connection::DataPhase;
-use crate::cd::gate::cd_burning_available;
 use crate::cd::types::{CdDisc, CdDiscCdText, CdDiscState, CdDrive};
 
 const DISC_READ_ATTEMPTS: u32 = 4;
@@ -529,7 +528,7 @@ pub fn get_disc_info(drive_id: &str) -> Result<Option<CdDisc>, String> {
     };
 
     let mut disc = super::disc::build_disc(&drive_id, &contents);
-    if disc.state == CdDiscState::Blank && cd_burning_available() {
+    if disc.state == CdDiscState::Blank {
         disc.write_capabilities = with_drive_lock(|| query_drive(&drive_id))?
             .map_err(|err| eprintln!("cd: can't tell what {drive_id} can write: {err}"))
             .ok()

@@ -1,12 +1,12 @@
 # Testing CD burning on Windows
 
-The Windows drive code was written without a Windows burner at hand. Until this list has been worked through on a real drive, treat burning there as unproven.
+A real burn has worked on Windows. Work through the rest of this list on a real drive too, above all the interrupted burns in steps 2 to 5.
 
 ## Get a build
 
-Installers leave burning off. Run the **Test build** workflow from the Actions tab: pick the branch, tick **Windows x64** (or ARM64) and **CD burning**, and untick the rest. Install the `.exe` from the artifact; it is unsigned, so SmartScreen warns about it.
+Run the **Test build** workflow from the Actions tab: pick the branch, tick **Windows x64** (or ARM64) and untick the other platforms. Install the `.exe` from the artifact; it is unsigned, so SmartScreen warns about it.
 
-A debug build from source (`npm run tauri dev`) has burning on already.
+A debug build from source (`npm run tauri dev`) works too.
 
 Before starting Spiral, have it log every command it sends to the drive:
 
