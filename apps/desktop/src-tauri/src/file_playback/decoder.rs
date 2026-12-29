@@ -61,7 +61,8 @@ enum Backend {
         sample_rate: u32,
         pending: VecDeque<f32>,
         pcm_scratch: Vec<f32>,
-        packets_seen: u32,
+        /// Frames of encoder run-up at the start, which Symphonia only states for Ogg.
+        pre_skip: u64,
     },
     /// Interleaved f32 from the native WAVE reader (ID3-safe).
     PcmBuffer {
@@ -264,7 +265,7 @@ impl StreamingDecoder {
                 sample_rate: 48_000,
                 pending: VecDeque::new(),
                 pcm_scratch: vec![0.0; OPUS_PCM_BUFFER_SAMPLES],
-                packets_seen: 0,
+                pre_skip: u64::from(codec_params.delay.unwrap_or(0)),
             }
         } else {
             let decoder = symphonia::default::get_codecs()
@@ -459,14 +460,9 @@ impl StreamingDecoder {
 
         match &mut self.backend {
             Backend::Symphonia { decoder, .. } => decoder.reset(),
-            Backend::Opus {
-                decoder,
-                packets_seen,
-                ..
-            } => {
+            Backend::Opus { decoder, .. } => {
                 **decoder = OpusDecoder::new(sample_rate, channels)
                     .map_err(|err| format!("Failed to reset Opus decoder: {err}"))?;
-                *packets_seen = 0;
             }
             Backend::PcmBuffer { .. } => {}
         }
@@ -636,7 +632,7 @@ impl StreamingDecoder {
                 channels,
                 pending,
                 pcm_scratch,
-                packets_seen,
+                pre_skip,
                 ..
             } => loop {
                 let packet = match format.next_packet() {
@@ -657,13 +653,13 @@ impl StreamingDecoder {
                     continue;
                 }
 
-                *packets_seen += 1;
-                if *packets_seen <= 2 {
-                    count(&packet, true);
-                    continue;
+                if packet.trim_start() > 0 {
+                    // It does the trimming itself.
+                    *pre_skip = 0;
                 }
-
-                let trim_start = packet.trim_start() as usize;
+                // By position, so that it also holds after a seek.
+                let run_up = pre_skip.saturating_sub(packet.ts());
+                let trim_start = (packet.trim_start() as usize).max(run_up as usize);
                 let trim_end = packet.trim_end() as usize;
 
                 let frame_samples = match decoder.decode_float(packet.buf(), pcm_scratch, false) {
@@ -947,12 +943,13 @@ mod tests {
         assert!(delay > 0, "OpusHead should expose pre-skip");
 
         let mut source = StreamingDecoder::open(&path).expect("open opus");
-        // Read a short prefix — full drain of the tiny fixture can hit opus-decoder
-        // edge cases unrelated to trim.
-        let mut samples = 0u64;
-        while samples < 4_800 && source.next_sample().is_some() {
-            samples += 1;
-        }
-        assert!(samples > 0);
+        assert_eq!(source.channels(), 2);
+        // Two seconds, not a packet less: the headers never get here as packets.
+        let samples = std::iter::from_fn(|| source.next_sample()).count();
+        assert_eq!(samples, 2 * 96_000);
+
+        source.seek_seconds(0.0).unwrap();
+        let again = std::iter::from_fn(|| source.next_sample()).count();
+        assert_eq!(again, 2 * 96_000);
     }
 }
