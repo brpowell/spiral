@@ -637,12 +637,12 @@ fn a_file_spiral_may_not_open_is_refused_by_number() {
         if Path::new(path) == refused {
             Err("Not allowed".to_string())
         } else {
-            Ok(PathBuf::from("/checked").join(path.trim_start_matches('/')))
+            Ok(Path::new("checked").join(Path::new(path).file_name().unwrap()))
         }
     })
     .unwrap_err();
     assert_eq!(error.code, BurnErrorCode::TrackUnreadable);
     assert_eq!(error.track.map(usize::from), Some(count));
     // What was checked is what gets opened.
-    assert!(request.groups[0][0].path.starts_with("/checked"));
+    assert!(request.groups[0][0].path.starts_with("checked"));
 }
