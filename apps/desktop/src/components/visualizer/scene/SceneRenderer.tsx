@@ -32,7 +32,6 @@ import type {
 import {
   buildVizFrame,
   isSafeVizEntry,
-  type VizRendererEngine,
 } from "@/components/visualizer/vizRendererApi";
 import { resolveLayerTransform } from "./resolveLayerTransform";
 import type { LayoutRect, VizScene, VizSceneLayer } from "./types";
@@ -71,14 +70,6 @@ function binsFromSample(
   if (scratch.length !== sampled.length) scratch.length = sampled.length;
   for (let i = 0; i < sampled.length; i++) scratch[i] = sampled[i] ?? 0;
   return scratch;
-}
-
-function layerSandboxEngine(
-  kind: VizSceneLayer["kind"],
-): VizRendererEngine | null {
-  if (kind === "canvas") return "canvas2d";
-  if (kind === "webgl") return "webgl";
-  return null;
 }
 
 export interface SceneRendererProps extends VisualizerRendererProps {
@@ -136,7 +127,7 @@ function VizSceneLayerView({
   const restartPolicyRef = useRef(new VizRestartPolicy());
   const dpr = context.size.dpr || window.devicePixelRatio || 1;
   const sizeReady = rect.w > 0 && rect.h > 0;
-  const sandboxEngine = layerSandboxEngine(layer.kind);
+  const sandboxed = layer.kind === "webgl";
   const onFirstFrameRef = useRef(onFirstFrame);
   onFirstFrameRef.current = onFirstFrame;
   const subscribeFrame = useContext(VizFrameSubscription);
@@ -160,7 +151,7 @@ function VizSceneLayerView({
         el.style.opacity = String(transformNow.opacity);
         el.style.transform = `translate(${transformNow.translateX}px, ${transformNow.translateY}px) scale(${transformNow.scale}) rotate(${transformNow.rotation}deg)`;
       }
-      if (!sandboxEngine) return;
+      if (!sandboxed) return;
       const sandbox = sandboxRef.current;
       const box = rectRef.current;
       if (!sandbox?.ready || box.w <= 0 || box.h <= 0) return;
@@ -176,7 +167,7 @@ function VizSceneLayerView({
         }),
       );
     });
-  }, [sandboxEngine, subscribeFrame]);
+  }, [sandboxed, subscribeFrame]);
 
   const style = useMemo((): CSSProperties => {
     const base: CSSProperties = {
@@ -194,7 +185,7 @@ function VizSceneLayerView({
   }, [layer.blend, rect, transform]);
 
   useEffect(() => {
-    if (!sandboxEngine) return;
+    if (!sandboxed) return;
     if (!sizeReady) return;
     if (!isSafeVizEntry(layer.entry)) {
       console.error(
@@ -218,7 +209,6 @@ function VizSceneLayerView({
       canvas,
       visualizerId,
       entry,
-      engine: sandboxEngine,
       width: rect.w,
       height: rect.h,
       dpr,
@@ -279,7 +269,7 @@ function VizSceneLayerView({
     // sandboxGeneration remounts after fatal terminate (watchdog / context loss).
     // eslint-disable-next-line react-hooks/exhaustive-deps -- boot once per layer entry when sized
   }, [
-    sandboxEngine,
+    sandboxed,
     layer.kind,
     layer.entry,
     visualizerId,
@@ -288,14 +278,14 @@ function VizSceneLayerView({
   ]);
 
   useEffect(() => {
-    if (!sandboxEngine) return;
+    if (!sandboxed) return;
     const sandbox = sandboxRef.current;
     if (!sandbox?.ready || !sizeReady) return;
     sandbox.resize(rect.w, rect.h, dpr);
-  }, [sandboxEngine, rect.w, rect.h, dpr, sizeReady, sandboxEpoch]);
+  }, [sandboxed, rect.w, rect.h, dpr, sizeReady, sandboxEpoch]);
 
   const postSandboxFrame = useCallback(() => {
-    if (!sandboxEngine) return;
+    if (!sandboxed) return;
     const sandbox = sandboxRef.current;
     if (!sandbox?.ready || !sizeReady) return;
 
@@ -314,7 +304,7 @@ function VizSceneLayerView({
     // layout effect re-posts a frame; the body reads sandboxRef, not the epoch.
     // eslint-disable-next-line react-hooks/exhaustive-deps -- epoch triggers re-post
   }, [
-    sandboxEngine,
+    sandboxed,
     context,
     deltaMs,
     drawState,
@@ -327,23 +317,15 @@ function VizSceneLayerView({
   ]);
 
   useLayoutEffect(() => {
-    if (sandboxEngine) {
+    if (sandboxed) {
       postSandboxFrame();
     }
-  }, [postSandboxFrame, sandboxEngine]);
+  }, [postSandboxFrame, sandboxed]);
 
-  if (sandboxEngine) {
+  if (sandboxed) {
     return (
       <div ref={rootRef} className="scene-layer" style={style}>
-        <canvas
-          ref={canvasRef}
-          className={
-            layer.kind === "webgl"
-              ? "scene-layer__webgl"
-              : "scene-layer__canvas"
-          }
-          aria-hidden
-        />
+        <canvas ref={canvasRef} className="scene-layer__webgl" aria-hidden />
       </div>
     );
   }

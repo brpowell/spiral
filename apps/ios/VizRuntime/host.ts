@@ -19,10 +19,9 @@ import {
   silentAudio,
   type VizFrame,
   type VizFrameAudio,
-  type VizRendererEngine,
 } from "@spiral/viz-runtime";
 
-type LayerKind = "canvas" | "webgl" | "image" | "video";
+type LayerKind = "webgl" | "image" | "video";
 
 /** One layer as the app sends it, already checked by `visualizer_layers`. */
 interface LayerSpec {
@@ -74,24 +73,6 @@ function report(status: Status): void {
   handlers?.vizStatus?.postMessage(status);
 }
 
-/**
- * WebKit on iOS rasterizes 2D canvas on the CPU, so every pixel costs: 2 per
- * point takes a third less energy than the 2.5 the runtime allows (iPhone 16
- * Pro, Pulse). WebGL draws on the GPU and keeps the screen's ratio.
- */
-const CANVAS_MAX_DPR = 2;
-
-function layerDpr(engine: VizRendererEngine, screenDpr: number): number {
-  return engine === "canvas2d"
-    ? Math.min(screenDpr, CANVAS_MAX_DPR)
-    : screenDpr;
-}
-
-const ENGINES: Record<string, VizRendererEngine> = {
-  canvas: "canvas2d",
-  webgl: "webgl",
-};
-
 class ScriptLayer {
   private renderer: SandboxedVizRenderer | null = null;
   private abort: AbortController | null = null;
@@ -103,7 +84,6 @@ class ScriptLayer {
     private readonly index: number,
     private readonly canvas: HTMLCanvasElement,
     private readonly visualizerId: string,
-    private readonly engine: VizRendererEngine,
     private readonly source: string,
   ) {}
 
@@ -116,7 +96,6 @@ class ScriptLayer {
       visualizerId: this.visualizerId,
       entry: `layer-${this.index}.js`,
       loadSource: async () => this.source,
-      engine: this.engine,
       width: box.width,
       height: box.height,
       dpr: this.dpr,
@@ -155,7 +134,7 @@ class ScriptLayer {
   }
 
   get dpr(): number {
-    return layerDpr(this.engine, devicePixelRatio);
+    return devicePixelRatio;
   }
 
   post(frame: VizFrame): void {
@@ -216,15 +195,13 @@ function start(spec: SceneSpec): void {
     const box = document.createElement("div");
     placeLayer(box, layer);
     root.append(box);
-    const engine = ENGINES[layer.kind];
-    if (engine && typeof layer.source === "string") {
+    if (layer.kind === "webgl" && typeof layer.source === "string") {
       const canvas = document.createElement("canvas");
       box.append(canvas);
       const script = new ScriptLayer(
         index,
         canvas,
         spec.visualizerId,
-        engine,
         layer.source,
       );
       layers.push(script);

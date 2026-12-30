@@ -1,14 +1,12 @@
 /**
- * Bars VizRenderer — pack-shipped canvas module.
+ * Bars VizRenderer — pack-shipped WebGL module.
  * Solid album-colored columns. Levels come from the same meter as Pixels:
- * musical bands, a running loudness ceiling, and a beat onset.
- * Contract: export create() → { render(ctx, frame) }
+ * musical bands, a running loudness ceiling, and a beat onset. They are
+ * measured on the CPU; one full-screen shader draws the backdrop and bars.
+ * Contract: export create({ canvas }) → { render(frame), resize, dispose }
  */
 
 const BAR_COUNT = 32;
-const MIRROR = false;
-const GLOW = 0;
-const ORIENTATION = "horizontal";
 
 /** Seconds for one rise to travel across the bars. */
 const IDLE_POP_PERIOD = 3.4;
@@ -48,44 +46,77 @@ const BAR_FALL_PER_SEC = 1.8;
 const PRESENCE_IN_MS = 280;
 const PRESENCE_OUT_MS = 640;
 
-function lerpColor(a, b, t) {
-  const parse = (hex) => {
-    const h = hex.replace("#", "");
-    return [
-      parseInt(h.slice(0, 2), 16),
-      parseInt(h.slice(2, 4), 16),
-      parseInt(h.slice(4, 6), 16),
-    ];
-  };
-  const [r1, g1, b1] = parse(a);
-  const [r2, g2, b2] = parse(b);
-  const r = Math.round(r1 + (r2 - r1) * t);
-  const g = Math.round(g1 + (g2 - g1) * t);
-  const bl = Math.round(b1 + (b2 - b1) * t);
-  return `rgb(${r}, ${g}, ${bl})`;
+const MAX_STOPS = 8;
+const FALLBACK = [0x88 / 255, 0x88 / 255, 0x88 / 255];
+
+const VERTEX = `#version 300 es
+in vec2 aPos;
+void main() { gl_Position = vec4(aPos, 0.0, 1.0); }
+`;
+
+const FRAGMENT = `#version 300 es
+precision highp float;
+precision highp int;
+uniform vec2 uSize;   // CSS px
+uniform vec2 uPixels; // backing-store px
+uniform vec3 uWash[${MAX_STOPS}];
+uniform int uWashCount;
+uniform vec3 uPaint[${MAX_STOPS}];
+uniform int uPaintCount;
+uniform float uLevels[${BAR_COUNT}];
+uniform float uAlpha;
+uniform int uDraw; // 0: backdrop only
+out vec4 outColor;
+
+vec3 ramp(vec3 stops[${MAX_STOPS}], int count, float t) {
+  if (count <= 1) return stops[0];
+  float f = clamp(t, 0.0, 1.0) * float(count - 1);
+  int i = min(int(floor(f)), count - 2);
+  return mix(stops[i], stops[i + 1], f - float(i));
 }
 
-function paletteColorAt(colors, index, count) {
-  if (!colors || colors.length === 0) return "#888888";
-  if (count <= 1) return colors[0];
-  const t = index / (count - 1);
-  const colorIndex = t * (colors.length - 1);
-  const idx = Math.floor(colorIndex);
-  const frac = colorIndex - idx;
-  const c1 = colors[idx] ?? colors[0];
-  const c2 = colors[Math.min(idx + 1, colors.length - 1)] ?? c1;
-  return lerpColor(c1, c2, frac);
+// Black, a faint wash of the palette, deepest at the bottom.
+vec3 backdrop(vec2 uv) {
+  if (uWashCount == 0) return vec3(0.0);
+  return ramp(uWash, uWashCount, uv.x) * 0.26 * (1.0 - 0.6 * (1.0 - uv.y));
 }
 
-function applyGlow(ctx, glow, color) {
-  if (glow <= 0) return;
-  ctx.shadowBlur = glow * 24;
-  ctx.shadowColor = color;
+void main() {
+  vec2 px = vec2(gl_FragCoord.x, uPixels.y - gl_FragCoord.y);
+  vec3 color = backdrop(px / uPixels);
+  if (uDraw == 1) {
+    vec2 scale = uPixels / uSize;
+    float slot = uSize.x / float(${BAR_COUNT});
+    float gap = max(1.0, slot * 0.18);
+    int bar = clamp(int(px.x / (slot * scale.x)), 0, ${BAR_COUNT - 1});
+    // Coverage of this pixel by the bar, so edges between pixels stay soft.
+    float left = (float(bar) * slot + gap * 0.5) * scale.x;
+    float right = left + (slot - gap) * scale.x;
+    float top = uPixels.y - uLevels[bar] * 0.92 * uPixels.y;
+    float across = clamp(min(px.x + 0.5, right) - max(px.x - 0.5, left), 0.0, 1.0);
+    float along = clamp(px.y + 0.5 - top, 0.0, 1.0);
+    vec3 paint = ramp(uPaint, uPaintCount, float(bar) / float(${BAR_COUNT - 1}));
+    color = mix(color, paint, across * along * uAlpha);
+  }
+  outColor = vec4(color, 1.0);
+}
+`;
+
+/** "#rgb", "#rrggbb", "rgb()" or "rgba()" to 0..1, or null. */
+function parseColor(text) {
+  if (typeof text !== "string") return null;
+  const s = text.trim();
+  let m = /^#([0-9a-f]{3})$/i.exec(s);
+  if (m) return [...m[1]].map((c) => parseInt(c + c, 16) / 255);
+  m = /^#([0-9a-f]{6})([0-9a-f]{2})?$/i.exec(s);
+  if (m) return [0, 2, 4].map((i) => parseInt(m[1].slice(i, i + 2), 16) / 255);
+  m = /^rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)/i.exec(s);
+  if (m) return [m[1], m[2], m[3]].map((v) => Math.min(255, Number(v)) / 255);
+  return null;
 }
 
-function clearGlow(ctx) {
-  ctx.shadowBlur = 0;
-  ctx.shadowColor = "transparent";
+function stopsOf(colors) {
+  return (colors || []).map(parseColor).filter(Boolean).slice(0, MAX_STOPS);
 }
 
 /** A soft rise that travels across the row, with a quieter one opposite it. */
@@ -133,7 +164,7 @@ function createMeter() {
   let average = [];
   let level = [];
   let ceiling = 0;
-  /** False until this bar count has seen a frame, so the first one is not a hit. */
+  /** False until this bar count has seen a non-silent frame, so the first one is not a hit. */
   let primed = false;
 
   function configure(nextBinCount, nextColumns) {
@@ -168,6 +199,9 @@ function createMeter() {
     }
 
     if (!primed) {
+      // Wait for real signal: priming on a silent frame seeds the onset
+      // average at zero, so the first audible frame reads as a huge hit.
+      if (frameMax === 0) return level;
       ceiling = Math.max(frameMax, DYNAMIC_WINDOW);
       const floor = ceiling - DYNAMIC_WINDOW;
       for (let i = 0; i < columns; i++) {
@@ -202,12 +236,87 @@ function createMeter() {
   };
 }
 
-export function create() {
+/**
+ * A full-screen pass: one triangle that covers the canvas. Every uniform is
+ * looked up by name into `u`.
+ */
+function createPass(gl, fragment) {
+  const compile = (type, source) => {
+    const shader = gl.createShader(type);
+    gl.shaderSource(shader, source);
+    gl.compileShader(shader);
+    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS) && !gl.isContextLost()) {
+      throw new Error("bars shader: " + gl.getShaderInfoLog(shader));
+    }
+    return shader;
+  };
+  const program = gl.createProgram();
+  const vs = compile(gl.VERTEX_SHADER, VERTEX);
+  const fs = compile(gl.FRAGMENT_SHADER, fragment);
+  gl.attachShader(program, vs);
+  gl.attachShader(program, fs);
+  gl.linkProgram(program);
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS) && !gl.isContextLost()) {
+    throw new Error("bars program: " + gl.getProgramInfoLog(program));
+  }
+  gl.useProgram(program);
+
+  const u = {};
+  const uniforms = gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS) ?? 0;
+  for (let i = 0; i < uniforms; i++) {
+    const name = gl.getActiveUniform(program, i).name;
+    u[name.replace("[0]", "")] = gl.getUniformLocation(program, name);
+  }
+
+  const buffer = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+  const vao = gl.createVertexArray();
+  gl.bindVertexArray(vao);
+  const aPos = gl.getAttribLocation(program, "aPos");
+  gl.enableVertexAttribArray(aPos);
+  gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
+
+  const stops = new Float32Array(MAX_STOPS * 3);
+  return {
+    u,
+    setStops(location, countLocation, colors) {
+      colors.forEach((c, i) => stops.set(c, i * 3));
+      gl.uniform3fv(location, stops);
+      gl.uniform1i(countLocation, colors.length);
+    },
+    draw() {
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    },
+    dispose() {
+      gl.deleteBuffer(buffer);
+      gl.deleteVertexArray(vao);
+      gl.deleteProgram(program);
+      gl.deleteShader(vs);
+      gl.deleteShader(fs);
+    },
+  };
+}
+
+export function create({ canvas }) {
+  const gl = canvas.getContext("webgl2", {
+    alpha: false,
+    antialias: false,
+    depth: false,
+    stencil: false,
+    // Needed so transferToImageBitmap captures the frame in the sandbox worker.
+    preserveDrawingBuffer: true,
+  });
+  if (!gl) throw new Error("bars needs WebGL 2");
+  const pass = createPass(gl, FRAGMENT);
+  const { u } = pass;
+
   let idlePhase = 0;
   /** -1 until the first frame, so a still snapshot starts in the right pose. */
   let presence = -1;
   /** Last live column heights, held while playback settles into the resting rises. */
-  let liveHold = [];
+  let liveHold = new Array(BAR_COUNT).fill(0);
+  const levels = new Float32Array(BAR_COUNT);
   const measure = createMeter();
 
   function stepPresence(playing, dt, reducedMotion) {
@@ -222,69 +331,52 @@ export function create() {
   }
 
   return {
-    render(ctx, frame) {
-      const barCount = BAR_COUNT;
-      const mirror = MIRROR;
-      const glow = GLOW * (0.35 + frame.audio.bassEnergy * 0.65);
-      const orientation = ORIENTATION;
-      const colors = frame.trackMetadata.artColors;
+    // The runtime sizes the canvas; each frame reads it.
+    resize() {},
+
+    render(frame) {
+      if (gl.isContextLost()) return;
       const { width, height } = frame.size;
       const dt = Math.max(0, Math.min(64, frame.time.deltaMs || 0));
-
-      ctx.clearRect(0, 0, width, height);
-
-      const drawBar = (index, magnitude, alpha = 1) => {
-        const color = paletteColorAt(colors, index, barCount);
-        applyGlow(ctx, glow, color);
-
-        if (orientation === "vertical") {
-          const barWidth = magnitude * width * 0.92;
-          const slotHeight = height / barCount;
-          const gap = Math.max(1, slotHeight * 0.18);
-          const drawHeight = slotHeight - gap;
-          const y = index * slotHeight + gap / 2;
-          const x = mirror ? (width - barWidth) / 2 : 0;
-          ctx.globalAlpha = alpha;
-          ctx.fillStyle = color;
-          ctx.fillRect(x, y, barWidth, drawHeight);
-        } else {
-          const barHeight = magnitude * height * 0.92;
-          const barWidth = width / barCount;
-          const gap = Math.max(1, barWidth * 0.18);
-          const drawWidth = barWidth - gap;
-          const x = index * barWidth + gap / 2;
-          const y = mirror ? (height - barHeight) / 2 : height - barHeight;
-          ctx.globalAlpha = alpha;
-          ctx.fillStyle = color;
-          ctx.fillRect(x, y, drawWidth, barHeight);
-        }
-
-        ctx.globalAlpha = 1;
-        clearGlow(ctx);
-      };
+      gl.viewport(0, 0, canvas.width, canvas.height);
+      gl.uniform2f(u.uSize, width, height);
+      gl.uniform2f(u.uPixels, canvas.width, canvas.height);
+      const colors = stopsOf(frame.trackMetadata.artColors);
+      const accent = stopsOf([frame.theme?.tokens?.["color-accent"]]);
+      pass.setStops(u.uWash, u.uWashCount, colors.length > 0 ? colors : accent);
 
       const playing =
         frame.audio.isPlaying && frame.audio.frequencies.length > 0;
-      if (frame.audio.isPlaying && !playing) return;
-
-      if (playing) {
-        liveHold = measure(frame.audio.frequencies, barCount, dt).slice();
-      } else if (liveHold.length !== barCount) {
-        liveHold = new Array(barCount).fill(0);
+      if (frame.audio.isPlaying && !playing) {
+        // Playing with nothing to read yet: the backdrop alone.
+        gl.uniform1i(u.uDraw, 0);
+        pass.draw();
+        return;
       }
 
+      if (playing) {
+        liveHold = measure(frame.audio.frequencies, BAR_COUNT, dt).slice();
+      }
       const amount = stepPresence(
         playing,
         dt,
         frame.flags.reducedMotion === true,
       );
       idlePhase += dt / 1000;
-      const alpha = 0.45 + 0.55 * amount;
-      for (let i = 0; i < barCount; i++) {
-        const idle = idlePopValue(idlePhase, i, barCount);
-        const level = (liveHold[i] ?? 0) * amount + idle * (1 - amount);
-        drawBar(i, level, alpha);
+      for (let i = 0; i < BAR_COUNT; i++) {
+        const idle = idlePopValue(idlePhase, i, BAR_COUNT);
+        levels[i] = liveHold[i] * amount + idle * (1 - amount);
       }
+
+      gl.uniform1i(u.uDraw, 1);
+      gl.uniform1fv(u.uLevels, levels);
+      gl.uniform1f(u.uAlpha, 0.45 + 0.55 * amount);
+      pass.setStops(u.uPaint, u.uPaintCount, colors.length > 0 ? colors : [FALLBACK]);
+      pass.draw();
+    },
+
+    dispose() {
+      pass.dispose();
     },
   };
 }

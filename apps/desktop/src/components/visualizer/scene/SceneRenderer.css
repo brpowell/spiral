@@ -12,7 +12,6 @@
 }
 
 .scene-layer__media,
-.scene-layer__canvas,
 .scene-layer__webgl {
   display: block;
   width: 100%;
@@ -20,7 +19,6 @@
   object-fit: cover;
 }
 
-.scene-layer__canvas,
 .scene-layer__webgl {
   background: transparent;
 }

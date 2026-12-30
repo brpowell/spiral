@@ -1,10 +1,10 @@
 /**
  * Host-side bridge: runs pack visualizer entry source in a dedicated worker
- * against an OffscreenCanvas (canvas2d or webgl), then blits returned
+ * against a WebGL OffscreenCanvas, then blits returned
  * ImageBitmaps onto the display canvas.
  */
 
-import type { VizFrame, VizRendererEngine } from "../frame";
+import type { VizFrame } from "../frame";
 import {
   splitVizTrack,
   type VizTrackImagePayload,
@@ -15,9 +15,6 @@ import {
   FRAME_BUDGET_MS,
   INIT_BUDGET_MS,
   MAX_FRAME_OVERRUNS,
-  WEBGL_FATAL_BUDGET_MS,
-  WEBGL_FRAME_BUDGET_MS,
-  WEBGL_INIT_BUDGET_MS,
   type HostToWorkerMessage,
   type WorkerToHostMessage,
 } from "./protocol";
@@ -108,7 +105,6 @@ export interface SandboxedVizRendererOptions {
    * two workers create WebGL contexts at once (see `queueWebglInit`).
    */
   serializeWebglInit?: boolean;
-  engine: VizRendererEngine;
   width: number;
   height: number;
   dpr: number;
@@ -172,16 +168,6 @@ export class SandboxedVizRenderer {
   private worker: Worker;
   private displayCtx: CanvasRenderingContext2D;
   private layerLabel: string;
-  private engine: VizRendererEngine;
-  private frameBudgetMs: number;
-  private fatalBudgetMs: number;
-  /**
-   * A WebGL sandbox's first frame may take as long as its init: a cold start
-   * compiles its shaders on the first draw, which took ~530 ms on an iPhone 16
-   * Pro, over the 500 ms fatal budget. Canvas 2d has no such cost and keeps its
-   * fatal budget.
-   */
-  private firstFrameBudgetMs: number;
   /** The largest backing store the host has asked for; returned bitmaps must fit. */
   private maxPixelWidth = 0;
   private maxPixelHeight = 0;
@@ -213,7 +199,6 @@ export class SandboxedVizRenderer {
     worker: Worker,
     displayCtx: CanvasRenderingContext2D,
     layerLabel: string,
-    engine: VizRendererEngine,
     onFirstFrame?: () => void,
     onTerminated?: (reason: string) => void,
     onFrame?: () => void,
@@ -221,16 +206,9 @@ export class SandboxedVizRenderer {
     this.worker = worker;
     this.displayCtx = displayCtx;
     this.layerLabel = layerLabel;
-    this.engine = engine;
     this.onFirstFrame = onFirstFrame ?? null;
     this.onFrame = onFrame ?? null;
     this.onTerminated = onTerminated ?? null;
-    this.frameBudgetMs =
-      engine === "webgl" ? WEBGL_FRAME_BUDGET_MS : FRAME_BUDGET_MS;
-    this.fatalBudgetMs =
-      engine === "webgl" ? WEBGL_FATAL_BUDGET_MS : FATAL_BUDGET_MS;
-    this.firstFrameBudgetMs =
-      engine === "webgl" ? WEBGL_INIT_BUDGET_MS : FATAL_BUDGET_MS;
     this.readyPromise = new Promise<void>((resolve, reject) => {
       this.resolveReady = resolve;
       this.rejectReady = reject;
@@ -243,10 +221,7 @@ export class SandboxedVizRenderer {
     this.worker.onerror = (event) => {
       this.terminate(cleanWorkerText(event.message || "worker error"));
     };
-    this.watchdogId = setInterval(
-      () => this.tickWatchdog(),
-      this.frameBudgetMs,
-    );
+    this.watchdogId = setInterval(() => this.tickWatchdog(), FRAME_BUDGET_MS);
   }
 
   static async create(
@@ -292,7 +267,6 @@ export class SandboxedVizRenderer {
       worker,
       displayCtx,
       layerLabel,
-      opts.engine,
       opts.onFirstFrame,
       opts.onTerminated,
       opts.onFrame,
@@ -304,8 +278,6 @@ export class SandboxedVizRenderer {
     };
     signal?.addEventListener("abort", onAbort, { once: true });
 
-    const initBudgetMs =
-      opts.engine === "webgl" ? WEBGL_INIT_BUDGET_MS : INIT_BUDGET_MS;
     let initTimeoutId: ReturnType<typeof setTimeout> | null = null;
 
     const runInit = async (): Promise<void> => {
@@ -316,7 +288,6 @@ export class SandboxedVizRenderer {
       const initMsg: HostToWorkerMessage = {
         type: "init",
         layerLabel,
-        engine: opts.engine,
         source,
         canvas: offscreen,
         width: size.width,
@@ -330,14 +301,14 @@ export class SandboxedVizRenderer {
         host.readyPromise,
         new Promise<never>((_, reject) => {
           initTimeoutId = setTimeout(() => {
-            reject(new Error(`init exceeded budget (${initBudgetMs}ms)`));
-          }, initBudgetMs);
+            reject(new Error(`init exceeded budget (${INIT_BUDGET_MS}ms)`));
+          }, INIT_BUDGET_MS);
         }),
       ]);
     };
 
     try {
-      if (opts.engine === "webgl" && opts.serializeWebglInit) {
+      if (opts.serializeWebglInit) {
         await queueWebglInit(runInit);
       } else {
         await runInit();
@@ -632,7 +603,7 @@ export class SandboxedVizRenderer {
         );
         return;
       }
-      if (elapsed > this.frameBudgetMs) {
+      if (elapsed > FRAME_BUDGET_MS) {
         this.overrunCount += 1;
         if (this.overrunCount >= MAX_FRAME_OVERRUNS) {
           this.terminate(
@@ -647,11 +618,13 @@ export class SandboxedVizRenderer {
     }
   }
 
-  /** The fatal budget for the frame in flight: init's for the first one. */
+  /**
+   * The fatal budget for the frame in flight. The first may take as long as
+   * init: a cold start compiles its shaders on the first draw, which took
+   * ~530 ms on an iPhone 16 Pro, over the 500 ms fatal budget.
+   */
   private currentFatalBudgetMs(): number {
-    return this.firstFrameNotified
-      ? this.fatalBudgetMs
-      : this.firstFrameBudgetMs;
+    return this.firstFrameNotified ? FATAL_BUDGET_MS : INIT_BUDGET_MS;
   }
 
   private tickWatchdog(): void {
@@ -666,9 +639,7 @@ export class SandboxedVizRenderer {
 
   private terminate(reason: string): void {
     if (this.disposed) return;
-    console.error(
-      `[viz-sandbox] terminating ${this.layerLabel} (${this.engine}): ${reason}`,
-    );
+    console.error(`[viz-sandbox] terminating ${this.layerLabel}: ${reason}`);
     this.status = "terminated";
     const waiter = this.frameWaiter;
     this.frameWaiter = null;

@@ -46,7 +46,7 @@ struct VisualizerChoice: Equatable, Sendable {
         revision = slot.revision
         self.layers = try layers.map { layer in
             switch layer.kind {
-            case .canvas, .webgl:
+            case .webgl:
                 try Self.layer(layer, source: Self.readScript(layer.file), media: nil)
             case .image, .video:
                 try Self.layer(layer, source: nil, media: VizMedia(layer.file))

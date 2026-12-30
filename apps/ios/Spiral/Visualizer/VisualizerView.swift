@@ -141,8 +141,7 @@ final class VisualizerHostView: UIView {
     }
 
     /// 60 frames a second cost the visualizer about three times as much
-    /// energy as 30 (2D packs draw on the CPU, and the screen can't slow its
-    /// refresh), so it draws 60 only while the phone charges.
+    /// energy as 30 (the screen can't slow its refresh), so it draws 60 only while the phone charges.
     nonisolated static func frameRate(lowPower: Bool, charging: Bool) -> CAFrameRateRange {
         lowPower || !charging
             ? CAFrameRateRange(minimum: 30, maximum: 30, preferred: 30)

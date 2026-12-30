@@ -62,7 +62,7 @@ describe("vizMediaLayerUrl", () => {
     ).toBeNull();
     expect(
       vizMediaLayerUrl("/packs/demo", {
-        kind: "canvas",
+        kind: "webgl",
         asset: "assets/bg.png",
       }),
     ).toBeNull();

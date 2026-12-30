@@ -21,11 +21,11 @@ Draw modules may still soften motion via `flags.reducedMotion` on the host conte
 | --- | --- | --- | --- |
 | **Visualizer** | `visualizers/` | `viz.json` | Product composition: a VizScene (`children`) |
 | **VizScene** | (inside viz.json) | `children` | Layer list |
-| **Draw module** | same visualizer folder | `entry` JS (e.g. `index.js`) | Draw one canvas or webgl layer from a `VizFrame` |
+| **Draw module** | same visualizer folder | `entry` JS (e.g. `index.js`) | Draw one webgl layer from a `VizFrame` |
 
 Effective visualizer ids are fully qualified: `publisherId.packId.visualizer.contributionId` (e.g. `spiral.visualizer.wave`).
 
-Canvas and webgl layers name a relative `entry` script in the visualizer folder (e.g. `"entry": "index.js"`). Layer `kind` selects the backend (`canvas` → canvas2d, `webgl` → webgl). Tunables live as constants inside the entry script — `viz.json` does not pass a params bag.
+Webgl layers name a relative `entry` script in the visualizer folder (e.g. `"entry": "index.js"`). The other kinds are `image` and `video`, which name an `asset`. Tunables live as constants inside the entry script — `viz.json` does not pass a params bag.
 
 ## VisualizerContext (per frame)
 
@@ -64,7 +64,7 @@ Built via `src/components/visualizer/context.ts` from player store, theme, album
 
 ## Draw-module author API
 
-The sandbox and the frame types live in the shared runtime, `libs/viz-runtime` (imported as `@spiral/viz-runtime`), which the iOS app runs too; paths below under `sandbox/` are in it. The host builds a normalized `VizFrame` each tick (`vizRendererApi.ts`) and loads source via `read_viz_layer_source` (visualizer id + entry), passed to the sandbox as its `loadSource`. Both engines run in the same **Worker + OffscreenCanvas** sandbox (`sandbox/SandboxedVizRenderer.ts`): entry source is parsed as an ES module and rejected if it has any `import`/`export … from`, `import()`, `import.meta`, or references to `eval`, `Function`, `importScripts`, `Worker`, `SharedWorker`, `createObjectURL` or `WebAssembly` (`sandbox/vizSourceGuard.ts`, checked on the host and again in the worker), network and code-loading APIs are stubbed in the worker, frames are transferable, and a frame-budget watchdog can terminate stuck workers. Init also has a hard timeout (2s canvas2d / 5s webgl); if `ready` never arrives the host terminates the worker. Effect cleanup aborts in-flight init so a hung `create()` cannot leak a thread. The worker returns an `ImageBitmap` for the host to blit. A WebGL sandbox's first frame gets the init budget rather than the fatal frame budget, since a cold WebGL start compiles shaders on its first draw; canvas 2d keeps the fatal budget. When the host receives a fatal terminate (watchdog, context loss, budget overrun), it recreates the sandbox automatically after a delay that doubles each time, from 0.5 s up to 30 s (`restartPolicy.ts`). A layer gives up after three failures in a row, which only 10 s of frames reaching the screen clears, and after ten restarts in all, so a pack that fails slowly or draws a while and then throws cannot loop forever.
+The sandbox and the frame types live in the shared runtime, `libs/viz-runtime` (imported as `@spiral/viz-runtime`), which the iOS app runs too; paths below under `sandbox/` are in it. The host builds a normalized `VizFrame` each tick (`vizRendererApi.ts`) and loads source via `read_viz_layer_source` (visualizer id + entry), passed to the sandbox as its `loadSource`. They run in a **Worker + OffscreenCanvas** sandbox (`sandbox/SandboxedVizRenderer.ts`): entry source is parsed as an ES module and rejected if it has any `import`/`export … from`, `import()`, `import.meta`, or references to `eval`, `Function`, `importScripts`, `Worker`, `SharedWorker`, `createObjectURL` or `WebAssembly` (`sandbox/vizSourceGuard.ts`, checked on the host and again in the worker), network and code-loading APIs are stubbed in the worker, frames are transferable, and a frame-budget watchdog can terminate stuck workers. Init also has a hard timeout (5s); if `ready` never arrives the host terminates the worker. Effect cleanup aborts in-flight init so a hung `create()` cannot leak a thread. The worker returns an `ImageBitmap` for the host to blit. The first frame gets the init budget rather than the fatal frame budget, since a cold WebGL start compiles shaders on its first draw. When the host receives a fatal terminate (watchdog, context loss, budget overrun), it recreates the sandbox automatically after a delay that doubles each time, from 0.5 s up to 30 s (`restartPolicy.ts`). A layer gives up after three failures in a row, which only 10 s of frames reaching the screen clears, and after ten restarts in all, so a pack that fails slowly or draws a while and then throws cannot loop forever.
 
 **Resource budgets** (`sandbox/resourceBudgets.ts`): CSS/DPR viewport is clamped so the backing store stays ≤ 2560×1440 and ≤ ~3.7MP; oversized audio transfers, pack-grown canvases, returned bitmaps, or entry source (>512KB) terminate the worker. Soft/hard frame-time budgets and consecutive overrun kills remain as before.
 
@@ -76,9 +76,9 @@ WebView **CSP** (`src-tauri/tauri.conf.json`) reinforces this for the page: prod
 
 Declarative **image/video** layers stay on the host DOM. Their `src` is built only from pack-relative `asset` (`assets/…`) after path checks — never from binds or track `filePath`. `track.artUrl` is an app-resolved cover URL for binds/drives only. Draw modules receive the cover as `frame.trackMetadata.art`, not that URL.
 
-### canvas (`kind: "canvas"` → canvas2d)
+### webgl (`kind: "webgl"`)
 
-`create() → { render(ctx, frame) }`
+`create({ canvas, THREE }) → { render(frame), resize?, dispose? }`
 
 `frame` is one draw tick. Field notes live on the types in `libs/viz-runtime/src/frame.ts` and `track.ts`; the shape is:
 
@@ -130,15 +130,11 @@ interface VizFrameTrack {
 }
 ```
 
-Covers and portraits are already decoded. Pass them to `ctx.drawImage`. Read them from the current frame; they stay valid only while that same image is still showing. Draw modules cannot fetch images themselves.
+Covers and portraits are already decoded. Upload them as textures (`gl.texImage2D`, or a THREE texture). Read them from the current frame; they stay valid only while that same image is still showing. Draw modules cannot fetch images themselves.
 
-### webgl (`kind: "webgl"`)
+The host injects the app’s bundled `three` — packs must not import or vendor three.js. To draw text or other 2D art, draw it to a scratch `OffscreenCanvas` (not `document`) and upload that as a texture. There is no 2D canvas layer: WebKit draws those on the CPU, which costs far more energy on phones.
 
-`create({ canvas, THREE }) → { render(frame), resize?, dispose? }`
-
-The host injects the app’s bundled `three` — packs must not import or vendor three.js. Prefer `OffscreenCanvas` (not `document`) for scratch textures.
-
-Every built-in visualizer is WebGL; `spiral.visualizer.bars` (`entry`: `index.js`) is the simplest to read. Prefer WebGL for new packs: WebKit draws 2D canvas on the CPU, which costs more energy.
+Every built-in visualizer is WebGL; `spiral.visualizer.bars` (`entry`: `index.js`) is the simplest to read.
 
 ## Bind paths
 
@@ -188,7 +184,7 @@ Subscribers use `useVisualizerFrameRef()` in the skin webview. Layer drawing mer
 
 - Visualizer: [`viz-v1.schema.json`](https://raw.githubusercontent.com/brpowell/spiral/main/libs/spk-format/schemas/viz-v1.schema.json)
 
-Canvas and webgl `entry` fields must be a relative `.js` filename in the visualizer folder (e.g. `index.js`). Asset paths and layout are validated on load.
+Webgl `entry` fields must be a relative `.js` filename in the visualizer folder (e.g. `index.js`). Asset paths and layout are validated on load.
 
 ## Install paths
 

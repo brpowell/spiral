@@ -1,8 +1,6 @@
 /**
- * Dedicated worker for pack visualizer draw modules (canvas2d + webgl).
- *
- * canvas2d: create() → render(ctx, frame)
- * webgl:    create({ canvas, THREE }) → render(frame)
+ * Dedicated worker for pack visualizer draw modules:
+ * create({ canvas, THREE }) → render(frame).
  *
  * Draws to a transferred OffscreenCanvas, then returns an ImageBitmap each
  * frame for the host to blit onto the display canvas.
@@ -16,11 +14,8 @@
 import * as THREE from "three";
 import type {
   VizFrame,
-  VizRendererEngine,
   VizRendererInstance,
   VizRendererModule,
-  VizWebGLRendererInstance,
-  VizWebGLRendererModule,
 } from "../frame";
 import {
   materializeVizTrack,
@@ -76,25 +71,11 @@ function post(msg: WorkerToHostMessage, transfer?: Transferable[]): void {
 const trackArt = new Map<string, ImageBitmap>();
 const trackPortraits = new Map<string, ImageBitmap>();
 
-let engine: VizRendererEngine | null = null;
-let canvas2dInstance: VizRendererInstance | null = null;
-let webglInstance: VizWebGLRendererInstance | null = null;
+let instance: VizRendererInstance | null = null;
 let canvas: OffscreenCanvas | null = null;
-let ctx2d: OffscreenCanvasRenderingContext2D | null = null;
 let lastSize = clampVizRenderSize(1, 1, 1);
 
-function applyCanvas2dSize(width: number, height: number, dpr: number): void {
-  if (!canvas || !ctx2d) return;
-  const size = clampVizRenderSize(width, height, dpr);
-  lastSize = size;
-  if (canvas.width !== size.pixelWidth || canvas.height !== size.pixelHeight) {
-    canvas.width = size.pixelWidth;
-    canvas.height = size.pixelHeight;
-  }
-  ctx2d.setTransform(size.dpr, 0, 0, size.dpr, 0, 0);
-}
-
-function applyWebglSize(width: number, height: number, dpr: number): void {
+function applySize(width: number, height: number, dpr: number): void {
   if (!canvas) return;
   const size = clampVizRenderSize(width, height, dpr);
   lastSize = size;
@@ -102,7 +83,7 @@ function applyWebglSize(width: number, height: number, dpr: number): void {
     canvas.width = size.pixelWidth;
     canvas.height = size.pixelHeight;
   }
-  webglInstance?.resize?.(size.width, size.height, size.dpr);
+  instance?.resize?.(size.width, size.height, size.dpr);
 }
 
 /** transferToImageBitmap() resets the canvas to 0×0 — restore before the next draw. */
@@ -114,11 +95,7 @@ function ensureBackingStore(): void {
   ) {
     canvas.width = lastSize.pixelWidth;
     canvas.height = lastSize.pixelHeight;
-    if (engine === "canvas2d" && ctx2d) {
-      ctx2d.setTransform(lastSize.dpr, 0, 0, lastSize.dpr, 0, 0);
-    } else if (engine === "webgl") {
-      webglInstance?.resize?.(lastSize.width, lastSize.height, lastSize.dpr);
-    }
+    instance?.resize?.(lastSize.width, lastSize.height, lastSize.dpr);
   }
 }
 
@@ -131,7 +108,6 @@ async function handleInit(
   assertVizRendererSourceAllowed(msg.source);
   assertRendererSourceWithinBudget(msg.source);
 
-  engine = msg.engine;
   canvas = msg.canvas;
 
   const blob = new Blob([msg.source], { type: "text/javascript" });
@@ -141,31 +117,15 @@ async function handleInit(
   // mint blob URLs either.
   sealBlobUrlApi();
   try {
-    if (msg.engine === "canvas2d") {
-      ctx2d = canvas.getContext("2d");
-      if (!ctx2d) {
-        throw new Error("OffscreenCanvas 2d context unavailable");
-      }
-      applyCanvas2dSize(msg.width, msg.height, msg.dpr);
+    applySize(msg.width, msg.height, msg.dpr);
 
-      const mod = (await import(/* @vite-ignore */ url)) as VizRendererModule;
-      if (typeof mod.create !== "function") {
-        throw new Error(`${msg.layerLabel} must export a create() factory`);
-      }
-      canvas2dInstance = mod.create();
-    } else {
-      applyWebglSize(msg.width, msg.height, msg.dpr);
-
-      const mod = (await import(
-        /* @vite-ignore */ url
-      )) as VizWebGLRendererModule;
-      if (typeof mod.create !== "function") {
-        throw new Error(`${msg.layerLabel} must export a create() factory`);
-      }
-      webglInstance = mod.create({ canvas, THREE });
-      webglInstance.resize?.(lastSize.width, lastSize.height, lastSize.dpr);
-      canvas.addEventListener("webglcontextlost", handleContextLost);
+    const mod = (await import(/* @vite-ignore */ url)) as VizRendererModule;
+    if (typeof mod.create !== "function") {
+      throw new Error(`${msg.layerLabel} must export a create() factory`);
     }
+    instance = mod.create({ canvas, THREE });
+    instance.resize?.(lastSize.width, lastSize.height, lastSize.dpr);
+    canvas.addEventListener("webglcontextlost", handleContextLost);
     assertCanvasWithinBudget(canvas);
   } finally {
     revoke(url);
@@ -177,12 +137,8 @@ async function handleInit(
 function handleResize(
   msg: Extract<HostToWorkerMessage, { type: "resize" }>,
 ): void {
-  if (engine === "canvas2d") {
-    applyCanvas2dSize(msg.width, msg.height, msg.dpr);
-    return;
-  }
-  if (engine === "webgl" && webglInstance) {
-    applyWebglSize(msg.width, msg.height, msg.dpr);
+  if (instance) {
+    applySize(msg.width, msg.height, msg.dpr);
   }
 }
 
@@ -285,19 +241,10 @@ function handleFrame(
 
   const frame = authorFrame(msg.frame);
 
-  if (engine === "canvas2d") {
-    if (!ctx2d || !canvas2dInstance) {
-      throw new Error("canvas2d renderer not initialized");
-    }
-    canvas2dInstance.render(ctx2d, frame);
-  } else if (engine === "webgl") {
-    if (!webglInstance) {
-      throw new Error("webgl renderer not initialized");
-    }
-    webglInstance.render(frame);
-  } else {
-    throw new Error("renderer engine not set");
+  if (!instance) {
+    throw new Error("renderer not initialized");
   }
+  instance.render(frame);
 
   assertCanvasWithinBudget(canvas);
 
@@ -324,21 +271,13 @@ function releaseWebglContext(): void {
 
 function handleDispose(): void {
   try {
-    canvas2dInstance?.dispose?.();
+    instance?.dispose?.();
   } catch {
     // ignore
   }
-  try {
-    webglInstance?.dispose?.();
-  } catch {
-    // ignore
-  }
-  if (engine === "webgl") releaseWebglContext();
-  canvas2dInstance = null;
-  webglInstance = null;
-  ctx2d = null;
+  releaseWebglContext();
+  instance = null;
   canvas = null;
-  engine = null;
   retainVizImages(trackArt, new Set());
   retainVizImages(trackPortraits, new Set());
   nativeClose();
