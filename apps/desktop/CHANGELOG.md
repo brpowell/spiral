@@ -1,5 +1,33 @@
 # Changelog
 
+## [1.3.0](https://github.com/brpowell/spiral/compare/desktop-v1.2.0...desktop-v1.3.0) (2026-12-30)
+
+
+### Features
+
+* **desktop:** add artwork registry and sync genre settings ([#192](https://github.com/brpowell/spiral/issues/192)) ([419ad83](https://github.com/brpowell/spiral/commit/419ad839797443917bc5f4340e705594f2aa8500))
+* **desktop:** add library id and change log ([#190](https://github.com/brpowell/spiral/issues/190)) ([97d483a](https://github.com/brpowell/spiral/commit/97d483a47d1302914861ffecedbd64ee41beb1f6))
+* **desktop:** burn audio CDs ([#286](https://github.com/brpowell/spiral/issues/286)) ([305a5bd](https://github.com/brpowell/spiral/commit/305a5bd1ce757015f394b2dc84a9d73f6478d2b0))
+* **desktop:** draw every built-in visualizer with WebGL ([#291](https://github.com/brpowell/spiral/issues/291)) ([6d002ee](https://github.com/brpowell/spiral/commit/6d002ee473436f493d6a290c252c149f600e8436))
+* **desktop:** remove the canvas visualizer layer type ([#292](https://github.com/brpowell/spiral/issues/292)) ([3827248](https://github.com/brpowell/spiral/commit/382724893d9d5c253433ff674febd974f0c3ee97))
+* lay host/client foundation ([#269](https://github.com/brpowell/spiral/issues/269)) ([418c843](https://github.com/brpowell/spiral/commit/418c843b50961ed678e0694a4e3d553a3bf4fcfe))
+* **sync:** add sync protocol and host HTTP API libraries ([#199](https://github.com/brpowell/spiral/issues/199)) ([f4abfb6](https://github.com/brpowell/spiral/commit/f4abfb638b5d4d2eac2bcec95aff1f4167474f2f))
+
+
+### Bug Fixes
+
+* **desktop:** find tracks in folders whose name ends in a dot on Windows ([#284](https://github.com/brpowell/spiral/issues/284)) ([5faedc9](https://github.com/brpowell/spiral/commit/5faedc9f7e3c2a48cf4adb1071e2736322d0855c))
+* **desktop:** keep the scroll position when clicking a track ([#287](https://github.com/brpowell/spiral/issues/287)) ([ddc76f5](https://github.com/brpowell/spiral/commit/ddc76f54586bfa14ff258c5cff846d8938cee12e))
+* **desktop:** keep the seek bar in sync after a track changes in the background ([#290](https://github.com/brpowell/spiral/issues/290)) ([dcab528](https://github.com/brpowell/spiral/commit/dcab5288021abb451c6d238a56dfefcf84f04d4c))
+* **desktop:** make tsc --noEmit pass and run typecheck in CI ([#218](https://github.com/brpowell/spiral/issues/218)) ([f1f14e0](https://github.com/brpowell/spiral/commit/f1f14e0de0f8a597284d44023bfb328e0f3ecb5f))
+* **desktop:** make white skin map colors clickable and import more WMS sliders ([#201](https://github.com/brpowell/spiral/issues/201)) ([d769be4](https://github.com/brpowell/spiral/commit/d769be446d791fda8f5f020079fa047111ee00cb))
+* **desktop:** show file size right after importing a track ([#288](https://github.com/brpowell/spiral/issues/288)) ([83cda14](https://github.com/brpowell/spiral/commit/83cda145804449dcab88e72fd89546434494b3ee))
+* **desktop:** split comma-separated artists when the album artist matches ([#289](https://github.com/brpowell/spiral/issues/289)) ([b3292dc](https://github.com/brpowell/spiral/commit/b3292dca16e1052cdbc3a802a3d07ffa29dc39f5))
+* **desktop:** stage NOTICE from the right folder in git worktrees ([#196](https://github.com/brpowell/spiral/issues/196)) ([028f48e](https://github.com/brpowell/spiral/commit/028f48e58f49c17983b013be17ccc85fbd4ed0c0))
+* **desktop:** update skin view toggle tooltips when a view closes ([#200](https://github.com/brpowell/spiral/issues/200)) ([ef134ae](https://github.com/brpowell/spiral/commit/ef134ae0df42bdabc6cd3fc89c90a41c1f609218))
+* patch npm and Rust security advisories ([#219](https://github.com/brpowell/spiral/issues/219)) ([1078c0b](https://github.com/brpowell/spiral/commit/1078c0bc5c9b6aa6b1f7f52cce9d9ec28059f67a))
+* patch npm security advisories and harden workflows ([#283](https://github.com/brpowell/spiral/issues/283)) ([b39ab80](https://github.com/brpowell/spiral/commit/b39ab804249263cd1d5a2955c3ce1bc208544282))
+
 ## [1.2.0](https://github.com/brpowell/spiral/compare/desktop-v1.1.0...desktop-v1.2.0) (2026-11-20)
 
 
