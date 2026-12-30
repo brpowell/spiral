@@ -77,7 +77,7 @@ struct VisualizerChoice: Equatable, Sendable {
         let layers = source.map { source in
             [
                 Layer(
-                    kind: .canvas, x: 0, y: 0, width: 1, height: 1, opacity: 1, scale: 1, translateX: 0,
+                    kind: .webgl, x: 0, y: 0, width: 1, height: 1, opacity: 1, scale: 1, translateX: 0,
                     translateY: 0, rotation: 0, blend: nil, loops: true, source: source, media: nil)
             ]
         }

@@ -1,14 +1,12 @@
 /**
- * Pixels VizRenderer — stereo-style block meter.
+ * Pixels VizRenderer — stereo-style block meter, pack-shipped WebGL module.
  * Album palette runs bottom to top, stacked blocks over faint unlit cells,
- * and a peak block that holds, then drops under gravity.
- * Contract: export create() → { render(ctx, frame) }
+ * and a peak block that holds, then drops under gravity. Levels and peaks are
+ * stepped on the CPU; one full-screen shader draws the backdrop and blocks.
+ * Contract: export create({ canvas }) → { render(frame), resize, dispose }
  */
 
 const BAR_COUNT = 32;
-const MIRROR = false;
-const GLOW = 0;
-const ORIENTATION = "horizontal";
 
 // Phase per second (0.00032 per frame at 60 fps). Time-based so the idle wave
 // keeps its speed when the frame rate varies with viewport size.
@@ -52,72 +50,84 @@ const PEAK_HOLD_MS = 400;
 const PEAK_GRAVITY = 3.2;
 const UNLIT_ALPHA = 0.08;
 
-function lerpColor(a, b, t) {
-  const parse = (hex) => {
-    const h = hex.replace("#", "");
-    return [
-      parseInt(h.slice(0, 2), 16),
-      parseInt(h.slice(2, 4), 16),
-      parseInt(h.slice(4, 6), 16),
-    ];
-  };
-  const [r1, g1, b1] = parse(a);
-  const [r2, g2, b2] = parse(b);
-  const r = Math.round(r1 + (r2 - r1) * t);
-  const g = Math.round(g1 + (g2 - g1) * t);
-  const bl = Math.round(b1 + (b2 - b1) * t);
-  return `rgb(${r}, ${g}, ${bl})`;
+const GRID_ROWS_SHORT = 8;
+const GRID_FINE_AFTER = 360;
+const MAX_ROWS = 28;
+
+const MAX_STOPS = 8;
+const FALLBACK = [0x88 / 255, 0x88 / 255, 0x88 / 255];
+
+const VERTEX = `#version 300 es
+in vec2 aPos;
+void main() { gl_Position = vec4(aPos, 0.0, 1.0); }
+`;
+
+const FRAGMENT = `#version 300 es
+precision highp float;
+precision highp int;
+uniform vec2 uSize;   // CSS px
+uniform vec2 uPixels; // backing-store px
+uniform vec3 uWash[${MAX_STOPS}];
+uniform int uWashCount;
+uniform vec3 uPaint[${MAX_STOPS}];
+uniform int uPaintCount;
+uniform ivec2 uGrid;               // columns, rows
+uniform ivec2 uStack[${BAR_COUNT}]; // per column: lit blocks, peak block (or -1)
+uniform float uAlpha;
+uniform int uDraw; // 0: backdrop only
+out vec4 outColor;
+
+vec3 ramp(vec3 stops[${MAX_STOPS}], int count, float t) {
+  if (count <= 1) return stops[0];
+  float f = clamp(t, 0.0, 1.0) * float(count - 1);
+  int i = min(int(floor(f)), count - 2);
+  return mix(stops[i], stops[i + 1], f - float(i));
 }
 
-function paletteColorAt(colors, index, count) {
-  if (!colors || colors.length === 0) return "#888888";
-  if (count <= 1) return colors[0];
-  const t = index / (count - 1);
-  const colorIndex = t * (colors.length - 1);
-  const idx = Math.floor(colorIndex);
-  const frac = colorIndex - idx;
-  const c1 = colors[idx] ?? colors[0];
-  const c2 = colors[Math.min(idx + 1, colors.length - 1)] ?? c1;
-  return lerpColor(c1, c2, frac);
+// Black, a faint wash of the palette, deepest at the bottom.
+vec3 backdrop(vec2 uv) {
+  if (uWashCount == 0) return vec3(0.0);
+  return ramp(uWash, uWashCount, uv.x) * 0.26 * (1.0 - 0.6 * (1.0 - uv.y));
 }
 
-/** Black stage with a faint album-palette tint (theme accent when there's no art), deepest at the bottom. */
-function paintBackdrop(ctx, width, height, accent, colors) {
-  ctx.save();
-  ctx.globalAlpha = 1;
-  ctx.shadowBlur = 0;
-  ctx.fillStyle = "#000000";
-  ctx.fillRect(0, 0, width, height);
-  const stops = colors && colors.length > 0 ? colors : accent ? [accent] : [];
-  if (stops.length > 0) {
-    // A faint wash of the album palette across the canvas, deepening toward
-    // the bottom.
-    const wash = ctx.createLinearGradient(0, 0, width, 0);
-    stops.forEach((color, i) => {
-      wash.addColorStop(stops.length === 1 ? 0 : i / (stops.length - 1), color);
-    });
-    ctx.globalAlpha = 0.26;
-    ctx.fillStyle = wash;
-    ctx.fillRect(0, 0, width, height);
-    const fade = ctx.createLinearGradient(0, 0, 0, height);
-    fade.addColorStop(0, "rgba(0, 0, 0, 0.6)");
-    fade.addColorStop(1, "rgba(0, 0, 0, 0)");
-    ctx.globalAlpha = 1;
-    ctx.fillStyle = fade;
-    ctx.fillRect(0, 0, width, height);
+void main() {
+  vec2 px = vec2(gl_FragCoord.x, uPixels.y - gl_FragCoord.y);
+  vec3 color = backdrop(px / uPixels);
+  if (uDraw == 1) {
+    // Up from the bottom left, in CSS px.
+    vec2 p = vec2(px.x, uPixels.y - px.y) * (uSize / uPixels);
+    vec2 cell = uSize / vec2(uGrid);
+    ivec2 at = clamp(ivec2(p / cell), ivec2(0), uGrid - 1);
+    vec2 block = cell - max(vec2(1.0), cell * 0.2);
+    float radius = min(1.5, min(block.x, block.y) * 0.22);
+    vec2 q = abs(p - (vec2(at) + 0.5) * cell) - block * 0.5 + radius;
+    float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;
+    float cover = clamp(0.5 - d * uPixels.y / uSize.y, 0.0, 1.0);
+
+    ivec2 stack = uStack[at.x];
+    float alpha = at.y < stack.x || at.y == stack.y ? uAlpha : float(${UNLIT_ALPHA});
+    vec3 paint = ramp(uPaint, uPaintCount, float(at.y) / float(uGrid.y - 1));
+    color = mix(color, paint, cover * alpha);
   }
-  ctx.restore();
+  outColor = vec4(color, 1.0);
+}
+`;
+
+/** "#rgb", "#rrggbb", "rgb()" or "rgba()" to 0..1, or null. */
+function parseColor(text) {
+  if (typeof text !== "string") return null;
+  const s = text.trim();
+  let m = /^#([0-9a-f]{3})$/i.exec(s);
+  if (m) return [...m[1]].map((c) => parseInt(c + c, 16) / 255);
+  m = /^#([0-9a-f]{6})([0-9a-f]{2})?$/i.exec(s);
+  if (m) return [0, 2, 4].map((i) => parseInt(m[1].slice(i, i + 2), 16) / 255);
+  m = /^rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)/i.exec(s);
+  if (m) return [m[1], m[2], m[3]].map((v) => Math.min(255, Number(v)) / 255);
+  return null;
 }
 
-function applyGlow(ctx, glow, color) {
-  if (glow <= 0) return;
-  ctx.shadowBlur = glow * 24;
-  ctx.shadowColor = color;
-}
-
-function clearGlow(ctx) {
-  ctx.shadowBlur = 0;
-  ctx.shadowColor = "transparent";
+function stopsOf(colors) {
+  return (colors || []).map(parseColor).filter(Boolean).slice(0, MAX_STOPS);
 }
 
 function idleWaveValue(phase, index, count) {
@@ -242,76 +252,99 @@ function litRows(level, rows) {
  * share one row count, so the same shape gets the same grid even when the
  * pixel size differs. Taller surfaces step up so an expanded view stays fine.
  */
-const GRID_ROWS_SHORT = 8;
-const GRID_FINE_AFTER = 360;
-
-function blockGrid(width, height, orientation, requestedColumns) {
-  const vertical = orientation === "vertical";
-  const along = vertical ? height : width;
-  const across = vertical ? width : height;
-  const aspect = along / Math.max(across, 1);
+function blockGrid(width, height) {
   const rows =
-    across < GRID_FINE_AFTER
+    height < GRID_FINE_AFTER
       ? GRID_ROWS_SHORT
-      : Math.min(28, Math.round(across / 18));
+      : Math.min(MAX_ROWS, Math.round(height / 18));
   const columns = Math.max(
     8,
-    Math.min(requestedColumns, Math.round(rows * aspect)),
+    Math.min(BAR_COUNT, Math.round((rows * width) / Math.max(height, 1))),
   );
   return { columns, rows };
 }
 
-function fillBlock(ctx, x, y, w, h) {
-  if (w <= 0 || h <= 0) return;
-  const radius = Math.min(1.5, w * 0.22, h * 0.22);
-  ctx.beginPath();
-  ctx.roundRect(x, y, w, h, radius);
-  ctx.fill();
-}
-
-function stackPainter(ctx, { column, columns, rows, width, height, orientation, mirror }) {
-  const vertical = orientation === "vertical";
-  const cellAlong = (vertical ? height : width) / columns;
-  const cellAcross = (vertical ? width : height) / rows;
-  const gapAlong = Math.max(1, cellAlong * 0.2);
-  const gapAcross = Math.max(1, cellAcross * 0.2);
-  const blockAlong = cellAlong - gapAlong;
-  const blockAcross = cellAcross - gapAcross;
-  const origin = column * cellAlong + gapAlong / 2;
-
-  return (step) => {
-    if (vertical) {
-      const y = origin;
-      if (mirror) {
-        const mid = width / 2;
-        const reach = (step + 1) * cellAcross - gapAcross / 2;
-        fillBlock(ctx, mid - reach, y, blockAcross, blockAlong);
-        fillBlock(ctx, mid + step * cellAcross + gapAcross / 2, y, blockAcross, blockAlong);
-        return;
-      }
-      fillBlock(ctx, step * cellAcross + gapAcross / 2, y, blockAcross, blockAlong);
-      return;
+/**
+ * A full-screen pass: one triangle that covers the canvas. Every uniform is
+ * looked up by name into `u`.
+ */
+function createPass(gl, fragment) {
+  const compile = (type, source) => {
+    const shader = gl.createShader(type);
+    gl.shaderSource(shader, source);
+    gl.compileShader(shader);
+    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS) && !gl.isContextLost()) {
+      throw new Error("pixels shader: " + gl.getShaderInfoLog(shader));
     }
+    return shader;
+  };
+  const program = gl.createProgram();
+  const vs = compile(gl.VERTEX_SHADER, VERTEX);
+  const fs = compile(gl.FRAGMENT_SHADER, fragment);
+  gl.attachShader(program, vs);
+  gl.attachShader(program, fs);
+  gl.linkProgram(program);
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS) && !gl.isContextLost()) {
+    throw new Error("pixels program: " + gl.getProgramInfoLog(program));
+  }
+  gl.useProgram(program);
 
-    const x = origin;
-    if (mirror) {
-      const mid = height / 2;
-      const reach = (step + 1) * cellAcross - gapAcross / 2;
-      fillBlock(ctx, x, mid - reach, blockAlong, blockAcross);
-      fillBlock(ctx, x, mid + step * cellAcross + gapAcross / 2, blockAlong, blockAcross);
-      return;
-    }
-    const y = height - (step + 1) * cellAcross + gapAcross / 2;
-    fillBlock(ctx, x, y, blockAlong, blockAcross);
+  const u = {};
+  const uniforms = gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS) ?? 0;
+  for (let i = 0; i < uniforms; i++) {
+    const name = gl.getActiveUniform(program, i).name;
+    u[name.replace("[0]", "")] = gl.getUniformLocation(program, name);
+  }
+
+  const buffer = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+  const vao = gl.createVertexArray();
+  gl.bindVertexArray(vao);
+  const aPos = gl.getAttribLocation(program, "aPos");
+  gl.enableVertexAttribArray(aPos);
+  gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
+
+  const stops = new Float32Array(MAX_STOPS * 3);
+  return {
+    u,
+    setStops(location, countLocation, colors) {
+      colors.forEach((c, i) => stops.set(c, i * 3));
+      gl.uniform3fv(location, stops);
+      gl.uniform1i(countLocation, colors.length);
+    },
+    draw() {
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    },
+    dispose() {
+      gl.deleteBuffer(buffer);
+      gl.deleteVertexArray(vao);
+      gl.deleteProgram(program);
+      gl.deleteShader(vs);
+      gl.deleteShader(fs);
+    },
   };
 }
 
-export function create() {
+export function create({ canvas }) {
+  const gl = canvas.getContext("webgl2", {
+    alpha: false,
+    antialias: false,
+    depth: false,
+    stencil: false,
+    // Needed so transferToImageBitmap captures the frame in the sandbox worker.
+    preserveDrawingBuffer: true,
+  });
+  if (!gl) throw new Error("pixels needs WebGL 2");
+  const pass = createPass(gl, FRAGMENT);
+  const { u } = pass;
+
   let idlePhase = 0;
   /** -1 until the first frame, so a still snapshot starts in the right pose. */
   let presence = -1;
   /** Last live column heights, held while playback settles into the resting wave. */
   let liveHold = [];
+  const stack = new Int32Array(BAR_COUNT * 2);
   const measure = createMeter();
 
   function stepPresence(playing, dt, reducedMotion) {
@@ -324,6 +357,7 @@ export function create() {
     presence += (target - presence) * (1 - Math.exp(-dt / ms));
     return presence;
   }
+
   /** @type {number[]} */
   let peaks = [];
   /** @type {number[]} */
@@ -356,28 +390,30 @@ export function create() {
   }
 
   return {
-    render(ctx, frame) {
-      const requested = BAR_COUNT;
-      const mirror = MIRROR;
-      const glow = GLOW * (0.35 + frame.audio.bassEnergy * 0.65);
-      const orientation = ORIENTATION;
-      const colors = frame.trackMetadata.artColors;
+    // The runtime sizes the canvas; each frame reads it.
+    resize() {},
+
+    render(frame) {
+      if (gl.isContextLost()) return;
       const { width, height } = frame.size;
       const dt = Math.max(0, Math.min(64, frame.time.deltaMs || 0));
-      const { columns, rows } = blockGrid(width, height, orientation, requested);
-
-      paintBackdrop(
-        ctx,
-        width,
-        height,
-        frame.theme?.tokens?.["color-accent"],
-        frame.trackMetadata.artColors,
-      );
+      const { columns, rows } = blockGrid(width, height);
+      gl.viewport(0, 0, canvas.width, canvas.height);
+      gl.uniform2f(u.uSize, width, height);
+      gl.uniform2f(u.uPixels, canvas.width, canvas.height);
+      const colors = stopsOf(frame.trackMetadata.artColors);
+      const accent = stopsOf([frame.theme?.tokens?.["color-accent"]]);
+      pass.setStops(u.uWash, u.uWashCount, colors.length > 0 ? colors : accent);
       syncPeaks(columns);
 
       const playing =
         frame.audio.isPlaying && frame.audio.frequencies.length > 0;
-      if (frame.audio.isPlaying && !playing) return;
+      if (frame.audio.isPlaying && !playing) {
+        // Playing with nothing to read yet: the backdrop alone.
+        gl.uniform1i(u.uDraw, 0);
+        pass.draw();
+        return;
+      }
 
       if (playing) {
         liveHold = measure(frame.audio.frequencies, columns, dt).slice();
@@ -393,40 +429,22 @@ export function create() {
         const idle = idleWaveValue(idlePhase, i, columns);
         levels[i] = (liveHold[i] ?? 0) * amount + idle * (1 - amount);
       }
-
       stepPeaks(levels, dt, reducedMotion);
-
-      const alpha = 0.45 + 0.55 * amount;
-      const steps = mirror ? Math.max(1, Math.floor(rows / 2)) : rows;
       for (let i = 0; i < columns; i++) {
-        const paint = stackPainter(ctx, {
-          column: i,
-          columns,
-          rows,
-          width,
-          height,
-          orientation,
-          mirror,
-        });
-        const lit = litRows(levels[i] ?? 0, steps);
-        const peakStep = litRows(peaks[i] ?? 0, steps) - 1;
-
-        const paintStep = (step, stepAlpha) => {
-          const color = paletteColorAt(colors, step, steps);
-          ctx.fillStyle = color;
-          ctx.globalAlpha = stepAlpha;
-          applyGlow(ctx, stepAlpha > UNLIT_ALPHA ? glow : 0, color);
-          paint(step);
-          clearGlow(ctx);
-        };
-
-        for (let step = lit; step < steps; step++) {
-          if (step !== peakStep) paintStep(step, UNLIT_ALPHA);
-        }
-        for (let step = 0; step < lit; step++) paintStep(step, alpha);
-        if (peakStep >= lit) paintStep(peakStep, alpha);
+        stack[i * 2] = litRows(levels[i], rows);
+        stack[i * 2 + 1] = litRows(peaks[i], rows) - 1;
       }
-      ctx.globalAlpha = 1;
+
+      gl.uniform1i(u.uDraw, 1);
+      gl.uniform2i(u.uGrid, columns, rows);
+      gl.uniform2iv(u.uStack, stack);
+      gl.uniform1f(u.uAlpha, 0.45 + 0.55 * amount);
+      pass.setStops(u.uPaint, u.uPaintCount, colors.length > 0 ? colors : [FALLBACK]);
+      pass.draw();
+    },
+
+    dispose() {
+      pass.dispose();
     },
   };
 }

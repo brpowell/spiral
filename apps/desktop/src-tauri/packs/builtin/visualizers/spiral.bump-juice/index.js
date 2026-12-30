@@ -1,14 +1,14 @@
 /**
- * Spectrum VizRenderer — pack-shipped canvas module.
+ * Bump Juice VizRenderer — pack-shipped WebGL module.
  * Filled album-palette spectrum. Levels come from the same meter as Bars:
- * musical bands, a running loudness ceiling, and a beat onset.
- * Contract: export create() → { render(ctx, frame) }
+ * musical bands, a running loudness ceiling, and a beat onset. The outline is
+ * shaped on the CPU; one full-screen shader draws the backdrop, glow, liquid
+ * and edge line from the curve's heights.
+ * Contract: export create({ canvas }) → { render(frame), resize, dispose }
  */
 
 const BAR_COUNT = 96;
-const MIRROR = false;
 const GLOW = 0.7;
-const ORIENTATION = "horizontal";
 
 const IDLE_WAVE_AMP = 0.34;
 const IDLE_WAVE_BASE = 0.07;
@@ -47,72 +47,155 @@ const PRESENCE_OUT_MS = 640;
 /** How many neighboring bands blend into each point of the outline. */
 const OUTLINE_RADIUS = 3;
 
-function lerpColor(a, b, t) {
-  const parse = (hex) => {
-    const h = hex.replace("#", "");
-    return [
-      parseInt(h.slice(0, 2), 16),
-      parseInt(h.slice(2, 4), 16),
-      parseInt(h.slice(4, 6), 16),
-    ];
-  };
-  const [r1, g1, b1] = parse(a);
-  const [r2, g2, b2] = parse(b);
-  const r = Math.round(r1 + (r2 - r1) * t);
-  const g = Math.round(g1 + (g2 - g1) * t);
-  const bl = Math.round(b1 + (b2 - b1) * t);
-  return `rgb(${r}, ${g}, ${bl})`;
+/** The outline is measured at every point and halfway between. */
+const SEGMENTS = (BAR_COUNT - 1) * 2;
+/** Canvas 2D: shadowBlur is in backing-store pixels and sigma is half of it. */
+const GLOW_SIGMA = (GLOW * 24) / 2;
+/** The edge line, in CSS pixels. */
+const LINE_WIDTH = 1;
+const LINE_ALPHA = 0.7;
+
+const MAX_STOPS = 8;
+const FALLBACK = [0x88 / 255, 0x88 / 255, 0x88 / 255];
+
+const VERTEX = `#version 300 es
+in vec2 aPos;
+void main() { gl_Position = vec4(aPos, 0.0, 1.0); }
+`;
+
+const FRAGMENT = `#version 300 es
+precision highp float;
+precision highp int;
+uniform vec2 uSize;   // CSS px
+uniform vec2 uPixels; // backing-store px
+uniform vec3 uWash[${MAX_STOPS}];
+uniform int uWashCount;
+uniform vec3 uPaint[${MAX_STOPS}]; // left, middle and right of the liquid
+uniform vec3 uGlowColor;
+uniform vec3 uLineColor;
+uniform highp sampler2D uCurve;  // height above the bottom, CSS px
+uniform highp sampler2D uBounds; // per segment: min and max of it within reach
+uniform float uLineWidth;
+uniform float uSigma;            // glow, CSS px
+uniform float uReach;            // CSS px past which line and glow are 0
+uniform int uReachSegments;
+uniform float uAlpha;
+uniform int uDraw; // 0: backdrop only
+out vec4 outColor;
+
+vec3 ramp(vec3 stops[${MAX_STOPS}], int count, float t) {
+  if (count <= 1) return stops[0];
+  float f = clamp(t, 0.0, 1.0) * float(count - 1);
+  int i = min(int(floor(f)), count - 2);
+  return mix(stops[i], stops[i + 1], f - float(i));
 }
 
-function paletteColorAt(colors, index, count) {
-  if (!colors || colors.length === 0) return "#888888";
-  if (count <= 1) return colors[0];
-  const t = index / (count - 1);
-  const colorIndex = t * (colors.length - 1);
-  const idx = Math.floor(colorIndex);
-  const frac = colorIndex - idx;
-  const c1 = colors[idx] ?? colors[0];
-  const c2 = colors[Math.min(idx + 1, colors.length - 1)] ?? c1;
-  return lerpColor(c1, c2, frac);
+// Black, a faint wash of the palette, deepest at the bottom.
+vec3 backdrop(vec2 uv) {
+  if (uWashCount == 0) return vec3(0.0);
+  return ramp(uWash, uWashCount, uv.x) * 0.26 * (1.0 - 0.6 * (1.0 - uv.y));
 }
 
-/** Black stage with a faint album-palette tint (theme accent when there's no art), deepest at the bottom. */
-function paintBackdrop(ctx, width, height, accent, colors) {
-  ctx.save();
-  ctx.globalAlpha = 1;
-  ctx.shadowBlur = 0;
-  ctx.fillStyle = "#000000";
-  ctx.fillRect(0, 0, width, height);
-  const stops = colors && colors.length > 0 ? colors : accent ? [accent] : [];
-  if (stops.length > 0) {
-    // A faint wash of the album palette across the canvas, deepening toward
-    // the bottom.
-    const wash = ctx.createLinearGradient(0, 0, width, 0);
-    stops.forEach((color, i) => {
-      wash.addColorStop(stops.length === 1 ? 0 : i / (stops.length - 1), color);
-    });
-    ctx.globalAlpha = 0.26;
-    ctx.fillStyle = wash;
-    ctx.fillRect(0, 0, width, height);
-    const fade = ctx.createLinearGradient(0, 0, 0, height);
-    fade.addColorStop(0, "rgba(0, 0, 0, 0.6)");
-    fade.addColorStop(1, "rgba(0, 0, 0, 0)");
-    ctx.globalAlpha = 1;
-    ctx.fillStyle = fade;
-    ctx.fillRect(0, 0, width, height);
+float erfApprox(float x) {
+  // Abramowitz and Stegun 7.1.26.
+  float s = sign(x);
+  x = abs(x);
+  float t = 1.0 / (1.0 + 0.3275911 * x);
+  float y = 1.0 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * exp(-x * x);
+  return s * y;
+}
+
+// How much of a Gaussian blur centred on x falls between a and b.
+float blurred(float x, float a, float b) {
+  float k = 1.0 / (uSigma * 1.41421356);
+  return 0.5 * (erfApprox((x - a) * k) - erfApprox((x - b) * k));
+}
+
+float segmentDistance(vec2 p, vec2 a, vec2 b) {
+  vec2 ab = b - a;
+  float h = clamp(dot(p - a, ab) / max(dot(ab, ab), 1e-6), 0.0, 1.0);
+  return length(p - a - ab * h);
+}
+
+float heightAt(int i) {
+  return texelFetch(uCurve, ivec2(i, 0), 0).x;
+}
+
+void main() {
+  vec2 px = vec2(gl_FragCoord.x, uPixels.y - gl_FragCoord.y);
+  float dpr = uPixels.x / uSize.x;
+  vec3 color = backdrop(px / uPixels);
+  if (uDraw == 0) {
+    outColor = vec4(color, 1.0);
+    return;
   }
-  ctx.restore();
+
+  // Up from the bottom left, in CSS px.
+  vec2 p = vec2(px.x, uPixels.y - px.y) * (uSize / uPixels);
+  float segmentWidth = uSize.x / float(${SEGMENTS});
+  int seg = clamp(int(p.x / segmentWidth), 0, ${SEGMENTS - 1});
+  float height = mix(heightAt(seg), heightAt(seg + 1), p.x / segmentWidth - float(seg));
+
+  vec2 bounds = texelFetch(uBounds, ivec2(seg, 0), 0).xy;
+  if (p.y > bounds.y + uReach) {
+    outColor = vec4(color, 1.0);
+    return;
+  }
+  // Distance to the surface. Far below it, the glow and liquid are full.
+  float d = uReach;
+  if (p.y > bounds.x - uReach) {
+    int first = max(seg - uReachSegments, 0);
+    int last = min(seg + uReachSegments + 1, ${SEGMENTS});
+    vec2 a = vec2(float(first) * segmentWidth, heightAt(first));
+    for (int i = first; i < last; i++) {
+      vec2 b = vec2(float(i + 1) * segmentWidth, heightAt(i + 1));
+      d = min(d, segmentDistance(p, a, b));
+      a = b;
+    }
+  }
+  float depth = p.y < height ? d : -d;
+
+  // The glow is the liquid's shadow: a blur of its shape, which stops at the
+  // sides and bottom of the canvas.
+  float glow = blurred(depth, 0.0, 1e4) * blurred(p.x, 0.0, uSize.x) * blurred(p.y, 0.0, 1e4);
+  color = mix(color, uGlowColor, glow * uAlpha);
+
+  float liquid = clamp(depth * dpr + 0.5, 0.0, 1.0);
+  color = mix(color, ramp(uPaint, 3, p.x / uSize.x), liquid * uAlpha);
+
+  // The line runs around the whole shape; half of it shows along the canvas.
+  float edge = d;
+  if (p.y < height) edge = min(edge, min(p.y, min(p.x, uSize.x - p.x)));
+  float line = clamp((uLineWidth * 0.5 - edge) * dpr + 0.5, 0.0, 1.0);
+  color = mix(color, uLineColor, line * float(${LINE_ALPHA}));
+  outColor = vec4(color, 1.0);
+}
+`;
+
+/** "#rgb", "#rrggbb", "rgb()" or "rgba()" to 0..1, or null. */
+function parseColor(text) {
+  if (typeof text !== "string") return null;
+  const s = text.trim();
+  let m = /^#([0-9a-f]{3})$/i.exec(s);
+  if (m) return [...m[1]].map((c) => parseInt(c + c, 16) / 255);
+  m = /^#([0-9a-f]{6})([0-9a-f]{2})?$/i.exec(s);
+  if (m) return [0, 2, 4].map((i) => parseInt(m[1].slice(i, i + 2), 16) / 255);
+  m = /^rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)/i.exec(s);
+  if (m) return [m[1], m[2], m[3]].map((v) => Math.min(255, Number(v)) / 255);
+  return null;
 }
 
-function applyGlow(ctx, glow, color) {
-  if (glow <= 0) return;
-  ctx.shadowBlur = glow * 24;
-  ctx.shadowColor = color;
+function stopsOf(colors) {
+  return (colors || []).map(parseColor).filter(Boolean).slice(0, MAX_STOPS);
 }
 
-function clearGlow(ctx) {
-  ctx.shadowBlur = 0;
-  ctx.shadowColor = "transparent";
+/** The palette as a ramp, read at `t` from 0 to 1. */
+function colorAt(stops, t) {
+  const at = Math.min(1, Math.max(0, t)) * (stops.length - 1);
+  const i = Math.floor(at);
+  const from = stops[i];
+  const to = stops[Math.min(i + 1, stops.length - 1)];
+  return from.map((c, k) => c + (to[k] - c) * (at - i));
 }
 
 /** A few swells drifting across the surface, so the resting juice keeps reshaping. */
@@ -256,33 +339,152 @@ function smoothOutline(values) {
   return out;
 }
 
-/** Round the corners of a polyline so the fill reads as a wave. */
-function curveThrough(ctx, points) {
-  const n = points.length;
-  if (n === 0) return;
-  ctx.lineTo(points[0].x, points[0].y);
-  for (let i = 1; i < n - 1; i++) {
-    const next = points[i + 1];
-    const midX = (points[i].x + next.x) / 2;
-    const midY = (points[i].y + next.y) / 2;
-    ctx.quadraticCurveTo(points[i].x, points[i].y, midX, midY);
+/**
+ * The rounded outline through `values`, at every point and halfway between:
+ * quadratics from midpoint to midpoint with the points as controls. The first
+ * one starts on the first point and the last half step is straight.
+ */
+function outlineCurve(values, scale, out) {
+  const n = values.length;
+  const v = (i) => (values[i] ?? 0) * scale;
+  const mid = (i) => (v(i) + v(i + 1)) / 2;
+  for (let i = 0; i < n - 1; i++) {
+    out[i * 2] = i === 0 ? v(0) : (mid(i - 1) + 2 * v(i) + mid(i)) / 4;
+    out[i * 2 + 1] = mid(i);
   }
-  if (n > 1) ctx.lineTo(points[n - 1].x, points[n - 1].y);
+  out[(n - 1) * 2] = v(n - 1);
+  // The first quadratic spans one and a half steps, so x isn't linear in t.
+  for (const x of [0.5, 1]) {
+    const t = 2 - Math.sqrt(4 - 2 * x);
+    out[x * 2] = (1 - t) * (1 - t) * v(0) + 2 * t * (1 - t) * v(1) + t * t * mid(1);
+  }
 }
 
-function spectrumBaseline(height, width, orientation, mirror) {
-  if (orientation === "vertical") {
-    return mirror ? width / 2 : 0;
+/** Per segment, the lowest and highest the surface gets within `reach` segments. */
+function curveBounds(heights, reach, out) {
+  for (let s = 0; s < SEGMENTS; s++) {
+    let min = Infinity, max = -Infinity;
+    const last = Math.min(SEGMENTS, s + reach + 1);
+    for (let i = Math.max(0, s - reach); i <= last; i++) {
+      const h = heights[i];
+      if (h < min) min = h;
+      if (h > max) max = h;
+    }
+    out[s * 2] = min;
+    out[s * 2 + 1] = max;
   }
-  return mirror ? height / 2 : height;
 }
 
-export function create() {
+/** A one-row float texture the shader reads with texelFetch. */
+function dataTexture(gl, unit, width, internalFormat, format) {
+  const texture = gl.createTexture();
+  const bind = () => {
+    gl.activeTexture(gl.TEXTURE0 + unit);
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+  };
+  bind();
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texImage2D(gl.TEXTURE_2D, 0, internalFormat, width, 1, 0, format, gl.FLOAT, null);
+  return {
+    upload(data) {
+      bind();
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, 1, format, gl.FLOAT, data);
+    },
+    dispose() {
+      gl.deleteTexture(texture);
+    },
+  };
+}
+
+/**
+ * A full-screen pass: one triangle that covers the canvas. Every uniform is
+ * looked up by name into `u`.
+ */
+function createPass(gl, fragment) {
+  const compile = (type, source) => {
+    const shader = gl.createShader(type);
+    gl.shaderSource(shader, source);
+    gl.compileShader(shader);
+    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS) && !gl.isContextLost()) {
+      throw new Error("bump juice shader: " + gl.getShaderInfoLog(shader));
+    }
+    return shader;
+  };
+  const program = gl.createProgram();
+  const vs = compile(gl.VERTEX_SHADER, VERTEX);
+  const fs = compile(gl.FRAGMENT_SHADER, fragment);
+  gl.attachShader(program, vs);
+  gl.attachShader(program, fs);
+  gl.linkProgram(program);
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS) && !gl.isContextLost()) {
+    throw new Error("bump juice program: " + gl.getProgramInfoLog(program));
+  }
+  gl.useProgram(program);
+
+  const u = {};
+  const uniforms = gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS) ?? 0;
+  for (let i = 0; i < uniforms; i++) {
+    const name = gl.getActiveUniform(program, i).name;
+    u[name.replace("[0]", "")] = gl.getUniformLocation(program, name);
+  }
+
+  const buffer = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+  const vao = gl.createVertexArray();
+  gl.bindVertexArray(vao);
+  const aPos = gl.getAttribLocation(program, "aPos");
+  gl.enableVertexAttribArray(aPos);
+  gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
+
+  const stops = new Float32Array(MAX_STOPS * 3);
+  return {
+    u,
+    setStops(location, countLocation, colors) {
+      colors.forEach((c, i) => stops.set(c, i * 3));
+      gl.uniform3fv(location, stops);
+      gl.uniform1i(countLocation, colors.length);
+    },
+    draw() {
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    },
+    dispose() {
+      gl.deleteBuffer(buffer);
+      gl.deleteVertexArray(vao);
+      gl.deleteProgram(program);
+      gl.deleteShader(vs);
+      gl.deleteShader(fs);
+    },
+  };
+}
+
+export function create({ canvas }) {
+  const gl = canvas.getContext("webgl2", {
+    alpha: false,
+    antialias: false,
+    depth: false,
+    stencil: false,
+    // Needed so transferToImageBitmap captures the frame in the sandbox worker.
+    preserveDrawingBuffer: true,
+  });
+  if (!gl) throw new Error("bump juice needs WebGL 2");
+  const pass = createPass(gl, FRAGMENT);
+  const { u } = pass;
+  const curve = dataTexture(gl, 0, SEGMENTS + 1, gl.R32F, gl.RED);
+  const bounds = dataTexture(gl, 1, SEGMENTS, gl.RG32F, gl.RG);
+  gl.uniform1i(u.uCurve, 0);
+  gl.uniform1i(u.uBounds, 1);
+  const curveData = new Float32Array(SEGMENTS + 1);
+  const boundsData = new Float32Array(SEGMENTS * 2);
+
   let idlePhase = 0;
   /** -1 until the first frame, so a still snapshot starts in the right pose. */
   let presence = -1;
   /** Last live outline, held while playback settles into the resting wave. */
-  let liveHold = [];
+  let liveHold = new Array(BAR_COUNT).fill(0);
   const measure = createMeter();
 
   function stepPresence(playing, dt, reducedMotion) {
@@ -297,135 +499,71 @@ export function create() {
   }
 
   return {
-    render(ctx, frame) {
-      const bucketCount = BAR_COUNT;
-      const mirror = MIRROR;
-      const glow = GLOW;
-      const orientation = ORIENTATION;
-      const colors = frame.trackMetadata.artColors;
+    // The runtime sizes the canvas; each frame reads it.
+    resize() {},
+
+    render(frame) {
+      if (gl.isContextLost()) return;
       const { width, height } = frame.size;
       const dt = Math.max(0, Math.min(64, frame.time.deltaMs || 0));
-
-      paintBackdrop(
-        ctx,
-        width,
-        height,
-        frame.theme?.tokens?.["color-accent"],
-        frame.trackMetadata.artColors,
-      );
+      gl.viewport(0, 0, canvas.width, canvas.height);
+      gl.uniform2f(u.uSize, width, height);
+      gl.uniform2f(u.uPixels, canvas.width, canvas.height);
+      const colors = stopsOf(frame.trackMetadata.artColors);
+      const accent = stopsOf([frame.theme?.tokens?.["color-accent"]]);
+      pass.setStops(u.uWash, u.uWashCount, colors.length > 0 ? colors : accent);
 
       const playing =
         frame.audio.isPlaying && frame.audio.frequencies.length > 0;
-      if (frame.audio.isPlaying && !playing) return;
-
-      if (playing) {
-        liveHold = measure(frame.audio.frequencies, bucketCount, dt).slice();
-      } else if (liveHold.length !== bucketCount) {
-        liveHold = new Array(bucketCount).fill(0);
+      if (frame.audio.isPlaying && !playing) {
+        // Playing with nothing to read yet: the backdrop alone.
+        gl.uniform1i(u.uDraw, 0);
+        pass.draw();
+        return;
       }
 
+      if (playing) {
+        liveHold = measure(frame.audio.frequencies, BAR_COUNT, dt).slice();
+      }
       const amount = stepPresence(
         playing,
         dt,
         frame.flags.reducedMotion === true,
       );
       idlePhase += dt / 1000;
-      const magnitudes = new Array(bucketCount);
-      for (let i = 0; i < bucketCount; i++) {
-        const idle = idleWaveValue(idlePhase, i, bucketCount);
-        magnitudes[i] = (liveHold[i] ?? 0) * amount + idle * (1 - amount);
+      const magnitudes = new Array(BAR_COUNT);
+      for (let i = 0; i < BAR_COUNT; i++) {
+        const idle = idleWaveValue(idlePhase, i, BAR_COUNT);
+        magnitudes[i] = liveHold[i] * amount + idle * (1 - amount);
       }
 
-      const outline = smoothOutline(magnitudes);
-      const baseline = spectrumBaseline(height, width, orientation, mirror);
-      const cross = orientation === "horizontal" ? height : width;
+      const lineWidth = LINE_WIDTH;
+      const dpr = canvas.width / Math.max(width, 1);
+      const sigma = Math.max(GLOW_SIGMA / dpr, 0.01);
+      const reach = lineWidth / 2 + 3 * sigma + 1;
+      const reachSegments = Math.ceil(reach / (width / SEGMENTS));
+      outlineCurve(smoothOutline(magnitudes), height * 0.92, curveData);
+      curveBounds(curveData, reachSegments, boundsData);
+      curve.upload(curveData);
+      bounds.upload(boundsData);
 
-      const gradient =
-        orientation === "horizontal"
-          ? ctx.createLinearGradient(0, 0, width, 0)
-          : ctx.createLinearGradient(0, 0, 0, height);
-      gradient.addColorStop(0, paletteColorAt(colors, 0, bucketCount));
-      gradient.addColorStop(
-        0.5,
-        paletteColorAt(colors, Math.floor(bucketCount / 2), bucketCount),
-      );
-      gradient.addColorStop(
-        1,
-        paletteColorAt(colors, bucketCount - 1, bucketCount),
-      );
+      const palette = colors.length > 0 ? colors : [FALLBACK];
+      gl.uniform1i(u.uDraw, 1);
+      gl.uniform1f(u.uLineWidth, lineWidth);
+      gl.uniform1f(u.uSigma, sigma);
+      gl.uniform1f(u.uReach, reach);
+      gl.uniform1i(u.uReachSegments, reachSegments);
+      gl.uniform1f(u.uAlpha, 0.55 + frame.audio.overallEnergy * amount * 0.35);
+      gl.uniform3fv(u.uPaint, [0, 0.5, 1].flatMap((t) => colorAt(palette, t)));
+      gl.uniform3fv(u.uGlowColor, palette[0]);
+      gl.uniform3fv(u.uLineColor, colorAt(palette, 0.7));
+      pass.draw();
+    },
 
-      ctx.beginPath();
-
-      const span = Math.max(bucketCount - 1, 1);
-      if (orientation === "horizontal") {
-        const top = [];
-        const bottom = [];
-        for (let i = 0; i < bucketCount; i++) {
-          const x = (i / span) * width;
-          const magnitude = outline[i] ?? 0;
-          top.push({
-            x,
-            y: mirror
-              ? baseline - magnitude * cross * 0.45
-              : baseline - magnitude * cross * 0.92,
-          });
-          if (mirror) {
-            bottom.push({ x, y: baseline + magnitude * cross * 0.45 });
-          }
-        }
-        ctx.moveTo(0, baseline);
-        curveThrough(ctx, top);
-        ctx.lineTo(width, baseline);
-        if (mirror) {
-          bottom.reverse();
-          curveThrough(ctx, bottom);
-        } else {
-          ctx.lineTo(0, baseline);
-        }
-      } else {
-        const forward = [];
-        const back = [];
-        for (let i = 0; i < bucketCount; i++) {
-          const y = (i / span) * height;
-          const magnitude = outline[i] ?? 0;
-          forward.push({
-            x: mirror
-              ? baseline - magnitude * cross * 0.45
-              : baseline + magnitude * cross * 0.92,
-            y,
-          });
-          if (mirror) {
-            back.push({ x: baseline + magnitude * cross * 0.45, y });
-          }
-        }
-        ctx.moveTo(baseline, 0);
-        curveThrough(ctx, forward);
-        ctx.lineTo(baseline, height);
-        if (mirror) {
-          back.reverse();
-          curveThrough(ctx, back);
-        } else {
-          ctx.lineTo(baseline, 0);
-        }
-      }
-
-      ctx.closePath();
-      ctx.globalAlpha = 0.55 + frame.audio.overallEnergy * amount * 0.35;
-      applyGlow(ctx, glow, paletteColorAt(colors, 0, bucketCount));
-      ctx.fillStyle = gradient;
-      ctx.fill();
-      clearGlow(ctx);
-      ctx.globalAlpha = 1;
-
-      ctx.lineWidth = 1;
-      ctx.strokeStyle = paletteColorAt(
-        colors,
-        Math.floor(bucketCount * 0.7),
-        bucketCount,
-      );
-      ctx.globalAlpha = 0.7;
-      ctx.stroke();
-      ctx.globalAlpha = 1;
+    dispose() {
+      curve.dispose();
+      bounds.dispose();
+      pass.dispose();
     },
   };
 }
