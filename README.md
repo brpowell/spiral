@@ -53,7 +53,7 @@ Also, streaming platforms algorithmically spy on you. Spiral doesn't.
 - 🎶 **Playlists**: Build them the old-fashioned way by hand. I'm planning to thoughtfully expand this later.
 - 🎛️ **Equalizer**: Shape your sound with a band-by-band EQ in its own window.
 - 📝 **Synced lyrics**: Fetch time-synced lyrics from [LRCLIB](https://lrclib.net) and follow along as the song plays. Lyrics are saved as `.lrc` files next to your tracks, so they stay portable.
-- 🌈 **Visualizers**: Canvas2D and WebGL powered audio visuals that make it fun to stare at your music.
+- 🌈 **Visualizers**: WebGL powered audio visuals that make it fun to stare at your music.
 - 🎨 **Themes and skins**: Restyle the whole app, or jump into skin mode for a player-focused experience.
 - 🔒 **Private by design**: No account, no telemetry, no ads. Your listening habits stay on your machine.
 

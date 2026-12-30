@@ -37,8 +37,6 @@ const BLENDS: &[&str] = &[
 /// How a layer draws.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum VizLayerKind {
-    /// A draw module on a 2D canvas, in the sandbox.
-    Canvas,
     /// A draw module on WebGL, in the sandbox.
     Webgl,
     Image,
@@ -103,14 +101,13 @@ pub fn visualizer_layers(slot: CachedSlot) -> Result<Vec<VizLayer>, SpiralError>
 
 fn parse_layer(layer: &Map<String, Value>, files: &[CachedFile]) -> Result<VizLayer, String> {
     let kind = match layer.get("kind").and_then(Value::as_str) {
-        Some("canvas") => VizLayerKind::Canvas,
         Some("webgl") => VizLayerKind::Webgl,
         Some("image") => VizLayerKind::Image,
         Some("video") => VizLayerKind::Video,
         other => return Err(format!("kind {other:?}")),
     };
     let (field, types): (&str, &[&str]) = match kind {
-        VizLayerKind::Canvas | VizLayerKind::Webgl => ("entry", &["text/javascript"]),
+        VizLayerKind::Webgl => ("entry", &["text/javascript"]),
         VizLayerKind::Image => ("asset", &["image/png", "image/webp", "image/gif"]),
         VizLayerKind::Video => ("asset", &["video/webm", "video/mp4"]),
     };
@@ -240,7 +237,7 @@ mod tests {
     fn reads_layers_with_their_files_and_defaults() {
         let layers = visualizer_layers(slot(
             json!([
-                { "kind": "canvas", "layout": "fill", "entry": "index.js" },
+                { "kind": "webgl", "layout": "fill", "entry": "index.js" },
                 { "kind": "image", "asset": "assets/bg.png",
                   "layout": { "x": 0.1, "y": 0.2, "w": 0.5, "h": 0.5 },
                   "opacity": 0.5, "blend": "screen", "rotation": 12 },
@@ -254,7 +251,7 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(layers.len(), 3);
-        assert_eq!(layers[0].kind, VizLayerKind::Canvas);
+        assert_eq!(layers[0].kind, VizLayerKind::Webgl);
         assert_eq!((layers[0].width, layers[0].opacity), (1.0, 1.0));
         assert_eq!(layers[1].blend.as_deref(), Some("screen"));
         assert_eq!((layers[1].x, layers[1].rotation), (0.1, 12.0));
@@ -267,22 +264,24 @@ mod tests {
         for (children, files) in [
             (json!([]), js()),
             (json!([{ "kind": "iframe", "entry": "index.js" }]), js()),
-            (json!([{ "kind": "canvas", "entry": "other.js" }]), js()),
+            // Older desktops can still send these.
+            (json!([{ "kind": "canvas", "entry": "index.js" }]), js()),
+            (json!([{ "kind": "webgl", "entry": "other.js" }]), js()),
             (json!([{ "kind": "image", "asset": "index.js" }]), js()),
             (
-                json!([{ "kind": "canvas", "entry": "index.js", "blend": "url(x)" }]),
+                json!([{ "kind": "webgl", "entry": "index.js", "blend": "url(x)" }]),
                 js(),
             ),
             (
-                json!([{ "kind": "canvas", "entry": "index.js", "opacity": "1" }]),
+                json!([{ "kind": "webgl", "entry": "index.js", "opacity": "1" }]),
                 js(),
             ),
             (
-                json!([{ "kind": "canvas", "entry": "index.js", "layout": { "x": 0 } }]),
+                json!([{ "kind": "webgl", "entry": "index.js", "layout": { "x": 0 } }]),
                 js(),
             ),
             (
-                Value::Array(vec![json!({ "kind": "canvas", "entry": "index.js" }); 9]),
+                Value::Array(vec![json!({ "kind": "webgl", "entry": "index.js" }); 9]),
                 js(),
             ),
         ] {
@@ -291,7 +290,7 @@ mod tests {
                 "{children}"
             );
         }
-        let mut theme = slot(json!([{ "kind": "canvas", "entry": "index.js" }]), js());
+        let mut theme = slot(json!([{ "kind": "webgl", "entry": "index.js" }]), js());
         theme.kind = "theme@1".into();
         assert!(visualizer_layers(theme).is_err());
     }
@@ -299,7 +298,7 @@ mod tests {
     #[test]
     fn clamps_numbers() {
         let layers = visualizer_layers(slot(
-            json!([{ "kind": "canvas", "entry": "index.js", "opacity": 7,
+            json!([{ "kind": "webgl", "entry": "index.js", "opacity": 7,
                      "scale": 1e9, "translateX": -1e9 }]),
             vec![file("index.js", "text/javascript")],
         ))

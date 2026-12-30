@@ -87,7 +87,7 @@ const LAYER_FIELDS: &[&str] = &[
 /// whether a video loops.
 fn kind_fields(kind: &str) -> &'static [&'static str] {
     match kind {
-        "canvas" | "webgl" => &["entry"],
+        "webgl" => &["entry"],
         "image" => &["asset"],
         "video" => &["asset", "loop"],
         _ => &[],
@@ -426,7 +426,7 @@ fn theme_slot(item: &ActiveItem) -> Result<Slot, Refused> {
 fn layer_media_type(kind: &str, path: &str) -> Option<&'static str> {
     let ext = path.rsplit_once('.')?.1.to_ascii_lowercase();
     match (kind, ext.as_str()) {
-        ("canvas" | "webgl", "js") => Some("text/javascript"),
+        ("webgl", "js") => Some("text/javascript"),
         ("image", "png") => Some("image/png"),
         ("image", "webp") => Some("image/webp"),
         ("image", "gif") => Some("image/gif"),
@@ -475,7 +475,7 @@ fn visualizer_slot(
             .and_then(Value::as_str)
             .unwrap_or_default();
         let (field, path) = match layer_kind {
-            "canvas" | "webgl" => ("entry", layer.get("entry")),
+            "webgl" => ("entry", layer.get("entry")),
             "image" | "video" => ("asset", layer.get("asset")),
             other => {
                 return Err(Refused::Manifest(format!(

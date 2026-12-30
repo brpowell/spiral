@@ -73,7 +73,7 @@
         "id": { "type": "string" },
         "kind": {
           "type": "string",
-          "enum": ["canvas", "webgl", "image", "video"]
+          "enum": ["webgl", "image", "video"]
         },
         "layout": { "$ref": "#/$defs/sceneLayout" },
         "blend": { "type": "string" },

@@ -1,6 +1,6 @@
 /**
  * Author-facing contract for pack-shipped visualizer draw modules.
- * Canvas/webgl layers point at an `entry` JS file beside viz.json that exports `create()`.
+ * WebGL layers point at an `entry` JS file beside viz.json that exports `create()`.
  */
 
 import type * as ThreeNS from "three";
@@ -24,13 +24,11 @@ export interface VizFrameTheme {
   tokens: Record<string, string>;
 }
 
-export type VizRendererEngine = "canvas2d" | "webgl";
-
 /**
  * One draw tick for a pack visualizer.
  *
- * Canvas modules receive it as `render(ctx, frame)`. WebGL modules receive it
- * as `render(frame)`. The host builds a new object every animation frame.
+ * Modules receive it as `render(frame)`. The host builds a new object every
+ * animation frame.
  */
 export interface VizFrame {
   /** Analyser snapshot for this tick. */
@@ -41,8 +39,8 @@ export interface VizFrame {
    */
   time: VizFrameTime;
   /**
-   * Slot the module draws into. Canvas 2D coordinates are CSS pixels;
-   * {@link VizFrameSize.dpr} is already applied to the context transform.
+   * Slot the module draws into, in CSS pixels. The canvas is already sized
+   * for {@link VizFrameSize.dpr}.
    */
   size: VizFrameSize;
   /** Active app theme, reduced to a display name and CSS tokens. */
@@ -106,9 +104,8 @@ export interface VizFrameTime {
 /**
  * Drawing size of the slot.
  *
- * For canvas 2D, call `clearRect(0, 0, width, height)` and draw in that
- * space. The host has already scaled the context by {@link dpr}, so a
- * 400×120 slot is 400 by 120 even when the backing store is larger.
+ * The host has already sized the canvas for {@link dpr}, so a 400×120 slot is
+ * 400 by 120 here even when the backing store is larger.
  */
 export interface VizFrameSize {
   /** Slot width in CSS pixels. */
@@ -116,8 +113,8 @@ export interface VizFrameSize {
   /** Slot height in CSS pixels. */
   height: number;
   /**
-   * Device pixel ratio already applied to the canvas.
-   * Do not multiply coordinates by this again. Capped at 2.5.
+   * Backing-store pixels per CSS pixel, already applied to the canvas's size.
+   * Capped at 2.5.
    */
   dpr: number;
 }
@@ -131,33 +128,20 @@ export interface VizFrameFlags {
   reducedMotion: boolean;
 }
 
-/** 2d context on either a DOM canvas or an OffscreenCanvas (sandbox worker). */
-export type VizCanvasContext =
-  CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
-
-export interface VizRendererInstance {
-  render(ctx: VizCanvasContext, frame: VizFrame): void;
-  dispose?(): void;
-}
-
-export interface VizRendererModule {
-  create(): VizRendererInstance;
-}
-
-/** Host-injected API for webgl pack modules. */
-export interface VizWebGLCreateApi {
+/** What the host gives a draw module's `create()`. */
+export interface VizCreateApi {
   canvas: HTMLCanvasElement | OffscreenCanvas;
   THREE: typeof ThreeNS;
 }
 
-export interface VizWebGLRendererInstance {
+export interface VizRendererInstance {
   render(frame: VizFrame): void;
   resize?(width: number, height: number, dpr: number): void;
   dispose?(): void;
 }
 
-export interface VizWebGLRendererModule {
-  create(api: VizWebGLCreateApi): VizWebGLRendererInstance;
+export interface VizRendererModule {
+  create(api: VizCreateApi): VizRendererInstance;
 }
 
 /** Safe relative JS entry filename inside a visualizer contribution folder. */

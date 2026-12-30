@@ -6,19 +6,20 @@ import {
   findVizSourceViolations,
 } from "./vizSourceGuard";
 
-const VALID_CANVAS2D = `
-export function create() {
+const VALID_RENDERER = `
+export function create({ canvas }) {
+  const gl = canvas.getContext("webgl2");
   return {
-    render(ctx, frame) {
-      ctx.fillRect(0, 0, 10, 10);
+    render(frame) {
+      gl.clear(gl.COLOR_BUFFER_BIT);
     },
   };
 }
 `;
 
 describe("findVizSourceViolations", () => {
-  it("allows a normal single-file canvas renderer", () => {
-    expect(findVizSourceViolations(VALID_CANVAS2D)).toEqual([]);
+  it("allows a normal single-file renderer", () => {
+    expect(findVizSourceViolations(VALID_RENDERER)).toEqual([]);
   });
 
   it("ignores banned tokens inside comments", () => {
@@ -145,7 +146,7 @@ describe("findVizSourceViolations", () => {
 
 describe("assertVizRendererSourceAllowed", () => {
   it("returns for valid source", () => {
-    expect(() => assertVizRendererSourceAllowed(VALID_CANVAS2D)).not.toThrow();
+    expect(() => assertVizRendererSourceAllowed(VALID_RENDERER)).not.toThrow();
   });
 
   it("throws with a sandbox-prefixed message", () => {

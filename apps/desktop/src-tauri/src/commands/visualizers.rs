@@ -241,7 +241,7 @@ mod tests {
             "author": "Spiral",
             "description": "Layer list only",
             "children": [
-                { "kind": "canvas", "layout": "fill", "entry": "index.js" }
+                { "kind": "webgl", "layout": "fill", "entry": "index.js" }
             ]
         }"#;
         let manifest: VizManifest = serde_json::from_str(raw_json).expect("manifest should parse");
@@ -258,7 +258,7 @@ mod tests {
             "scenes": {
                 "default": {
                     "children": [
-                        { "kind": "canvas", "layout": "fill", "entry": "index.js" }
+                        { "kind": "webgl", "layout": "fill", "entry": "index.js" }
                     ]
                 }
             }

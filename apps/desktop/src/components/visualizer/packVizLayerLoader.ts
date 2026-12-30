@@ -13,7 +13,7 @@ function cacheKey(visualizerId: string, entry: string): string {
 
 /**
  * Read pack visualizer layer source by effective visualizer id + entry filename.
- * Evaluation happens in the sandbox worker for both canvas2d and webgl.
+ * Evaluation happens in the sandbox worker.
  */
 export function readVizLayerSource(
   visualizerId: string,

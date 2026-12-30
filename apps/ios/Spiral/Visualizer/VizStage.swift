@@ -201,7 +201,6 @@ final class VizStage: NSObject {
     private static func layerJSON(_ layer: VisualizerChoice.Layer) -> [String: Any] {
         let kind =
             switch layer.kind {
-            case .canvas: "canvas"
             case .webgl: "webgl"
             case .image: "image"
             case .video: "video"

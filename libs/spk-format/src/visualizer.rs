@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::Path;
 
-const KNOWN_LAYER_KINDS: &[&str] = &["canvas", "webgl", "image", "video"];
+const KNOWN_LAYER_KINDS: &[&str] = &["webgl", "image", "video"];
 const IMAGE_EXTENSIONS: &[&str] = &["png", "webp", "gif"];
 const VIDEO_EXTENSIONS: &[&str] = &["webm", "mp4"];
 
@@ -171,7 +171,7 @@ fn validate_scene_layer(
     }
 
     match kind {
-        "canvas" | "webgl" => {
+        "webgl" => {
             let entry = layer.get("entry").and_then(|v| v.as_str()).unwrap_or("");
             if entry.is_empty() {
                 errors.push(format!("{prefix}.entry is required for {kind} layers"));
@@ -242,7 +242,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn canvas_layer_requires_entry_file() {
+    fn webgl_layer_requires_entry_file() {
         let dir = std::env::temp_dir().join(format!("spk-viz-entry-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -256,7 +256,7 @@ mod tests {
               "author": "Spiral",
               "description": "test",
               "children": [
-                { "kind": "canvas", "layout": "fill", "entry": "index.js" }
+                { "kind": "webgl", "layout": "fill", "entry": "index.js" }
               ]
             }"#,
         )
@@ -271,7 +271,7 @@ mod tests {
               "author": "Spiral",
               "description": "test",
               "children": [
-                { "kind": "canvas", "layout": "fill", "entry": "missing.js" }
+                { "kind": "webgl", "layout": "fill", "entry": "missing.js" }
               ]
             }"#,
         )
@@ -282,7 +282,18 @@ mod tests {
     }
 
     #[test]
-    fn canvas_layer_rejects_path_traversal_entry() {
+    fn canvas_layers_are_refused_and_the_error_names_webgl() {
+        let layer = serde_json::json!({ "kind": "canvas", "layout": "fill", "entry": "index.js" });
+        let mut errors = Vec::new();
+        validate_children(&[layer], Path::new("."), &mut errors);
+        assert_eq!(
+            errors,
+            ["children[0].kind \"canvas\" must be one of: webgl, image, video"]
+        );
+    }
+
+    #[test]
+    fn webgl_layer_rejects_path_traversal_entry() {
         let dir = std::env::temp_dir().join(format!("spk-viz-bad-entry-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -295,7 +306,7 @@ mod tests {
               "author": "Spiral",
               "description": "test",
               "children": [
-                { "kind": "canvas", "layout": "fill", "entry": "../secret.js" }
+                { "kind": "webgl", "layout": "fill", "entry": "../secret.js" }
               ]
             }"#,
         )

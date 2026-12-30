@@ -29,7 +29,7 @@ Pack code can make the worker post anything, so the host treats every worker mes
 it rebuilds each message from the fields it expects, refuses a `ready` for another layer, cuts
 error text (including errors thrown outside the worker's handler) to 512 characters without
 control, line-separator or bidi characters, and terminates a worker whose bitmap is bigger than
-the canvas it was given. A WebGL first frame gets the init budget instead of the frame budget,
+the canvas it was given. The first frame gets the init budget instead of the frame budget,
 because a cold WebGL start compiles its shaders on the first draw.
 
 A host restarts a failed sandbox with `VizRestartPolicy`. It calls `started()` from `onFirstFrame`,

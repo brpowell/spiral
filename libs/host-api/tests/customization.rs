@@ -102,7 +102,7 @@ fn visualizer_slot(files: Vec<SlotFile>) -> Slot {
             version: "1.0.0".into(),
             name: "Wave".into(),
         },
-        payload: json!({ "children": [{ "kind": "canvas", "entry": "index.js" }] }),
+        payload: json!({ "children": [{ "kind": "webgl", "entry": "index.js" }] }),
         files,
     }
 }

@@ -7,7 +7,7 @@ import type { VizFrame } from "@spiral/viz-runtime";
 import type { VisualizerContext } from "./types";
 
 export type {
-  VizCanvasContext,
+  VizCreateApi,
   VizFrame,
   VizFrameAudio,
   VizFrameFlags,
@@ -16,12 +16,8 @@ export type {
   VizFrameTime,
   VizFrameTrack,
   VizFrameTrackArtist,
-  VizRendererEngine,
   VizRendererInstance,
   VizRendererModule,
-  VizWebGLCreateApi,
-  VizWebGLRendererInstance,
-  VizWebGLRendererModule,
 } from "@spiral/viz-runtime";
 export { isSafeVizEntry } from "@spiral/viz-runtime";
 

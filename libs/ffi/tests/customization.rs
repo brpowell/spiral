@@ -50,7 +50,7 @@ fn visualizer(files: Value) -> Value {
     json!({
         "slot": "visualizer", "kind": "visualizer@1",
         "item": { "id": "spiral.visualizer.wave", "version": "1.0.0", "name": "Wave" },
-        "payload": { "children": [{ "kind": "canvas", "entry": "index.js" }] },
+        "payload": { "children": [{ "kind": "webgl", "entry": "index.js" }] },
         "files": files,
     })
 }

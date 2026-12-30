@@ -199,7 +199,7 @@ final class CustomizationTests: XCTestCase {
     func testTheHostsVisualizerIsFetchedAndShown() async throws {
         let host = FakeCustomizationHost()
         let slot = await visualizer(
-            [["kind": "canvas", "entry": "wave.js", "opacity": 0.5, "blend": "screen"]],
+            [["kind": "webgl", "entry": "wave.js", "opacity": 0.5, "blend": "screen"]],
             files: [("wave.js", waveScript, "text/javascript")], host: host)
         await host.answer([theme(paper), slot], revision: 7)
         let customization = Customization(host: host, folder: folder)
@@ -228,7 +228,7 @@ final class CustomizationTests: XCTestCase {
     func testAFileThatDoesntMatchItsHashIsNotShown() async {
         let host = FakeCustomizationHost()
         let slot = await visualizer(
-            [["kind": "canvas", "entry": "wave.js"]], files: [("wave.js", waveScript, "text/javascript")],
+            [["kind": "webgl", "entry": "wave.js"]], files: [("wave.js", waveScript, "text/javascript")],
             host: host)
         // The host serves other bytes under that hash.
         let hash = ((slot["files"] as? [[String: Any]])?.first?["sha256"] as? String)!
@@ -244,7 +244,7 @@ final class CustomizationTests: XCTestCase {
     func testABrokenVisualizerFallsBackAndSaysWhy() async {
         let host = FakeCustomizationHost()
         let slot = await visualizer(
-            [["kind": "canvas", "entry": "wave.js", "blend": "url(javascript:alert(1))"]],
+            [["kind": "webgl", "entry": "wave.js", "blend": "url(javascript:alert(1))"]],
             files: [("wave.js", waveScript, "text/javascript")], host: host)
         await host.answer([slot], revision: 9)
         let customization = Customization(host: host, folder: folder)
@@ -259,7 +259,7 @@ final class CustomizationTests: XCTestCase {
     func testAVisualizerThatKeepsFailingIsReplacedUntilTheHostSendsAnother() async {
         let host = FakeCustomizationHost()
         let slot = await visualizer(
-            [["kind": "canvas", "entry": "wave.js"]], files: [("wave.js", waveScript, "text/javascript")],
+            [["kind": "webgl", "entry": "wave.js"]], files: [("wave.js", waveScript, "text/javascript")],
             host: host)
         await host.answer([slot], revision: 10, etag: "\"r10\"")
         let customization = Customization(host: host, folder: folder)

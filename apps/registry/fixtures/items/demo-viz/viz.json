@@ -8,7 +8,7 @@
   "description": "Bars visualizer fixture for publish tests and the seed.",
   "children": [
     {
-      "kind": "canvas",
+      "kind": "webgl",
       "layout": "fill",
       "entry": "index.js"
     }

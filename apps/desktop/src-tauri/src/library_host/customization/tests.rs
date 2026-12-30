@@ -50,7 +50,7 @@ fn viz_dir(children: serde_json::Value) -> TempDir {
 }
 
 fn canvas() -> serde_json::Value {
-    json!([{ "kind": "canvas", "layout": "fill", "entry": "index.js" }])
+    json!([{ "kind": "webgl", "layout": "fill", "entry": "index.js" }])
 }
 
 fn viz_slot(dir: &Path) -> Result<(Slot, Vec<(FileHash, CustomizationFile)>), Refused> {
@@ -114,7 +114,7 @@ fn a_theme_a_device_could_not_derive_is_dropped() {
 #[test]
 fn a_visualizer_sends_cleaned_layers_and_its_files_by_hash() {
     let dir = viz_dir(json!([
-        { "kind": "canvas", "layout": "fill", "entry": "index.js", "opacity": 0.5,
+        { "kind": "webgl", "layout": "fill", "entry": "index.js", "opacity": 0.5,
           "comment": "dropped", "source": "/etc/passwd" },
         { "id": "bg", "kind": "image", "layout": { "x": 0, "y": 0, "w": 1, "h": 1 },
           "asset": "assets/bg.PNG" },
@@ -126,7 +126,7 @@ fn a_visualizer_sends_cleaned_layers_and_its_files_by_hash() {
     assert_eq!(
         slot.payload["children"],
         json!([
-            { "kind": "canvas", "layout": "fill", "entry": "index.js", "opacity": 0.5 },
+            { "kind": "webgl", "layout": "fill", "entry": "index.js", "opacity": 0.5 },
             { "id": "bg", "kind": "image", "layout": { "x": 0, "y": 0, "w": 1, "h": 1 },
               "asset": "assets/bg.PNG" },
             { "kind": "webgl", "layout": "fill", "entry": "index.js" },
@@ -214,8 +214,8 @@ fn a_layer_naming_a_path_outside_its_item_drops_the_slot() {
         outside.path().file_name().unwrap().to_str().unwrap()
     );
     for (kind, field, path) in [
-        ("canvas", "entry", escape.as_str()),
-        ("canvas", "entry", "/etc/hosts"),
+        ("webgl", "entry", escape.as_str()),
+        ("webgl", "entry", "/etc/hosts"),
         ("image", "asset", "assets/../../secret.png"),
         ("image", "asset", "/etc/hosts.png"),
         ("video", "asset", "C:/clip.webm"),
@@ -344,7 +344,7 @@ fn a_manifest_that_is_not_a_visualizer_drops_the_slot() {
         json!([]),
         json!("index.js"),
         json!([{ "kind": "html", "layout": "fill", "entry": "index.js" }]),
-        json!([{ "kind": "canvas", "layout": "fill" }]),
+        json!([{ "kind": "webgl", "layout": "fill" }]),
         json!(["index.js"]),
     ] {
         let dir = viz_dir(children.clone());
@@ -398,7 +398,7 @@ fn a_source_serves_the_active_items_and_their_files_only() {
 #[test]
 fn a_bad_item_drops_only_its_own_slot() {
     let theme = theme_dir(SPRIG);
-    let viz = viz_dir(json!([{ "kind": "canvas", "layout": "fill", "entry": "../x.js" }]));
+    let viz = viz_dir(json!([{ "kind": "webgl", "layout": "fill", "entry": "../x.js" }]));
     let (_active, shared) = source(ActiveItems {
         theme: Some(item(theme.path(), "t")),
         visualizer: Some(item(viz.path(), "v")),
@@ -547,7 +547,7 @@ fn a_slot_over_its_total_is_refused_before_the_rest_is_read() {
 
 #[test]
 fn layers_are_capped() {
-    let layer = json!({ "kind": "canvas", "layout": "fill", "entry": "index.js" });
+    let layer = json!({ "kind": "webgl", "layout": "fill", "entry": "index.js" });
     let dir = viz_dir(serde_json::Value::Array(vec![layer.clone(); MAX_LAYERS]));
     let (slot, _) = viz_slot(dir.path()).unwrap();
     assert_eq!(
@@ -566,7 +566,7 @@ fn layers_are_capped() {
 #[test]
 fn a_layer_keeps_only_its_own_kinds_fields() {
     let dir = viz_dir(json!([
-        { "kind": "canvas", "layout": "fill", "entry": "index.js",
+        { "kind": "webgl", "layout": "fill", "entry": "index.js",
           "asset": "assets/x.png", "loop": true },
         { "kind": "image", "layout": "fill", "asset": "assets/bg.png",
           "entry": "index.js", "loop": false },
@@ -579,7 +579,7 @@ fn a_layer_keeps_only_its_own_kinds_fields() {
     assert_eq!(
         slot.payload["children"],
         json!([
-            { "kind": "canvas", "layout": "fill", "entry": "index.js" },
+            { "kind": "webgl", "layout": "fill", "entry": "index.js" },
             { "kind": "image", "layout": "fill", "asset": "assets/bg.png" },
             { "kind": "video", "layout": "fill", "asset": "assets/clip.webm", "loop": false },
         ])
@@ -631,8 +631,8 @@ fn a_case_variant_path_never_leaves_the_item() {
 fn a_refused_slot_keeps_its_hashes() {
     let theme = theme_dir(SPRIG);
     let viz = viz_dir(json!([
-        { "kind": "canvas", "layout": "fill", "entry": "index.js" },
-        { "kind": "canvas", "layout": "fill", "entry": "missing.js" },
+        { "kind": "webgl", "layout": "fill", "entry": "index.js" },
+        { "kind": "webgl", "layout": "fill", "entry": "missing.js" },
     ]));
     let (_active, shared) = source(ActiveItems {
         theme: Some(item(theme.path(), "t")),

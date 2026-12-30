@@ -21,7 +21,6 @@ import {
 import {
   isSafeVizEntry,
   type VizFrame,
-  type VizRendererEngine,
 } from "@/components/visualizer/vizRendererApi";
 import { useThemeStore } from "@/store/useThemeStore";
 import { useVisualizerStore } from "@/store/useVisualizerStore";
@@ -47,14 +46,6 @@ let running = 0;
 
 /** Each snapshot spins up a worker per layer, so a few at once is the sweet spot. */
 const MAX_CONCURRENT_SNAPSHOTS = 3;
-
-function layerSandboxEngine(
-  kind: VizSceneLayer["kind"],
-): VizRendererEngine | null {
-  if (kind === "canvas") return "canvas2d";
-  if (kind === "webgl") return "webgl";
-  return null;
-}
 
 /**
  * Active theme's tokens, read from the theme store rather than computed CSS:
@@ -154,8 +145,7 @@ async function renderSandboxLayers(
   ctx.fillRect(0, 0, composite.width, composite.height);
 
   for (const layer of layers) {
-    const engine = layerSandboxEngine(layer.kind);
-    if (!engine || !isSafeVizEntry(layer.entry)) continue;
+    if (layer.kind !== "webgl" || !isSafeVizEntry(layer.entry)) continue;
 
     const rect = resolveLayout(layer.layout, width, height);
     if (rect.w <= 0 || rect.h <= 0) continue;
@@ -166,7 +156,6 @@ async function renderSandboxLayers(
       canvas: layerCanvas,
       visualizerId,
       entry: layer.entry,
-      engine,
       width: rect.w,
       height: rect.h,
       dpr,
@@ -196,9 +185,7 @@ async function snapshotFromVisualizer(
   palette: readonly string[],
 ): Promise<string> {
   const layers = visualizer.children;
-  const sandboxLayers = layers.filter((layer) =>
-    layerSandboxEngine(layer.kind),
-  );
+  const sandboxLayers = layers.filter((layer) => layer.kind === "webgl");
 
   if (sandboxLayers.length > 0) {
     const canvas = await renderSandboxLayers(

@@ -1,11 +1,11 @@
 import type { LayerDriveMap } from "@/lib/presentation/types";
 
-export type VizSceneLayerKind = "canvas" | "webgl" | "image" | "video";
+export type VizSceneLayerKind = "webgl" | "image" | "video";
 
 export type VizSceneLayout =
   "fill" | { x: number; y: number; w: number; h: number };
 
-/** One layer in a VizScene (canvas/webgl/media). */
+/** One layer in a VizScene (webgl or media). */
 export interface VizSceneLayer {
   id?: string;
   kind: VizSceneLayerKind;

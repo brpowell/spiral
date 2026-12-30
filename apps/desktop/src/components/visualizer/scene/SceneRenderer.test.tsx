@@ -136,7 +136,7 @@ describe("SceneRenderer expanded resize", () => {
 
     render(
       <SceneRenderer
-        scene={[{ kind: "canvas", layout: "fill", entry: "index.js" }]}
+        scene={[{ kind: "webgl", layout: "fill", entry: "index.js" }]}
         visualizerId="spiral.visualizer.bars"
         variant="mini"
         expanded

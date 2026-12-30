@@ -808,7 +808,7 @@ fn customization() -> CustomizationResponse {
                     version: "1.0.0".into(),
                     name: "Wave".into(),
                 },
-                payload: json!({ "children": [{ "kind": "canvas", "entry": "index.js" }] }),
+                payload: json!({ "children": [{ "kind": "webgl", "entry": "index.js" }] }),
                 files: vec![SlotFile {
                     path: "index.js".into(),
                     sha256: file_hash('a'),
@@ -841,7 +841,7 @@ fn customization_response() {
                     "slot": "visualizer",
                     "kind": "visualizer@1",
                     "item": { "id": "spiral.visualizer.wave", "version": "1.0.0", "name": "Wave" },
-                    "payload": { "children": [{ "kind": "canvas", "entry": "index.js" }] },
+                    "payload": { "children": [{ "kind": "webgl", "entry": "index.js" }] },
                     "files": [{
                         "path": "index.js",
                         "sha256": "a".repeat(64),
