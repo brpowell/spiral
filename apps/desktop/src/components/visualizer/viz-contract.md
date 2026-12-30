@@ -138,7 +138,7 @@ Covers and portraits are already decoded. Pass them to `ctx.drawImage`. Read the
 
 The host injects the app’s bundled `three` — packs must not import or vendor three.js. Prefer `OffscreenCanvas` (not `document`) for scratch textures.
 
-Stock WebGL: `spiral.visualizer.neon-tunnel` (`entry`: `index.js`).
+Every built-in visualizer is WebGL; `spiral.visualizer.bars` (`entry`: `index.js`) is the simplest to read. Prefer WebGL for new packs: WebKit draws 2D canvas on the CPU, which costs more energy.
 
 ## Bind paths
 

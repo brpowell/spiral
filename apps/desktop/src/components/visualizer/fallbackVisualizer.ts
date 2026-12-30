@@ -5,7 +5,7 @@ export const BARS_FALLBACK_VISUALIZER: Visualizer = {
   id: "spiral.visualizer.bars",
   children: [
     {
-      kind: "canvas",
+      kind: "webgl",
       layout: "fill",
       entry: "index.js",
     },
