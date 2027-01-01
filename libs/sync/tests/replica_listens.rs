@@ -554,3 +554,51 @@ fn nonsense_and_a_phone_without_a_library_record_nothing() {
     let heard = listen(TRACKS[0], NOW, 200.0);
     assert!(!unpaired.record_listen(&heard, "natural_end").unwrap());
 }
+
+#[test]
+fn a_host_restored_from_a_backup_and_played_on_is_read_again() {
+    let mut host = Host::new();
+    host.play(TRACKS[0], NOW, 200.0);
+    host.play(TRACKS[0], NOW, 200.0);
+    let mut phone = Phone::new("iPhone", &host);
+    phone.sync(&host);
+    assert_same(&host, &phone);
+
+    // Back to before the second play, then past where the phone was.
+    host.conn
+        .execute_batch(
+            "DELETE FROM listen_events WHERE seq = 2; UPDATE library_meta SET listen_seq = 1;",
+        )
+        .unwrap();
+    for _ in 0..3 {
+        host.play(TRACKS[1], NOW, 200.0);
+    }
+    refresh_counters(&host.conn, TRACKS[0]).unwrap();
+    phone.sync(&host);
+    assert_same(&host, &phone);
+}
+
+#[test]
+fn a_damaged_file_of_unsent_plays_is_moved_aside() {
+    let dir = tempfile::tempdir().unwrap();
+    let unsent = dir.path().join("unsent.db");
+    // Not a database at all, and one that is broken past its header.
+    std::fs::write(&unsent, [7u8; 8192]).unwrap();
+    drop(open(&dir, "one.db"));
+    assert_eq!(
+        std::fs::read(dir.path().join("unsent.db.damaged")).unwrap(),
+        [7u8; 8192]
+    );
+    let mut bytes = std::fs::read(&unsent).unwrap();
+    bytes[4096..].fill(0xff);
+    std::fs::write(&unsent, &bytes).unwrap();
+    drop(open(&dir, "one.db"));
+    assert_eq!(
+        std::fs::read(dir.path().join("unsent.db.damaged")).unwrap(),
+        bytes
+    );
+    // And a sound one is left alone.
+    let sound = std::fs::read(&unsent).unwrap();
+    drop(open(&dir, "two.db"));
+    assert_eq!(std::fs::read(&unsent).unwrap(), sound);
+}

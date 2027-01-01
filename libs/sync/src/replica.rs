@@ -74,7 +74,7 @@
 //!   count them like the rest.
 //! - `listen_devices`: the devices they were heard on.
 //! - `listen_state`: one row (`id = 1`): the place in the host's feed (`epoch`
-//!   is `NULL` before the first page), and whether the host records history.
+//!   is `NULL` before the first page; `last_id` is the last listen it sent), and whether the host records history.
 //!
 //! Listens recorded here and not yet sent are in another file, which a reader
 //! of this one doesn't see.
@@ -242,6 +242,7 @@ const MIGRATIONS: &[&str] = &[
          id INTEGER PRIMARY KEY CHECK (id = 1),
          epoch TEXT,
          seq INTEGER NOT NULL DEFAULT 0,
+         last_id TEXT,
          recording INTEGER NOT NULL DEFAULT 1
      );
      INSERT INTO listen_state (id) VALUES (1);",
