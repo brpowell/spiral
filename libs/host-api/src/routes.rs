@@ -27,8 +27,9 @@ use axum::{middleware, Json, Router};
 use serde::{Deserialize, Serialize};
 use spiral_sync::{
     clean_device_name, CustomizationStatus, DeviceHello, FileHash, HeldReport, HeldReportResponse,
-    LibraryId, PairRefused, PairRefusedReason, PairRequest, PairResponse, PairWaitRequest,
-    PlanPatch, ReconnectRequest, Rev, SyncCursor,
+    LibraryId, ListenUpload, ListensQuery, PairRefused, PairRefusedReason, PairRequest,
+    PairResponse, PairWaitRequest, PlanPatch, ReconnectRequest, Rev, SyncCursor,
+    MAX_UPLOAD_LISTENS,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -221,6 +222,18 @@ pub fn router(api: HostApi) -> Router {
             get(download_plan).merge(downloads.wrap(patch(edit_download_plan))),
         )
         .route("/devices/self/downloads", downloads.wrap(put(report_held)))
+        // The listening history, shared by the host and its devices.
+        .route(
+            "/listens",
+            get(listens).merge(
+                post(add_listens)
+                    .layer(DefaultBodyLimit::max(api.limits.max_listens_body_bytes))
+                    .layer(middleware::from_fn_with_state(
+                        BodyLimits::flat(api.limits.max_listens_body_bytes),
+                        limits::limit_body,
+                    )),
+            ),
+        )
         .method_not_allowed_fallback(method_not_allowed);
     artwork::sweep_stale_temp_files(&api.cache_dir);
     let limits = api.limits;
@@ -281,6 +294,7 @@ pub fn router(api: HostApi) -> Router {
             BodyLimits {
                 max_bytes: limits.max_body_bytes,
                 downloads_max_bytes: limits.max_downloads_body_bytes,
+                listens_max_bytes: limits.max_listens_body_bytes,
             },
             limits::limit_body,
         ))
@@ -819,10 +833,10 @@ async fn customization_status(
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
-/// A download route's JSON body. A body over the route's limit is 413, as
+/// The JSON body of a route with its own size limit. A body over the route's limit is 413, as
 /// the size check before it would have said had the length been declared;
 /// anything else malformed is 400.
-fn downloads_body<T>(body: Result<Json<T>, JsonRejection>) -> Result<T, Box<Response>> {
+fn json_body<T>(body: Result<Json<T>, JsonRejection>) -> Result<T, Box<Response>> {
     match body {
         Ok(Json(body)) => Ok(body),
         Err(rejection) if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE => Err(Box::new(
@@ -893,7 +907,7 @@ async fn edit_download_plan(
     body: Result<Json<PlanPatch>, JsonRejection>,
 ) -> Result<Response, ApiError> {
     let devices = state.devices.ok_or(ApiError::NotFound)?;
-    let patch = match downloads_body(body) {
+    let patch = match json_body(body) {
         Ok(patch) => patch,
         Err(response) => return Ok(*response),
     };
@@ -926,7 +940,7 @@ async fn report_held(
     body: Result<Json<HeldReport>, JsonRejection>,
 ) -> Result<Response, ApiError> {
     let devices = state.devices.ok_or(ApiError::NotFound)?;
-    let report = match downloads_body(body) {
+    let report = match json_body(body) {
         Ok(report) => report,
         Err(response) => return Ok(*response),
     };
@@ -1059,6 +1073,56 @@ async fn changes(
         rev: Rev(query.since),
     };
     Ok(Json(state.library.changes(&cursor).await?).into_response())
+}
+
+/// `GET /v1/listens?epoch=&after=`: the next page of the listening history
+/// ([`ListensPage`](spiral_sync::ListensPage)) after the one the device last
+/// stored ([`ListensQuery`]).
+async fn listens(
+    State(state): State<AppState>,
+    query: Result<Query<ListensQuery>, QueryRejection>,
+) -> Result<Response, ApiError> {
+    let Query(query) = query.map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    Ok(Json(state.library.listens(&query).await?).into_response())
+}
+
+/// `POST /v1/listens`: listens the calling device recorded
+/// ([`ListenUpload`]), safe to send again. The device is the one the token
+/// names, whatever the body says.
+///
+/// - 200 with a [`ListenUploadResponse`](spiral_sync::ListenUploadResponse):
+///   the device is done with all of them.
+/// - 400 for a body that isn't an upload, or holds more than
+///   [`MAX_UPLOAD_LISTENS`]; 413 for one over
+///   [`HostLimits::max_listens_body_bytes`].
+/// - 404 for a host without pairing, or a token that names no paired device.
+/// - 409 when the listens are another library's. The device keeps them.
+async fn add_listens(
+    State(state): State<AppState>,
+    Extension(device): Extension<AuthedDevice>,
+    body: Result<Json<ListenUpload>, JsonRejection>,
+) -> Result<Response, ApiError> {
+    let devices = state.devices.ok_or(ApiError::NotFound)?;
+    let upload = match json_body(body) {
+        Ok(upload) => upload,
+        Err(response) => return Ok(*response),
+    };
+    if upload.listens.len() > MAX_UPLOAD_LISTENS {
+        return Err(ApiError::BadRequest(format!(
+            "at most {MAX_UPLOAD_LISTENS} listens at a time"
+        )));
+    }
+    let device = blocking(move || {
+        devices
+            .listening_device(&device.device_id)
+            .map_err(HostLibraryError::storage)
+    })
+    .await?
+    .ok_or(ApiError::NotFound)?;
+    let added = state.library.add_listens(&device, upload).await?;
+    let response =
+        added.ok_or_else(|| ApiError::Conflict("these listens are from another library".into()))?;
+    Ok(Json(response).into_response())
 }
 
 /// A track's audio file as stored, with range requests. An unknown track, a

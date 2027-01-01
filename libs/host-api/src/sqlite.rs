@@ -3,7 +3,11 @@
 use crate::library::{is_artwork_hash, ArtworkOriginal, HostFuture, HostLibrary, HostLibraryError};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use spiral_sync::host_db::{self, HostDbError};
-use spiral_sync::{ChangesResponse, HostState, Snapshot, SyncCursor};
+use spiral_sync::host_listens::{self, ListeningDevice, Merged};
+use spiral_sync::{
+    ChangesResponse, HostState, ListenUpload, ListenUploadResponse, ListensPage, ListensQuery,
+    Snapshot, SyncCursor,
+};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -20,6 +24,40 @@ const ARTWORK_DIR: &str = "Artwork";
 /// both to the shared librarian crate.
 pub const AUDIO_EXTENSIONS: &[&str] = &["mp3", "flac", "aac", "wav", "m4a", "mp4", "ogg", "opus"];
 
+/// The host's side of its listening history: whether it keeps one, and the
+/// only way in for listens from devices.
+///
+/// [`SqliteHostLibrary`] never writes. A second writer on the library would
+/// make the app's own writes fail with "database is locked", so the app
+/// merges on the connection it writes with. Both methods run on a blocking
+/// thread.
+pub trait ListenLog: Send + Sync + 'static {
+    /// Whether the host records listening history.
+    fn recording(&self) -> bool;
+
+    /// Merges an upload, as
+    /// [`merge_listens`](spiral_sync::host_listens::merge_listens) does.
+    fn merge(
+        &self,
+        device: &ListeningDevice,
+        upload: &ListenUpload,
+    ) -> Result<Merged, HostLibraryError>;
+}
+
+impl<T: ListenLog + ?Sized> ListenLog for Arc<T> {
+    fn recording(&self) -> bool {
+        (**self).recording()
+    }
+
+    fn merge(
+        &self,
+        device: &ListeningDevice,
+        upload: &ListenUpload,
+    ) -> Result<Merged, HostLibraryError> {
+        (**self).merge(device, upload)
+    }
+}
+
 /// Reads a `Library.db` with the `spiral_sync::host_db` readers.
 ///
 /// Every call opens its own read-only connection on a blocking thread. Opening
@@ -35,9 +73,19 @@ pub const AUDIO_EXTENSIONS: &[&str] = &["mp3", "flac", "aac", "wav", "m4a", "mp4
 /// The database decides which files are served, so it isn't trusted with
 /// that alone: track audio must have an [`AUDIO_EXTENSIONS`] extension, and
 /// nothing under a [private folder](Self::with_private_dirs) is served.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SqliteHostLibrary {
     inner: Arc<Paths>,
+    listen_log: Option<Arc<dyn ListenLog>>,
+}
+
+impl std::fmt::Debug for SqliteHostLibrary {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SqliteHostLibrary")
+            .field("inner", &self.inner)
+            .field("listen_log", &self.listen_log.is_some())
+            .finish()
+    }
 }
 
 #[derive(Debug)]
@@ -75,6 +123,7 @@ impl SqliteHostLibrary {
                 spiral_folder: spiral_folder.into(),
                 private_dirs: Vec::new(),
             }),
+            listen_log: None,
         };
         library
             .read(|conn| host_db::read_host_state(conn).map(drop))
@@ -96,7 +145,21 @@ impl SqliteHostLibrary {
                 spiral_folder: self.inner.spiral_folder.clone(),
                 private_dirs: dirs.into_iter().map(Into::into).collect(),
             }),
+            listen_log: self.listen_log,
         }
+    }
+
+    /// Shares the listening history with devices. Without this the listens
+    /// routes answer 501.
+    pub fn with_listen_log(self, log: impl ListenLog) -> Self {
+        SqliteHostLibrary {
+            listen_log: Some(Arc::new(log)),
+            ..self
+        }
+    }
+
+    fn listen_log(&self) -> Result<Arc<dyn ListenLog>, HostLibraryError> {
+        self.listen_log.clone().ok_or(HostLibraryError::Unsupported)
     }
 
     pub fn private_dirs(&self) -> &[PathBuf] {
@@ -184,6 +247,44 @@ impl HostLibrary for SqliteHostLibrary {
             }
             artwork_original(conn, paths, &hash).map_err(HostLibraryError::storage)
         }))
+    }
+
+    fn listens<'a>(&'a self, query: &'a ListensQuery) -> HostFuture<'a, ListensPage> {
+        let query = query.clone();
+        Box::pin(async move {
+            let log = self.listen_log()?;
+            self.read(move |conn| {
+                host_listens::read_listens_page(
+                    conn,
+                    &query,
+                    log.recording(),
+                    host_listens::PAGE_LISTENS,
+                )
+            })
+            .await
+        })
+    }
+
+    fn add_listens<'a>(
+        &'a self,
+        device: &'a ListeningDevice,
+        upload: ListenUpload,
+    ) -> HostFuture<'a, Option<ListenUploadResponse>> {
+        let device = device.clone();
+        Box::pin(async move {
+            let log = self.listen_log()?;
+            tokio::task::spawn_blocking(move || {
+                if !log.recording() {
+                    return Ok(Some(ListenUploadResponse { recording: false }));
+                }
+                Ok(match log.merge(&device, &upload)? {
+                    Merged::WrongLibrary => None,
+                    Merged::Tracks(_) => Some(ListenUploadResponse { recording: true }),
+                })
+            })
+            .await
+            .map_err(HostLibraryError::storage)?
+        })
     }
 }
 

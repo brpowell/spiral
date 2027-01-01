@@ -33,7 +33,10 @@ mod download_status;
 mod downloads;
 #[cfg(feature = "host")]
 pub mod host_db;
+#[cfg(feature = "host")]
+pub mod host_listens;
 mod ids;
+mod listens;
 #[cfg(feature = "host")]
 mod live;
 mod pairing;
@@ -55,6 +58,10 @@ pub use downloads::{
     HELD_SET_HASH_CONTEXT,
 };
 pub use ids::{LibraryId, Rev};
+pub use listens::{
+    ListenDevice, ListenRecord, ListenUpload, ListenUploadResponse, ListensPage, ListensQuery,
+    NewListen, MAX_UPLOAD_LISTENS,
+};
 #[cfg(feature = "host")]
 pub use live::{DeviceMessage, HostMessage, LIVE_VERSION};
 pub use pairing::{

@@ -40,7 +40,7 @@ pub struct HostLimits {
     /// and for their whole life. One more is 503.
     pub max_audio_streams: usize,
     /// The largest request body, in bytes, on every route but the download
-    /// routes. A request declaring a longer `Content-Length` is answered 413
+    /// routes and `POST /v1/listens`. A request declaring a longer `Content-Length` is answered 413
     /// before it is read, and body extractors stop reading at this size.
     pub max_body_bytes: usize,
     /// The largest request body on the download routes
@@ -54,6 +54,10 @@ pub struct HostLimits {
     /// Each may hold a body of up to `max_downloads_body_bytes` in memory.
     /// One more is 503 with `Retry-After`, before its body is read.
     pub max_downloads_requests: usize,
+    /// The largest request body on `POST /v1/listens`. The default fits a
+    /// full upload ([`MAX_UPLOAD_LISTENS`](spiral_sync::MAX_UPLOAD_LISTENS))
+    /// with room to spare.
+    pub max_listens_body_bytes: usize,
     /// How soon after a device's name last changed it may change it again
     /// (`PUT /v1/devices/self`). A change sooner is answered 429 with
     /// `Retry-After`; the same name again is always fine. Every change
@@ -73,6 +77,7 @@ impl Default for HostLimits {
             max_body_bytes: 4 * 1024,
             max_downloads_body_bytes: 16 * 1024 * 1024,
             max_downloads_requests: 2,
+            max_listens_body_bytes: 512 * 1024,
             rename_interval: Duration::from_secs(10),
         }
     }
@@ -97,12 +102,17 @@ pub(crate) const DOWNLOADS_PATHS: [&str; 2] = [
     "/v1/devices/self/downloads/plan",
 ];
 
+/// The path whose body may be up to [`HostLimits::max_listens_body_bytes`].
+pub(crate) const LISTENS_PATH: &str = "/v1/listens";
+
 /// The body limits [`limit_body`] checks: `max_bytes` on every path but
-/// [`DOWNLOADS_PATHS`], which get `downloads_max_bytes`.
+/// [`DOWNLOADS_PATHS`], which get `downloads_max_bytes`, and
+/// [`LISTENS_PATH`], which gets `listens_max_bytes`.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct BodyLimits {
     pub max_bytes: usize,
     pub downloads_max_bytes: usize,
+    pub listens_max_bytes: usize,
 }
 
 impl BodyLimits {
@@ -111,6 +121,7 @@ impl BodyLimits {
         BodyLimits {
             max_bytes,
             downloads_max_bytes: max_bytes,
+            listens_max_bytes: max_bytes,
         }
     }
 }
@@ -119,17 +130,20 @@ impl BodyLimits {
 /// Bodies without a `Content-Length` are bounded where they are read, by
 /// [`axum::extract::DefaultBodyLimit`].
 ///
-/// Outside auth this lets a request to a download path declare up to
-/// `downloads_max_bytes`, but nothing reads a body before auth: a request
-/// without a valid token gets 401 with its body unread. The download routes
+/// Outside auth this lets a request to one of those paths declare up to its
+/// larger limit, but nothing reads a body before auth: a request
+/// without a valid token gets 401 with its body unread. Those routes
 /// check their own limit again, inside auth.
 pub(crate) async fn limit_body(
     State(limits): State<BodyLimits>,
     request: Request,
     next: Next,
 ) -> Response {
-    let max_bytes = if DOWNLOADS_PATHS.contains(&request.uri().path()) {
+    let path = request.uri().path();
+    let max_bytes = if DOWNLOADS_PATHS.contains(&path) {
         limits.downloads_max_bytes.max(limits.max_bytes)
+    } else if path == LISTENS_PATH {
+        limits.listens_max_bytes.max(limits.max_bytes)
     } else {
         limits.max_bytes
     };

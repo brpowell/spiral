@@ -1,6 +1,10 @@
 //! Where the API's data comes from.
 
-use spiral_sync::{ChangesResponse, HostState, Snapshot, SyncCursor};
+use spiral_sync::host_listens::ListeningDevice;
+use spiral_sync::{
+    ChangesResponse, HostState, ListenUpload, ListenUploadResponse, ListensPage, ListensQuery,
+    Snapshot, SyncCursor,
+};
 use std::error::Error;
 use std::fmt;
 use std::future::Future;
@@ -52,6 +56,25 @@ pub trait HostLibrary: Send + Sync + 'static {
     /// [`is_artwork_hash`]).
     fn artwork_original<'a>(&'a self, hash: &'a str) -> HostFuture<'a, Option<ArtworkOriginal>> {
         let _ = hash;
+        Box::pin(async { Err(HostLibraryError::Unsupported) })
+    }
+
+    /// The next page of the listening history after `query`.
+    fn listens<'a>(&'a self, query: &'a ListensQuery) -> HostFuture<'a, ListensPage> {
+        let _ = query;
+        Box::pin(async { Err(HostLibraryError::Unsupported) })
+    }
+
+    /// Adds the listens `device` recorded to the history, each once however
+    /// often it is sent. `None` when they are another library's. The API has
+    /// checked that there are at most
+    /// [`MAX_UPLOAD_LISTENS`](spiral_sync::MAX_UPLOAD_LISTENS).
+    fn add_listens<'a>(
+        &'a self,
+        device: &'a ListeningDevice,
+        upload: ListenUpload,
+    ) -> HostFuture<'a, Option<ListenUploadResponse>> {
+        let _ = (device, upload);
         Box::pin(async { Err(HostLibraryError::Unsupported) })
     }
 }
