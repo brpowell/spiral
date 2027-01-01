@@ -75,6 +75,7 @@ fn a_play_is_recorded_sent_and_read_back() {
     let nowhere = ListensPlace {
         epoch: None,
         after: 0,
+        last: None,
     };
     assert_eq!(r.listens_place().unwrap(), nowhere);
     let mut theirs = body["listens"][0].clone();
@@ -94,6 +95,11 @@ fn a_play_is_recorded_sent_and_read_back() {
     let place = ListensPlace {
         epoch: Some("e1".into()),
         after: 5,
+        last: body["listens"]
+            .as_array()
+            .unwrap()
+            .last()
+            .map(|l| l["id"].as_str().unwrap().to_string()),
     };
     assert_eq!(r.listens_place().unwrap(), place);
 

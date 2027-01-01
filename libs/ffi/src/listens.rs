@@ -51,11 +51,14 @@ pub struct ListensUploadRequest {
     pub more: bool,
 }
 
-/// The `epoch` (left out when `nil`) and `after` of `GET /v1/listens`.
+/// The `epoch`, `after` and `last` of `GET /v1/listens`. One that is `nil` is
+/// left out.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ListensPlace {
     pub epoch: Option<String>,
     pub after: u64,
+    /// The last listen the host sent.
+    pub last: Option<String>,
 }
 
 /// What storing a page of the history did.
@@ -137,6 +140,7 @@ impl Replica {
         Ok(ListensPlace {
             epoch: query.epoch,
             after: query.after,
+            last: query.last,
         })
     }
 

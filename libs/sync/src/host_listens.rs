@@ -43,7 +43,8 @@ pub fn read_listens_page(
         [],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )?;
-    let reset = query.epoch.as_ref() != Some(&epoch) || query.after > last_seq;
+    let reset =
+        query.epoch.as_ref() != Some(&epoch) || query.after > last_seq || !holds_last(&tx, query)?;
     let after = if reset { 0 } else { query.after };
     // One more than a page, to know whether another follows.
     let mut listens: Vec<(u64, ListenRecord)> = tx
@@ -97,6 +98,20 @@ pub fn read_listens_page(
     })
 }
 
+/// Whether the last listen the client was sent is still where it was. Also
+/// `false` when it has gone with its track or moved to another since: then the
+/// client reads everything once more, which does no harm.
+fn holds_last(conn: &Connection, query: &ListensQuery) -> rusqlite::Result<bool> {
+    let Some(last) = &query.last else {
+        return Ok(true);
+    };
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM listen_events WHERE id = ?1 AND seq <= ?2)",
+        params![last, query.after],
+        |row| row.get(0),
+    )
+}
+
 /// A device recording listens, as the host knows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListeningDevice {
@@ -122,8 +137,9 @@ pub enum Merged {
 /// tracks up to date, all in one transaction. Merging an upload again, whole
 /// or in part, changes nothing.
 ///
-/// A listen is skipped when its id is known, its track isn't in the library,
-/// or its values make no sense. An end after `now_ms` (a clock that runs
+/// A listen of a track since merged into another goes to the one kept. A
+/// listen is skipped when its id is known, its track isn't in the library, or
+/// its values make no sense. An end after `now_ms` (a clock that runs
 /// ahead) counts as now.
 pub fn merge_listens(
     conn: &Connection,
@@ -146,15 +162,17 @@ pub fn merge_listens(
         let Some(times) = usable(listen, now_ms) else {
             continue;
         };
-        let wanted: bool = tx
+        let track_id: Option<String> = tx
             .prepare_cached(
-                "SELECT EXISTS (SELECT 1 FROM tracks WHERE id = ?1)
+                "SELECT id FROM tracks
+                 WHERE id = COALESCE((SELECT track_id FROM merged_tracks WHERE old_id = ?1), ?1)
                     AND NOT EXISTS (SELECT 1 FROM listen_events WHERE id = ?2)",
             )?
-            .query_row([&listen.track_id, &listen.id], |row| row.get(0))?;
-        if !wanted {
+            .query_row([&listen.track_id, &listen.id], |row| row.get(0))
+            .optional()?;
+        let Some(track_id) = track_id else {
             continue;
-        }
+        };
         let device_id = match &device_id {
             Some(id) => id,
             None => device_id.insert(upsert_device(&tx, device)?),
@@ -167,7 +185,7 @@ pub fn merge_listens(
         )?
         .execute(params![
             listen.id,
-            listen.track_id,
+            track_id,
             times.started_at,
             times.ended_at,
             listen.listened_seconds,
@@ -178,7 +196,7 @@ pub fn merge_listens(
             device_id,
             profile_id,
         ])?;
-        tracks.insert(listen.track_id.clone());
+        tracks.insert(track_id);
     }
     for track in &tracks {
         refresh_counters(&tx, track)?;

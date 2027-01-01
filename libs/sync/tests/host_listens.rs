@@ -80,6 +80,7 @@ fn page(conn: &Connection, epoch: Option<&str>, after: u64, size: usize) -> List
     let query = ListensQuery {
         epoch: epoch.map(Into::into),
         after,
+        last: None,
     };
     read_listens_page(conn, &query, true, size).unwrap()
 }
@@ -265,4 +266,50 @@ fn a_cleared_or_restored_history_is_read_again_from_the_start() {
     assert!(restored.reset);
     assert_eq!(ids(&restored), [id(1)]);
     assert_eq!(restored.seq, 1);
+}
+
+#[test]
+fn a_restored_history_that_has_caught_up_is_read_again_from_the_start() {
+    let conn = host();
+    let ended = "2026-07-13T12:03:00Z";
+    merge(
+        &conn,
+        "a",
+        vec![play(1, TRACK_A, ended), play(2, TRACK_A, ended)],
+    );
+    let first = page(&conn, None, 0, 10);
+    let query = ListensQuery {
+        epoch: Some(first.epoch),
+        after: first.seq,
+        last: first.listens.last().map(|l| l.id.clone()),
+    };
+    assert!(!read_listens_page(&conn, &query, true, 10).unwrap().reset);
+
+    // Back to a backup from before the second, then two more plays.
+    conn.execute_batch(&format!(
+        "DELETE FROM listen_events WHERE id = '{}'; UPDATE library_meta SET listen_seq = 1;",
+        id(2)
+    ))
+    .unwrap();
+    merge(
+        &conn,
+        "b",
+        vec![play(3, TRACK_A, ended), play(4, TRACK_A, ended)],
+    );
+    let restored = read_listens_page(&conn, &query, true, 10).unwrap();
+    assert!(restored.reset);
+    assert_eq!(ids(&restored), [id(1), id(3), id(4)]);
+}
+
+#[test]
+fn a_listen_of_a_merged_track_goes_to_the_one_kept() {
+    let conn = host();
+    conn.execute(
+        "INSERT INTO merged_tracks (old_id, track_id) VALUES ('old', ?1)",
+        [TRACK_B],
+    )
+    .unwrap();
+    let listens = vec![play(1, "old", "2026-07-13T12:03:00Z")];
+    assert_eq!(merge(&conn, "a", listens), [TRACK_B]);
+    assert_eq!(counters(&conn, TRACK_B).0, 1);
 }

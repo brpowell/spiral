@@ -120,7 +120,7 @@ final class SmokeTests: XCTestCase {
         XCTAssertFalse(pending.more)
         try replica.listensUploadedJson(sent: pending.body, response: Data(#"{"recording":true}"#.utf8))
         XCTAssertNil(try replica.pendingListens())
-        XCTAssertEqual(try replica.listensPlace(), ListensPlace(epoch: nil, after: 0))
+        XCTAssertEqual(try replica.listensPlace(), ListensPlace(epoch: nil, after: 0, last: nil))
     }
 
     func testBadBytesThrow() throws {

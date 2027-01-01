@@ -24,7 +24,9 @@
 //! They live in a file of their own, attached as `unsent`, because they must
 //! outlive this replica: pairing again starts a new one. Each is marked with
 //! its library and only ever goes back to that one. Until the app names a
-//! file ([`Replica::open_with_unsent`]) they are kept in memory.
+//! file ([`Replica::open_with_unsent`]) they are kept in memory. A damaged
+//! file is moved aside (`.damaged`) and a new one started: it must not keep
+//! the library from opening, and pairing again wouldn't replace it.
 //!
 //! # Starting over
 //!
@@ -38,7 +40,9 @@ use crate::listens::{
     ListenDevice, ListenRecord, ListenUpload, ListenUploadResponse, ListensPage, ListensQuery,
     NewListen,
 };
-use rusqlite::{params, Connection, OptionalExtension, Row, Transaction, TransactionBehavior};
+use rusqlite::{
+    params, Connection, ErrorCode, OptionalExtension, Row, Transaction, TransactionBehavior,
+};
 use spiral_listening::{
     format_time_ms, parse_time_ms, play_stats, popularity, Listen, PlayStats, PopularityParams,
 };
@@ -76,6 +80,45 @@ const UNSENT_MIGRATIONS: &[&str] = &[
 
 /// Attaches the file unsent listens are kept in, or memory without one.
 pub(super) fn attach_unsent(conn: &mut Connection, path: Option<&Path>) -> Result<()> {
+    match (try_attach_unsent(conn, path), path) {
+        (Err(ReplicaError::Sqlite(e)), Some(path)) if is_damage(&e) => {
+            // Not attached when it isn't a database at all. Any other failure
+            // shows when the new one is attached.
+            let _ = conn.execute("DETACH DATABASE unsent", []);
+            move_aside(path)?;
+            try_attach_unsent(conn, Some(path))
+        }
+        (result, _) => result,
+    }
+}
+
+fn is_damage(error: &rusqlite::Error) -> bool {
+    matches!(
+        error.sqlite_error_code(),
+        Some(ErrorCode::NotADatabase | ErrorCode::DatabaseCorrupt)
+    )
+}
+
+/// Renames a database and what SQLite keeps beside it, replacing an earlier
+/// one that was moved.
+fn move_aside(path: &Path) -> Result<()> {
+    for suffix in ["-wal", "-shm", ""] {
+        let beside = |tail: &str| {
+            let mut name = path.as_os_str().to_owned();
+            name.push(tail);
+            name
+        };
+        match std::fs::rename(beside(suffix), beside(&format!(".damaged{suffix}"))) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(e)).into());
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn try_attach_unsent(conn: &mut Connection, path: Option<&Path>) -> Result<()> {
     match path {
         Some(path) => {
             conn.execute("ATTACH DATABASE ?1 AS unsent", [path.to_string_lossy()])?;
@@ -86,6 +129,16 @@ pub(super) fn attach_unsent(conn: &mut Connection, path: Option<&Path>) -> Resul
             }
             // Nothing else has these listens, so they must survive power loss.
             conn.execute_batch("PRAGMA unsent.synchronous = FULL;")?;
+            // Small, so this is quick. Damage found later would stop every write.
+            let check: String =
+                conn.query_row("PRAGMA unsent.quick_check(1)", [], |row| row.get(0))?;
+            if check != "ok" {
+                return Err(rusqlite::Error::SqliteFailure(
+                    rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT),
+                    Some(check),
+                )
+                .into());
+            }
         }
         None => {
             conn.execute("ATTACH DATABASE ':memory:' AS unsent", [])?;
@@ -289,10 +342,11 @@ impl Replica {
     pub fn listens_query(&self) -> Result<ListensQuery> {
         Ok(self
             .conn
-            .query_row("SELECT epoch, seq FROM listen_state", [], |row| {
+            .query_row("SELECT epoch, seq, last_id FROM listen_state", [], |row| {
                 Ok(ListensQuery {
                     epoch: row.get(0)?,
                     after: row.get(1)?,
+                    last: row.get(2)?,
                 })
             })?)
     }
@@ -348,8 +402,14 @@ impl Replica {
                 .execute([&device.id, &device.kind, &device.name])?;
         }
         tx.execute(
-            "UPDATE listen_state SET epoch = ?1, seq = ?2",
-            params![page.epoch, page.seq],
+            "UPDATE listen_state SET epoch = ?1, seq = ?2,
+                 last_id = COALESCE(?3, CASE WHEN ?4 THEN NULL ELSE last_id END)",
+            params![
+                page.epoch,
+                page.seq,
+                page.listens.last().map(|l| &l.id),
+                page.reset
+            ],
         )?;
         changed |= set_recording(&tx, page.recording)?;
         tx.commit()?;
@@ -473,7 +533,10 @@ pub(super) fn before_snapshot(tx: &Transaction, library_id: &str) -> Result<()> 
              UPDATE listen_state SET recording = 1;",
         )?;
     }
-    tx.execute("UPDATE listen_state SET epoch = NULL, seq = 0", [])?;
+    tx.execute(
+        "UPDATE listen_state SET epoch = NULL, seq = 0, last_id = NULL",
+        [],
+    )?;
     Ok(())
 }
 

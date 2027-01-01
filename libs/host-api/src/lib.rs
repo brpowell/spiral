@@ -63,7 +63,7 @@
 //!   whose hash doesn't match the host's copy after it is
 //!   `inventory_needed`, and changes nothing.
 //!
-//! - `GET /v1/listens?epoch=&after=`: the next
+//! - `GET /v1/listens?epoch=&after=&last=`: the next
 //!   [`ListensPage`](spiral_sync::ListensPage) of the listening history.
 //! - `POST /v1/listens`: a [`ListenUpload`](spiral_sync::ListenUpload) in,
 //!   a [`ListenUploadResponse`](spiral_sync::ListenUploadResponse) out. Both

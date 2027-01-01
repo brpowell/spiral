@@ -1075,7 +1075,7 @@ async fn changes(
     Ok(Json(state.library.changes(&cursor).await?).into_response())
 }
 
-/// `GET /v1/listens?epoch=&after=`: the next page of the listening history
+/// `GET /v1/listens?epoch=&after=&last=`: the next page of the listening history
 /// ([`ListensPage`](spiral_sync::ListensPage)) after the one the device last
 /// stored ([`ListensQuery`]).
 async fn listens(
