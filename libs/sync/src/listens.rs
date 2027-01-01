@@ -53,6 +53,11 @@ pub struct ListensQuery {
     /// The `seq` of the last page it stored.
     #[serde(default)]
     pub after: u64,
+    /// The id of the last listen it was sent, if any since it started over.
+    /// A host that doesn't have it at or before `after` was restored from a
+    /// backup and has handed those places out again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<String>,
 }
 
 /// The next listens in the feed, oldest place first.
