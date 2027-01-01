@@ -287,46 +287,6 @@ pub fn save_track(
     Ok(id)
 }
 
-/// Insert a listen event. Qualifying events bump `play_count` and `last_played_at`.
-///
-/// A close counts as a play when any of:
-/// - `completion == "natural_end"`, or
-/// - `listened_seconds >= 30`, or
-/// - `listened_seconds >= 50%` of known `track_duration_seconds`
-///
-/// Short skips are still stored; they do not inflate counters.
-pub const LISTEN_QUALIFY_SECONDS: f64 = 30.0;
-pub const LISTEN_QUALIFY_RATIO: f64 = 0.5;
-
-pub fn listen_event_qualifies(event: &ListenEventInput) -> bool {
-    listen_qualifies(
-        &event.completion,
-        event.listened_seconds,
-        event.track_duration_seconds,
-    )
-}
-
-/// The qualifying rule on its own fields, so stored events can be judged by the same rule that
-/// decided whether they bumped `play_count`.
-pub fn listen_qualifies(
-    completion: &str,
-    listened_seconds: f64,
-    track_duration_seconds: Option<f64>,
-) -> bool {
-    if completion == "natural_end" {
-        return true;
-    }
-    if listened_seconds >= LISTEN_QUALIFY_SECONDS {
-        return true;
-    }
-    if let Some(duration) = track_duration_seconds {
-        if duration > 0.0 && listened_seconds >= duration * LISTEN_QUALIFY_RATIO {
-            return true;
-        }
-    }
-    false
-}
-
 fn track_listen_counters(
     conn: &Connection,
     track_id: &TrackId,
@@ -353,11 +313,17 @@ pub fn skip_listen_event_recording(
     })
 }
 
+/// Insert a listen event. One that counts as a play (`spiral_listening::qualifies`) bumps
+/// `play_count` and `last_played_at`; short skips are still stored but leave them alone.
 pub fn record_listen_event(
     conn: &mut Connection,
     event: &ListenEventInput,
 ) -> Result<RecordListenEventResult, rusqlite::Error> {
-    let qualifies = listen_event_qualifies(event);
+    let qualifies = spiral_listening::qualifies(
+        &event.completion,
+        event.listened_seconds,
+        event.track_duration_seconds,
+    );
     let tx = conn.transaction()?;
     let event_id = EventId::new();
 
@@ -1583,37 +1549,6 @@ mod tests {
             )
             .unwrap();
         assert!(last_played_at.is_none());
-    }
-
-    #[test]
-    fn listen_event_qualifies_at_threshold_boundaries() {
-        let mut base = sample_listen(&TrackId::new(), "skipped");
-        base.track_duration_seconds = Some(100.0);
-
-        let mut under_seconds = base.clone();
-        under_seconds.listened_seconds = 29.9;
-        assert!(!listen_event_qualifies(&under_seconds));
-
-        let mut at_seconds = base.clone();
-        at_seconds.listened_seconds = 30.0;
-        assert!(listen_event_qualifies(&at_seconds));
-
-        // Under 30s and under 50% of duration.
-        let mut under_ratio = base.clone();
-        under_ratio.listened_seconds = 14.0;
-        under_ratio.track_duration_seconds = Some(40.0);
-        assert!(!listen_event_qualifies(&under_ratio));
-
-        let mut at_ratio = base.clone();
-        at_ratio.listened_seconds = 20.0;
-        at_ratio.track_duration_seconds = Some(40.0);
-        assert!(listen_event_qualifies(&at_ratio));
-
-        let mut natural = base.clone();
-        natural.completion = "natural_end".into();
-        natural.listened_seconds = 1.0;
-        natural.track_duration_seconds = Some(300.0);
-        assert!(listen_event_qualifies(&natural));
     }
 
     #[test]
