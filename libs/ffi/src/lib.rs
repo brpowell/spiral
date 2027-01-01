@@ -9,6 +9,9 @@
 //! - Offline download bookkeeping on the same [`Replica`]: the queue, the
 //!   removals, the files held, the plan outbox and held reports. The app
 //!   downloads and deletes files; Rust decides which and keeps the books.
+//! - The listening history on the same [`Replica`]: plays recorded here and
+//!   waiting to be sent, the host's history, and the play counts and scores
+//!   they give, by `spiral-listening`'s rules.
 //! - [`CustomizationCache`]: what the host says to show (themes,
 //!   visualizers) and the files it needs, verified by hash and kept for the
 //!   next launch. The app downloads; Rust checks and keeps what arrives.
@@ -28,6 +31,7 @@ mod audio;
 mod customization;
 mod downloads;
 mod library;
+mod listens;
 mod replica;
 mod theme;
 mod visualizer;
@@ -43,6 +47,9 @@ pub use downloads::{
     PlanPatchRequest, QueuedDownload, RemovalReason, SwitchOnPreview,
 };
 pub use library::{AlbumInfo, ArtistInfo, ArtistMode, PlaylistInfo, TrackInfo};
+pub use listens::{
+    ListenEnd, ListensOutcome, ListensPlace, ListensUploadRequest, LocalListen, PlayStats,
+};
 pub use replica::{
     ChangesOutcome, HostState, Replica, ReplicaObserver, ReplicaUpdate, SnapshotReason, SyncAction,
     SyncCursor, SyncEntity,

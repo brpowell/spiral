@@ -66,8 +66,21 @@
 //!   asked for a full inventory.
 //! - `plan_outbox`: plan edits made on the device that the host hasn't
 //!   acknowledged yet, as JSON, in `seq` order.
+//!
+//! The listening history adds three tables (see [`listens`] for the rules):
+//!
+//! - `listen_events`: the host's listens, by id. `unconfirmed` marks those the
+//!   host hasn't sent since they were uploaded or since it said to start over;
+//!   count them like the rest.
+//! - `listen_devices`: the devices they were heard on.
+//! - `listen_state`: one row (`id = 1`): the place in the host's feed (`epoch`
+//!   is `NULL` before the first page), and whether the host records history.
+//!
+//! Listens recorded here and not yet sent are in another file, which a reader
+//! of this one doesn't see.
 
 pub mod downloads;
+pub mod listens;
 
 use crate::ids::{LibraryId, Rev};
 use crate::plan::{plan_sync, ResnapshotReason, SyncAction};
@@ -206,6 +219,32 @@ const MIGRATIONS: &[&str] = &[
          seq INTEGER PRIMARY KEY AUTOINCREMENT,
          edit_json TEXT NOT NULL
      );",
+    // 4: the host's listening history (see `listens`).
+    "CREATE TABLE listen_events (
+         id TEXT PRIMARY KEY NOT NULL,
+         track_id TEXT NOT NULL,
+         started_at TEXT NOT NULL,
+         ended_at TEXT NOT NULL,
+         listened_seconds REAL NOT NULL,
+         track_duration_seconds REAL,
+         completion TEXT NOT NULL,
+         device_id TEXT,
+         profile_id TEXT,
+         unconfirmed INTEGER NOT NULL DEFAULT 0
+     );
+     CREATE INDEX listen_events_by_track ON listen_events(track_id);
+     CREATE TABLE listen_devices (
+         id TEXT PRIMARY KEY NOT NULL,
+         kind TEXT NOT NULL,
+         name TEXT NOT NULL
+     );
+     CREATE TABLE listen_state (
+         id INTEGER PRIMARY KEY CHECK (id = 1),
+         epoch TEXT,
+         seq INTEGER NOT NULL DEFAULT 0,
+         recording INTEGER NOT NULL DEFAULT 1
+     );
+     INSERT INTO listen_state (id) VALUES (1);",
 ];
 
 /// Why the replica couldn't be opened, read or written.
@@ -392,8 +431,21 @@ impl fmt::Debug for Replica {
 
 impl Replica {
     /// Opens the replica at `path`, creating it if needed, in WAL mode and
-    /// migrated to [`SCHEMA_VERSION`].
+    /// migrated to [`SCHEMA_VERSION`]. Listens recorded here are lost when it
+    /// closes: an app that plays opens it with
+    /// [`open_with_unsent`](Self::open_with_unsent).
     pub fn open(path: impl AsRef<Path>) -> Result<Replica> {
+        Self::open_attached(path.as_ref(), None)
+    }
+
+    /// [`open`](Self::open), keeping listens the host doesn't have yet in the
+    /// file `unsent`, created if needed. One file serves every replica the app
+    /// has: keep it when a replica is deleted.
+    pub fn open_with_unsent(path: impl AsRef<Path>, unsent: impl AsRef<Path>) -> Result<Replica> {
+        Self::open_attached(path.as_ref(), Some(unsent.as_ref()))
+    }
+
+    fn open_attached(path: &Path, unsent: Option<&Path>) -> Result<Replica> {
         let mut conn = Connection::open(path)?;
         // Declared foreign keys are for readers; the replica mirrors the host
         // as it is (see the module docs). The bundled SQLite turns them on by
@@ -409,6 +461,7 @@ impl Replica {
         // fetches them again.
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         migrate(&mut conn)?;
+        listens::attach_unsent(&mut conn, unsent)?;
         Ok(Replica {
             conn,
             listener: None,
@@ -439,6 +492,7 @@ impl Replica {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        listens::before_snapshot(&tx, cursor.library_id.as_str())?;
         for table in TABLES {
             tx.execute(&format!("DELETE FROM {}", table.name), [])?;
         }
@@ -466,6 +520,7 @@ impl Replica {
         for g in &snapshot.genre_settings {
             upsert_genre_setting(&tx, g)?;
         }
+        listens::after_catalog(&tx)?;
         write_cursor(&tx, &cursor)?;
         tx.commit()?;
         Ok(self.notify(ReplicaUpdate {
@@ -522,6 +577,7 @@ impl Replica {
             }
             changed.insert(change.key().entity());
         }
+        listens::after_catalog(&tx)?;
         write_cursor(&tx, &cursor)?;
         tx.commit()?;
         Ok(self.notify(ReplicaUpdate {

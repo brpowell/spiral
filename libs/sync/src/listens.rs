@@ -62,8 +62,9 @@ pub struct ListensPage {
     /// Changes when history is cleared.
     pub epoch: String,
     /// The client's copy doesn't lead up to this page: history was cleared,
-    /// or the host's library was restored from a backup. It drops the listens
-    /// it got from the host, keeping its own unsent ones, before storing this.
+    /// or the host's library was restored from a backup. It starts
+    /// over from this page, and once it has the last one holds only what came
+    /// since, and its own unsent listens.
     pub reset: bool,
     /// The place to read on from once this page is stored.
     pub seq: u64,

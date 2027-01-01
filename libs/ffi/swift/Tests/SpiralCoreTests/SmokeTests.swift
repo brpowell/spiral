@@ -98,6 +98,31 @@ final class SmokeTests: XCTestCase {
         }
     }
 
+    /// The listening history as the app drives it: record, send, read back.
+    func testListens() throws {
+        let replica = try Replica.openWithUnsent(
+            path: dir.appendingPathComponent("replica.db").path,
+            unsentPath: dir.appendingPathComponent("unsent.db").path
+        )
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "snapshot", withExtension: "json"))
+        _ = try replica.applySnapshotJson(json: try Data(contentsOf: url))
+
+        let listen = LocalListen(
+            trackId: "t1", startedAtMs: 1_784_505_400_000, endedAtMs: 1_784_505_600_000,
+            listenedSeconds: 200, trackDurationSeconds: 200.5
+        )
+        XCTAssertTrue(try replica.recordListen(listen: listen, end: .finished))
+        XCTAssertEqual(try replica.playStats()["t1"]?.playCount, 1)
+        let score = try XCTUnwrap(try replica.trackScores(nowMs: 1_784_505_600_000)["t1"])
+        XCTAssertEqual(score, 1, accuracy: 1e-9)
+
+        let pending = try XCTUnwrap(try replica.pendingListens())
+        XCTAssertFalse(pending.more)
+        try replica.listensUploadedJson(sent: pending.body, response: Data(#"{"recording":true}"#.utf8))
+        XCTAssertNil(try replica.pendingListens())
+        XCTAssertEqual(try replica.listensPlace(), ListensPlace(epoch: nil, after: 0))
+    }
+
     func testBadBytesThrow() throws {
         let replica = try Replica.open(path: dir.appendingPathComponent("replica.db").path)
         XCTAssertThrowsError(try replica.applySnapshotJson(json: Data("{".utf8))) { error in

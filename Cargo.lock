@@ -6076,6 +6076,7 @@ dependencies = [
  "spiral-analyser",
  "spiral-appearance",
  "spiral-grouping",
+ "spiral-listening",
  "spiral-sync",
  "spk-format",
  "tempfile",

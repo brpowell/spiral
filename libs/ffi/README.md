@@ -2,8 +2,8 @@
 
 Spiral's shared Rust for thin clients, through [UniFFI](https://mozilla.github.io/uniffi-rs/). The
 library is `spiral_core`. It wraps the client side of `spiral-sync` (the `client` feature: the
-replica) and `spiral-grouping`, and adds no rules of its own. The API is platform-neutral, so
-Android can use it through Kotlin bindings later.
+replica), `spiral-grouping` and `spiral-listening`, and adds no rules of its own. The API is
+platform-neutral, so Android can use it through Kotlin bindings later.
 
 ## API
 
@@ -49,6 +49,17 @@ Android can use it through Kotlin bindings later.
     (downloaded, wanted, held, and all/some/none). `switchOnPreview()` gives the track count and
     size "Download Everything" would still download. `heldSummary()`
     counts the held files and their bytes without reading each one.
+- The listening history, on the same `Replica`. Open it with
+  `openWithUnsent(path:unsentPath:)`: plays the host doesn't have yet live in a file of their own,
+  so they outlive a replica that is deleted when the device pairs again.
+  - Record: `recordListen(listen:end:)` when a track closes, `checkpointListen(listen:)` while it
+    plays, `recoverOpenListen()` once at launch.
+  - Send: `pendingListens()` as the `POST /v1/listens` body until it is `nil`, each answer to
+    `listensUploadedJson(sent:response:)`. Sending the same plays twice is safe.
+  - Read: after the catalog, `GET /v1/listens` from `listensPlace()` to
+    `applyListensPageJson(json:)` while it says `more`.
+  - `playStats()` gives play counts and last played by track, `trackScores(nowMs:)` popularity.
+    Both count unsent plays and are worked out on every call.
 - Customization, in its own folder: `CustomizationCache.open(dir:capabilities:)`. Swift fetches;
   Rust checks what arrives and decides what shows.
   - Send `capabilitiesJson(capabilities:)` as the hello's `capabilities`, with the same
@@ -97,7 +108,8 @@ Options: `--debug` for a fast unoptimized build, and `--intel-sim` to add `x86_6
 the simulator slice.
 
 Add `libs/ffi/swift` to an Xcode project as a local package and link the `SpiralCore` product. Run
-the script again after any change to `libs/ffi`, `libs/sync` or `libs/grouping`.
+the script again after any change to `libs/ffi`, `libs/sync`,
+`libs/listening` or `libs/grouping`.
 
 ## Tests
 
