@@ -41,7 +41,7 @@ protocol ArtworkTransport: Sendable {
 /// `libs/host-api/README.md` › Reconnecting describes. One `URLSession` for
 /// everything, so sync and artwork share connections (HTTP/2) and stay within
 /// the host's per-device connection limit.
-actor HostTransport: SyncTransport, ArtworkTransport, DownloadHost, CustomizationHost {
+actor HostTransport: SyncTransport, ListenTransport, ArtworkTransport, DownloadHost, CustomizationHost {
     private var host: SavedHost
     private var client: HostClient
     /// The address that last answered.
@@ -90,6 +90,16 @@ actor HostTransport: SyncTransport, ArtworkTransport, DownloadHost, Customizatio
         }
         let body = try? JSONEncoder().encode(Body(library_id: cursor.libraryId, rev: cursor.rev))
         _ = try await send("PUT", "/v1/devices/self/sync", body: body, timeout: 10)
+    }
+
+    func sendListens(_ body: Data) async throws(TransportError) -> Data {
+        try await send("POST", "/v1/listens", body: body, timeout: 20)
+    }
+
+    func listens(from place: ListensPlace) async throws(TransportError) -> Data {
+        var query = [URLQueryItem(name: "after", value: String(place.after))]
+        if let epoch = place.epoch { query.append(URLQueryItem(name: "epoch", value: epoch)) }
+        return try await get("/v1/listens", query: query, timeout: 20)
     }
 
     /// What playback needs to stream from the host: the pinned client, the

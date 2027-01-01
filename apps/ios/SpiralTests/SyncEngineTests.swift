@@ -86,7 +86,7 @@ final class SyncEngineTests: XCTestCase {
 
     override func setUpWithError() throws {
         folder = URL.temporaryDirectory.appending(path: "replica-\(UUID().uuidString)")
-        replica = try ReplicaFiles(folder: folder).open(for: "device")
+        replica = try ReplicaFiles(folder: folder, unsentListens: unsentListens(beside: folder)).open(for: "device")
     }
 
     override func tearDown() {
@@ -396,7 +396,7 @@ final class ReplicaFilesTests: XCTestCase {
     }
 
     func testEachPairingHasItsOwnFile() {
-        let files = ReplicaFiles(folder: folder)
+        let files = ReplicaFiles(folder: folder, unsentListens: unsentListens(beside: folder))
         XCTAssertNotEqual(files.database(for: "a"), files.database(for: "b"))
         XCTAssertEqual(files.database(for: "01a25286-36b1").lastPathComponent, "library-01a25286-36b1.sqlite")
         for odd in ["../x", "a/b", "", String(repeating: "a", count: 65)] {
@@ -417,7 +417,7 @@ final class ReplicaFilesTests: XCTestCase {
         XCTAssertEqual(first.deviceId, second.deviceId)
         XCTAssertNotEqual(first.replicaId, second.replicaId)
 
-        let files = ReplicaFiles(folder: folder)
+        let files = ReplicaFiles(folder: folder, unsentListens: unsentListens(beside: folder))
         XCTAssertNotEqual(files.database(for: first.replicaId), files.database(for: second.replicaId))
         var old: Replica? = try files.open(for: first.replicaId)
         let oldHost = FakeTransport()
@@ -459,7 +459,7 @@ final class ReplicaFilesTests: XCTestCase {
     }
 
     func testOpeningRemovesOtherPairingsFiles() throws {
-        let files = ReplicaFiles(folder: folder)
+        let files = ReplicaFiles(folder: folder, unsentListens: unsentListens(beside: folder))
         _ = try files.open(for: "old")
         _ = try files.open(for: "new")
         let names = try FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false))

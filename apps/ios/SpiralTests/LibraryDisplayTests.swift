@@ -15,7 +15,7 @@ final class DisplayNameTests: XCTestCase {
     func testTheReplicaGivesNilForUnknownAlbumsAndArtists() throws {
         let folder = URL.temporaryDirectory.appending(path: "replica-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }
-        let replica = try ReplicaFiles(folder: folder).open(for: "device")
+        let replica = try ReplicaFiles(folder: folder, unsentListens: unsentListens(beside: folder)).open(for: "device")
         _ = try replica.applySnapshotJson(json: snapshotFixture)
 
         // The fixture has a track with neither album nor artist.
@@ -55,7 +55,7 @@ final class LibrarySortTests: XCTestCase {
     func testAnArtistsAlbumsSortByTitleAndKeepTrackOrder() throws {
         let folder = URL.temporaryDirectory.appending(path: "replica-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }
-        let replica = try ReplicaFiles(folder: folder).open(for: "device")
+        let replica = try ReplicaFiles(folder: folder, unsentListens: unsentListens(beside: folder)).open(for: "device")
         _ = try replica.applySnapshotJson(json: snapshotFixture)
         let tracks = Dictionary(uniqueKeysWithValues: try replica.tracks().map { ($0.id, $0) })
         let albums = Dictionary(uniqueKeysWithValues: try replica.albums().map { ($0.key, $0) })
