@@ -2002,6 +2002,8 @@ fn track_audio_version(conn: &Connection) -> Result<(), rusqlite::Error> {
 ///   the feed. `library_meta` gains `listen_seq` (the last place handed out),
 ///   `listen_epoch` (changes when history is cleared, so readers start over)
 ///   and `default_profile_id`.
+/// - `merged_tracks` maps the id of a track that was merged into another to the
+///   one kept. A phone that was away still sends plays under the old id.
 /// - Triggers give an event the next place when it is inserted or moves to
 ///   another track. Listens stay out of `change_log`: clients from before this
 ///   can't read a new entity, and every play would be a catalog change.
@@ -2020,6 +2022,11 @@ fn listen_origins_and_feed(conn: &Connection) -> Result<(), rusqlite::Error> {
             name TEXT NOT NULL,
             install_id TEXT UNIQUE
         );
+        CREATE TABLE merged_tracks (
+            old_id TEXT PRIMARY KEY NOT NULL,
+            track_id TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE
+        );
+        CREATE INDEX idx_merged_tracks_track_id ON merged_tracks(track_id);
         ALTER TABLE library_meta ADD COLUMN listen_seq INTEGER NOT NULL DEFAULT 0;
         ALTER TABLE library_meta ADD COLUMN listen_epoch TEXT NOT NULL DEFAULT '';
         ALTER TABLE library_meta ADD COLUMN default_profile_id TEXT NOT NULL DEFAULT '';
@@ -2662,6 +2669,7 @@ mod tests {
             // v13 adds one device for the computer that recorded the events there are.
             if from < 13 {
                 expected.push(("listen_devices".to_string(), 1));
+                expected.push(("merged_tracks".to_string(), 0));
             }
             expected.sort();
 

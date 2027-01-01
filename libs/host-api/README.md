@@ -367,7 +367,7 @@ Sync routes (`/v1/sync/*`) let a client mirror the catalog. Content routes serve
 | `GET /v1/devices/self/downloads/plan` | The calling device's download plan, with an `ETag` (see below) |
 | `PATCH /v1/devices/self/downloads/plan` | The whole plan, after the device's edits |
 | `PUT /v1/devices/self/downloads` | `ok`, or `inventory_needed`: what the calling device holds |
-| `GET /v1/listens?epoch=&after=` | A page of the listening history (see below) |
+| `GET /v1/listens?epoch=&after=&last=` | A page of the listening history (see below) |
 | `POST /v1/listens` | Whether the host records history, after adding the calling device's listens |
 | `GET /v1/customization` | What the calling device should show, with an `ETag` (see below) |
 | `GET /v1/files/{sha256}` | A file a current customization slot names. Immutable. |
@@ -507,7 +507,9 @@ are never sent. Every paired device can read the whole history.
   history is off). Sending again after a lost answer is safe, since the host keeps one of each id.
   The host works out the device from the token. 409 is another library's upload.
 - `GET /v1/listens` answers up to 1,000 listens after the device's place, and the place to read on
-  from. `reset` says to start over: the history was cleared, or the library restored.
+  from. `last` is the id of the last listen the device was sent. `reset` says to start over: the
+  history was cleared, or the library restored, which the host can tell from `last` even once it
+  has as many plays as before.
 - `recording: false` in either answer means history is off on the host. Devices then record nothing
   and drop what they haven't sent.
 
