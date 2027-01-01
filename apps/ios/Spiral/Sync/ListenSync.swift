@@ -49,7 +49,7 @@ final class ListenRecorder: Sendable {
 protocol ListenTransport: Sendable {
     /// `POST /v1/listens`.
     func sendListens(_ body: Data) async throws(TransportError) -> Data
-    /// `GET /v1/listens?epoch=&after=`.
+    /// `GET /v1/listens?epoch=&after=&last=`.
     func listens(from place: ListensPlace) async throws(TransportError) -> Data
 }
 

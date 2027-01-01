@@ -99,6 +99,7 @@ actor HostTransport: SyncTransport, ListenTransport, ArtworkTransport, DownloadH
     func listens(from place: ListensPlace) async throws(TransportError) -> Data {
         var query = [URLQueryItem(name: "after", value: String(place.after))]
         if let epoch = place.epoch { query.append(URLQueryItem(name: "epoch", value: epoch)) }
+        if let last = place.last { query.append(URLQueryItem(name: "last", value: last)) }
         return try await get("/v1/listens", query: query, timeout: 20)
     }
 

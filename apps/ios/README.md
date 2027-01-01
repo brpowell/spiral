@@ -105,7 +105,7 @@ The library has one history, kept by the host, with every device's plays in it.
   everyone. Plays made away from the host wait on the phone. Sending twice is harmless.
 - Plays not sent yet are in `Application Support/UnsentListens.sqlite`, apart from the library copy
   and backed up, so they outlive forgetting the host or pairing again. They only ever go to the
-  library they are from.
+  library they are from. A damaged one is renamed `.damaged` and a new one started.
 - With history off on the computer, the phone records nothing and drops what it hasn't sent.
 
 To try it with dev-host, add `--share-listens`. It writes to the database, so use a copy.
