@@ -1,6 +1,6 @@
--- Generated from the desktop app's fresh schema (version 12). Do not edit;
+-- Generated from the desktop app's fresh schema (version 13). Do not edit;
 -- regenerate with: cargo test --lib generate_host_schema_fixture -- --ignored (from apps/desktop/src-tauri)
-PRAGMA user_version = 12;
+PRAGMA user_version = 13;
 CREATE TABLE musicbrainz_entities (
   kind TEXT NOT NULL,
   mbid TEXT NOT NULL,
@@ -57,7 +57,7 @@ CREATE TABLE "listen_events" (
             skin_name TEXT,
             visualizer_id TEXT,
             visualizer_name TEXT
-        );
+        , device_id TEXT REFERENCES listen_devices(id), profile_id TEXT, seq INTEGER);
 CREATE TABLE "playlist_tracks" (
             playlist_id TEXT NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
             track_id TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
@@ -86,7 +86,7 @@ CREATE TABLE library_meta (
             id INTEGER PRIMARY KEY CHECK (id = 1),
             library_id TEXT NOT NULL,
             rev INTEGER NOT NULL DEFAULT 0
-        );
+        , listen_seq INTEGER NOT NULL DEFAULT 0, listen_epoch TEXT NOT NULL DEFAULT '', default_profile_id TEXT NOT NULL DEFAULT '');
 CREATE TABLE change_log (
             rev INTEGER PRIMARY KEY,
             entity TEXT NOT NULL,
@@ -320,5 +320,26 @@ CREATE TRIGGER change_log_tracks_update AFTER UPDATE ON tracks
                 INSERT INTO change_log (rev, entity, entity_id, op)
                     SELECT rev, 'track', NEW.id, 'upsert' FROM library_meta;
             END;
+CREATE TABLE listen_devices (
+            id TEXT PRIMARY KEY NOT NULL,
+            kind TEXT NOT NULL,
+            name TEXT NOT NULL,
+            install_id TEXT UNIQUE
+        );
+CREATE UNIQUE INDEX idx_listen_events_seq ON listen_events(seq);
+CREATE TRIGGER listen_events_seq_insert AFTER INSERT ON listen_events
+        BEGIN
+            UPDATE library_meta SET listen_seq = listen_seq + 1;
+            UPDATE listen_events SET seq = (SELECT listen_seq FROM library_meta)
+                WHERE id = NEW.id;
+        END;
+CREATE TRIGGER listen_events_seq_moved AFTER UPDATE OF track_id ON listen_events
+        WHEN OLD.track_id IS NOT NEW.track_id
+        BEGIN
+            UPDATE library_meta SET listen_seq = listen_seq + 1;
+            UPDATE listen_events SET seq = (SELECT listen_seq FROM library_meta)
+                WHERE id = NEW.id;
+        END;
 -- The change log triggers read and bump this row's rev.
-INSERT INTO library_meta (id, library_id, rev) VALUES (1, '018d0000-0000-7000-8000-00000000f1f0', 0);
+INSERT INTO library_meta (id, library_id, rev, listen_epoch, default_profile_id)
+    VALUES (1, '018d0000-0000-7000-8000-00000000f1f0', 0, 'epoch-1', 'profile-1');

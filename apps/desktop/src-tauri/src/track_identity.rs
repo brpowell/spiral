@@ -205,18 +205,11 @@ pub(crate) fn merge_into(
 ) -> rusqlite::Result<()> {
     conn.execute(
         "UPDATE tracks SET
-            play_count = play_count + (SELECT play_count FROM tracks WHERE id = ?2),
             rating = CASE WHEN rating > 0 THEN rating
                           ELSE (SELECT rating FROM tracks WHERE id = ?2) END,
-            last_played_at = MAX(COALESCE(last_played_at, ''),
-                                 COALESCE((SELECT last_played_at FROM tracks WHERE id = ?2), '')),
             date_added = MIN(date_added, (SELECT date_added FROM tracks WHERE id = ?2))
          WHERE id = ?1",
         params![keep, drop],
-    )?;
-    conn.execute(
-        "UPDATE tracks SET last_played_at = NULL WHERE id = ?1 AND last_played_at = ''",
-        params![keep],
     )?;
     // A playlist holding both keeps the kept row's entry; the other goes with
     // the dropped row.
@@ -228,6 +221,7 @@ pub(crate) fn merge_into(
         "UPDATE listen_events SET track_id = ?1 WHERE track_id = ?2",
         params![keep, drop],
     )?;
+    crate::listens::refresh_counters(conn, keep)?;
     conn.execute(
         "UPDATE OR IGNORE track_lyrics SET track_id = ?1 WHERE track_id = ?2",
         params![keep, drop],
@@ -327,17 +321,15 @@ pub(crate) mod tests {
         let old = insert_track(&conn, "Song.mp3", source);
         let new = insert_track(&conn, "song.mp3", source);
         conn.execute_batch(&format!(
-            "UPDATE tracks SET play_count = 3, rating = 80, missing_since = 'then' WHERE id = '{old}';
-             UPDATE tracks SET play_count = 1 WHERE id = '{new}';
+            "UPDATE tracks SET rating = 80, missing_since = 'then' WHERE id = '{old}';
              INSERT INTO playlists (id, title, date_created, last_used_at, position)
                  VALUES ('p', 'P', 'now', 'now', 'a0');
              INSERT INTO playlist_tracks (playlist_id, track_id, position) VALUES ('p', '{old}', 'a0');
-             INSERT INTO playlist_tracks (playlist_id, track_id, position) VALUES ('p', '{new}', 'a1');
-             INSERT INTO listen_events (id, track_id, started_at, ended_at, listened_seconds,
-                                        completion)
-                 VALUES ('e', '{new}', 'a', 'b', 1.0, 'complete');"
+             INSERT INTO playlist_tracks (playlist_id, track_id, position) VALUES ('p', '{new}', 'a1');"
         ))
         .unwrap();
+        crate::listens::add_test_plays(&conn, &old, 3);
+        crate::listens::add_test_plays(&conn, &new, 1);
         // An unrelated file is untouched.
         let other_dir = tmp.dir("Other");
         fs::write(other_dir.join("x.mp3"), b"y").unwrap();
@@ -367,7 +359,7 @@ pub(crate) mod tests {
             count(&format!(
                 "SELECT COUNT(*) FROM listen_events WHERE track_id = '{old}'"
             )),
-            1
+            4
         );
         assert!(crate::db::get_track_by_id(&conn, &unrelated)
             .unwrap()

@@ -93,6 +93,11 @@ const MIGRATIONS: &[Migration] = &[
         name: "track_audio_version",
         up: track_audio_version,
     },
+    Migration {
+        version: 13,
+        name: "listen_origins_and_feed",
+        up: listen_origins_and_feed,
+    },
 ];
 
 fn latest_version() -> i64 {
@@ -1987,6 +1992,89 @@ fn track_audio_version(conn: &Connection) -> Result<(), rusqlite::Error> {
     )
 }
 
+/// v13: listens say where they came from and can be read as a feed, so the
+/// desktop and its phones can share one history.
+///
+/// - `listen_devices` has a row for every device that has recorded a listen,
+///   this library's computers included. `install_id` recognises a device that
+///   comes back; rows are never deleted, so old listens keep their device.
+/// - `listen_events` gains `device_id`, `profile_id` and `seq`, its place in
+///   the feed. `library_meta` gains `listen_seq` (the last place handed out),
+///   `listen_epoch` (changes when history is cleared, so readers start over)
+///   and `default_profile_id`.
+/// - Triggers give an event the next place when it is inserted or moves to
+///   another track. Listens stay out of `change_log`: clients from before this
+///   can't read a new entity, and every play would be a catalog change.
+///
+/// Existing events get places in the order they ended, the default profile, and
+/// one device for the computer that recorded them. The first computer to record
+/// a listen after this takes that device over and names it.
+///
+/// Play counts and last played become pure caches, recomputed here from the
+/// events. No release counted a play without storing its event.
+fn listen_origins_and_feed(conn: &Connection) -> Result<(), rusqlite::Error> {
+    conn.execute_batch(
+        "CREATE TABLE listen_devices (
+            id TEXT PRIMARY KEY NOT NULL,
+            kind TEXT NOT NULL,
+            name TEXT NOT NULL,
+            install_id TEXT UNIQUE
+        );
+        ALTER TABLE library_meta ADD COLUMN listen_seq INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE library_meta ADD COLUMN listen_epoch TEXT NOT NULL DEFAULT '';
+        ALTER TABLE library_meta ADD COLUMN default_profile_id TEXT NOT NULL DEFAULT '';
+        ALTER TABLE listen_events ADD COLUMN device_id TEXT REFERENCES listen_devices(id);
+        ALTER TABLE listen_events ADD COLUMN profile_id TEXT;
+        ALTER TABLE listen_events ADD COLUMN seq INTEGER;",
+    )?;
+    conn.execute(
+        "UPDATE library_meta SET listen_epoch = ?1, default_profile_id = ?2",
+        params![
+            uuid::Uuid::now_v7().to_string(),
+            uuid::Uuid::now_v7().to_string()
+        ],
+    )?;
+    conn.execute(
+        "INSERT INTO listen_devices (id, kind, name)
+         SELECT ?1, 'computer', 'Computer' WHERE EXISTS (SELECT 1 FROM listen_events)",
+        [uuid::Uuid::now_v7().to_string()],
+    )?;
+    conn.execute_batch(
+        "UPDATE listen_events SET
+            device_id = (SELECT id FROM listen_devices),
+            profile_id = (SELECT default_profile_id FROM library_meta),
+            seq = ordered.place
+        FROM (SELECT id, ROW_NUMBER() OVER (ORDER BY ended_at, id) AS place
+              FROM listen_events) AS ordered
+        WHERE ordered.id = listen_events.id;
+        UPDATE library_meta SET listen_seq = (SELECT COUNT(*) FROM listen_events);
+        CREATE UNIQUE INDEX idx_listen_events_seq ON listen_events(seq);
+
+        CREATE TRIGGER listen_events_seq_insert AFTER INSERT ON listen_events
+        BEGIN
+            UPDATE library_meta SET listen_seq = listen_seq + 1;
+            UPDATE listen_events SET seq = (SELECT listen_seq FROM library_meta)
+                WHERE id = NEW.id;
+        END;
+        CREATE TRIGGER listen_events_seq_moved AFTER UPDATE OF track_id ON listen_events
+        WHEN OLD.track_id IS NOT NEW.track_id
+        BEGIN
+            UPDATE library_meta SET listen_seq = listen_seq + 1;
+            UPDATE listen_events SET seq = (SELECT listen_seq FROM library_meta)
+                WHERE id = NEW.id;
+        END;
+
+        UPDATE tracks SET play_count = 0, last_played_at = NULL;
+        UPDATE tracks SET play_count = played.plays, last_played_at = played.last
+        FROM (SELECT track_id, COUNT(*) AS plays, MAX(ended_at) AS last FROM listen_events
+              WHERE completion = 'natural_end' OR listened_seconds >= 30
+                 OR (track_duration_seconds > 0
+                     AND listened_seconds >= track_duration_seconds * 0.5)
+              GROUP BY track_id) AS played
+        WHERE played.track_id = tracks.id;",
+    )
+}
+
 /// The Spiral folder `db::open` recorded for this connection, if any. Spelled
 /// out here rather than shared with `sources`, so later changes there can't
 /// alter what migration 3 does.
@@ -2287,7 +2375,8 @@ mod tests {
              -- regenerate with: {REGENERATE_HOST_SCHEMA}\n\
              PRAGMA user_version = {version};\n{};\n\
              -- The change log triggers read and bump this row's rev.\n\
-             INSERT INTO library_meta (id, library_id, rev) VALUES (1, '{HOST_SCHEMA_LIBRARY_ID}', 0);\n",
+             INSERT INTO library_meta (id, library_id, rev, listen_epoch, default_profile_id)\n    \
+             VALUES (1, '{HOST_SCHEMA_LIBRARY_ID}', 0, 'epoch-1', 'profile-1');\n",
             ddl.join(";\n")
         );
         std::fs::write(host_schema_fixture(), out).unwrap();
@@ -2569,6 +2658,10 @@ mod tests {
                         _ => {}
                     }
                 }
+            }
+            // v13 adds one device for the computer that recorded the events there are.
+            if from < 13 {
+                expected.push(("listen_devices".to_string(), 1));
             }
             expected.sort();
 
@@ -3117,7 +3210,8 @@ mod tests {
             .unwrap();
         let track = crate::db::get_track_by_id(&conn, &id).unwrap().unwrap();
         assert_eq!(Path::new(&track.file_path), inside);
-        assert_eq!(track.play_count, 3);
+        // The fixture's counter said 3; v13 counts the one play stored.
+        assert_eq!(track.play_count, 1);
         assert_eq!(
             std::fs::read(&referenced).unwrap(),
             b"referenced audio",
@@ -3724,5 +3818,73 @@ mod tests {
         )
         .unwrap();
         assert_eq!(rev(&conn), before + 2);
+    }
+
+    #[test]
+    fn listens_get_an_origin_a_place_and_recomputed_counters() {
+        let conn = load_fixture(12);
+        // Song C: two stored plays against a counter of 3. A moment's skip doesn't count.
+        conn.execute_batch(&format!(
+            "INSERT INTO listen_events (id, track_id, started_at, ended_at, listened_seconds,
+                                        track_duration_seconds, completion)
+             VALUES ('018d0000-0000-7000-8000-0000000000e0', '{TRACK_C}', '2024-01-02T10:00:00Z',
+                     '2024-01-02T10:00:05Z', 5.0, 180.0, 'skipped');"
+        ))
+        .unwrap();
+        let rev = |conn: &Connection| -> i64 {
+            conn.query_row("SELECT rev FROM library_meta", [], |r| r.get(0))
+                .unwrap()
+        };
+        let before = rev(&conn);
+        run(&conn, None).unwrap();
+
+        let events: Vec<(String, i64)> = conn
+            .prepare("SELECT id, seq FROM listen_events ORDER BY seq")
+            .unwrap()
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get(1)?)))
+            .unwrap()
+            .map(|r| r.map(|(id, seq)| (id[34..].to_string(), seq)).unwrap())
+            .collect();
+        assert_eq!(
+            events,
+            [
+                ("e0".into(), 1),
+                ("e1".into(), 2),
+                ("e2".into(), 3),
+                ("e3".into(), 4)
+            ]
+        );
+        let stamped: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM listen_events e, library_meta m, listen_devices d
+                 WHERE e.device_id = d.id AND e.profile_id = m.default_profile_id
+                   AND m.default_profile_id != '' AND m.listen_epoch != '' AND m.listen_seq = 4
+                   AND d.install_id IS NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(stamped, 4);
+        let counters = |track: &str| -> (i64, Option<String>) {
+            conn.query_row(
+                "SELECT play_count, last_played_at FROM tracks WHERE id = ?1",
+                [track],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+        };
+        assert_eq!(counters(TRACK_A), (1, Some("2024-01-03T10:03:00Z".into())));
+        assert_eq!(counters(TRACK_C), (2, Some("2024-01-10T10:01:00Z".into())));
+        assert_eq!(rev(&conn), before, "no catalog change");
+    }
+
+    #[test]
+    fn a_new_library_has_no_listening_device_yet() {
+        let conn = mem();
+        run(&conn, None).unwrap();
+        let devices: i64 = conn
+            .query_row("SELECT COUNT(*) FROM listen_devices", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(devices, 0);
     }
 }

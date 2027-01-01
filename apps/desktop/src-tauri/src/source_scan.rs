@@ -1176,11 +1176,7 @@ mod tests {
         /// Give a track a play count and a playlist entry.
         fn listen_and_list(&self, track: &TrackId) {
             let conn = lock(&self.db);
-            conn.execute(
-                "UPDATE tracks SET play_count = 3 WHERE id = ?1",
-                params![track],
-            )
-            .unwrap();
+            crate::listens::add_test_plays(&conn, track, 3);
             let playlist = db::create_playlist(
                 &conn,
                 "Mix",

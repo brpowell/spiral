@@ -314,5 +314,6 @@ fn default_true() -> bool {
 #[serde(rename_all = "camelCase")]
 pub struct ClearListenHistoryResult {
     pub deleted_events: u64,
+    /// True when play counts may have changed, so the library must be read again.
     pub reset_counters: bool,
 }

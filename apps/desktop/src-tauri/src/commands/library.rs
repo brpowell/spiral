@@ -7,6 +7,7 @@ use crate::fs_probe::{self, Probed};
 use crate::ids::TrackId;
 use crate::import_files;
 use crate::library_organize::{self, OrganizeMetadata};
+use crate::listens;
 use crate::lyrics_normalize;
 use crate::lyrics_sidecar;
 use crate::metadata_reader;
@@ -28,6 +29,9 @@ use std::sync::Mutex;
 use tauri::{AppHandle, Manager, State};
 
 pub struct DbState(pub Mutex<rusqlite::Connection>);
+
+/// The computer new listens are recorded from; `None` when its id can't be kept.
+pub struct ThisComputerState(pub Option<listens::ThisComputer>);
 
 fn library_root(app: &AppHandle) -> PathBuf {
     PathBuf::from(settings::resolved_library_settings(app).library_root)
@@ -337,16 +341,17 @@ pub async fn refresh_library_metadata(
 pub fn record_listen_event(
     app: AppHandle,
     state: State<DbState>,
+    computer: State<ThisComputerState>,
     event: ListenEventInput,
 ) -> Result<RecordListenEventResult, String> {
     let mut conn = state.0.lock().map_err(|e| e.to_string())?;
     if !settings::listening_history_enabled(&app) {
-        return db::skip_listen_event_recording(&conn, &event.track_id).map_err(|e| {
+        return listens::skip_recording(&conn, &event.track_id).map_err(|e| {
             eprintln!("skip_listen_event_recording error: {e}");
             e.to_string()
         });
     }
-    db::record_listen_event(&mut conn, &event).map_err(|e| {
+    listens::record(&mut conn, &event, computer.0.as_ref()).map_err(|e| {
         eprintln!("record_listen_event error: {e}");
         e.to_string()
     })
@@ -358,7 +363,7 @@ pub fn clear_listen_history(
     within_hours: Option<u32>,
 ) -> Result<ClearListenHistoryResult, String> {
     let conn = state.0.lock().map_err(|e| e.to_string())?;
-    db::clear_listen_events(&conn, within_hours).map_err(|e| {
+    listens::clear(&conn, within_hours).map_err(|e| {
         eprintln!("clear_listen_history error: {e}");
         e.to_string()
     })
@@ -1524,13 +1529,8 @@ mod tests {
                 {
                     let conn = lib.db.lock().unwrap();
                     let scanned = insert_track(&conn, "new.wav", lib.a);
-                    conn.execute(
-                        "UPDATE tracks SET play_count = 2 WHERE id = ?1",
-                        [&lib.track],
-                    )
-                    .unwrap();
-                    conn.execute("UPDATE tracks SET play_count = 3 WHERE id = ?1", [&scanned])
-                        .unwrap();
+                    listens::add_test_plays(&conn, &lib.track, 2);
+                    listens::add_test_plays(&conn, &scanned, 3);
                     let playlist = db::create_playlist(
                         &conn,
                         "Mix",
