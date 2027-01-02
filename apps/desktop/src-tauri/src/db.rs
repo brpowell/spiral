@@ -1,10 +1,9 @@
 use crate::audio_properties::AudioProperties;
 use crate::db_migrations;
-use crate::ids::{EventId, PlaylistId, TrackId};
+use crate::ids::{PlaylistId, TrackId};
 use crate::models::{
-    ClearListenHistoryResult, ListenEventInput, LyricsFormat, LyricsLine, LyricsSource, Playlist,
-    PlaylistImageMode, RecordListenEventResult, Track, TrackInput, TrackLyricsRecord,
-    TrackMetadataUpdate,
+    LyricsFormat, LyricsLine, LyricsSource, Playlist, PlaylistImageMode, Track, TrackInput,
+    TrackLyricsRecord, TrackMetadataUpdate,
 };
 use crate::position_key;
 use crate::sources::{self, SourceRoots};
@@ -285,136 +284,6 @@ pub fn save_track(
         |row| row.get(0),
     )?;
     Ok(id)
-}
-
-fn track_listen_counters(
-    conn: &Connection,
-    track_id: &TrackId,
-) -> Result<(u32, String), rusqlite::Error> {
-    conn.query_row(
-        "SELECT play_count, COALESCE(last_played_at, '') FROM tracks WHERE id = ?1",
-        params![track_id],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    )
-}
-
-/// Return current counters without inserting (recording disabled).
-pub fn skip_listen_event_recording(
-    conn: &Connection,
-    track_id: &TrackId,
-) -> Result<RecordListenEventResult, rusqlite::Error> {
-    let (play_count, last_played_at) = track_listen_counters(conn, track_id)?;
-    Ok(RecordListenEventResult {
-        event_id: EventId::default(),
-        play_count,
-        last_played_at,
-        counted: false,
-        recorded: false,
-    })
-}
-
-/// Insert a listen event. One that counts as a play (`spiral_listening::qualifies`) bumps
-/// `play_count` and `last_played_at`; short skips are still stored but leave them alone.
-pub fn record_listen_event(
-    conn: &mut Connection,
-    event: &ListenEventInput,
-) -> Result<RecordListenEventResult, rusqlite::Error> {
-    let qualifies = spiral_listening::qualifies(
-        &event.completion,
-        event.listened_seconds,
-        event.track_duration_seconds,
-    );
-    let tx = conn.transaction()?;
-    let event_id = EventId::new();
-
-    tx.execute(
-        "INSERT INTO listen_events (
-            id, track_id, started_at, ended_at, listened_seconds,
-            library_listened_seconds, skin_listened_seconds,
-            track_duration_seconds, completion, source, ui_mode,
-            theme_id, theme_name, skin_id, skin_name, visualizer_id, visualizer_name
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
-        params![
-            event_id,
-            event.track_id,
-            event.started_at,
-            event.ended_at,
-            event.listened_seconds,
-            event.library_listened_seconds,
-            event.skin_listened_seconds,
-            event.track_duration_seconds,
-            event.completion,
-            event.source,
-            event.ui_mode,
-            event.theme_id,
-            event.theme_name,
-            event.skin_id,
-            event.skin_name,
-            event.visualizer_id,
-            event.visualizer_name,
-        ],
-    )?;
-    if qualifies {
-        tx.execute(
-            "UPDATE tracks SET
-                play_count = play_count + 1,
-                last_played_at = ?1
-             WHERE id = ?2",
-            params![event.ended_at, event.track_id],
-        )?;
-    }
-
-    let (play_count, last_played_at) = track_listen_counters(&tx, &event.track_id)?;
-
-    tx.commit()?;
-
-    Ok(RecordListenEventResult {
-        event_id,
-        play_count,
-        last_played_at: if qualifies {
-            event.ended_at.clone()
-        } else {
-            last_played_at
-        },
-        counted: qualifies,
-        recorded: true,
-    })
-}
-
-/// Clear listen history.
-///
-/// When `within_hours` is `Some(h)`, deletes events with `ended_at` in the last
-/// `h` hours (browser-style “clear recent”). When `None`, deletes all events and
-/// resets `play_count` / `last_played_at` on every track.
-pub fn clear_listen_events(
-    conn: &Connection,
-    within_hours: Option<u32>,
-) -> Result<ClearListenHistoryResult, rusqlite::Error> {
-    let deleted = if let Some(hours) = within_hours {
-        let cutoff = (Utc::now() - chrono::Duration::hours(i64::from(hours)))
-            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        let n = conn.execute(
-            "DELETE FROM listen_events WHERE ended_at >= ?1",
-            params![cutoff],
-        )?;
-        n as u64
-    } else {
-        let n = conn.execute("DELETE FROM listen_events", [])?;
-        n as u64
-    };
-
-    let reset_counters = within_hours.is_none();
-    if reset_counters {
-        conn.execute(
-            "UPDATE tracks SET play_count = 0, last_played_at = NULL",
-            [],
-        )?;
-    }
-
-    Ok(ClearListenHistoryResult {
-        deleted_events: deleted,
-        reset_counters,
-    })
 }
 
 pub fn set_track_rating(
@@ -1290,27 +1159,6 @@ mod tests {
         }
     }
 
-    fn sample_listen(track_id: &TrackId, completion: &str) -> ListenEventInput {
-        ListenEventInput {
-            track_id: track_id.clone(),
-            started_at: "2026-07-13T12:00:00Z".into(),
-            ended_at: "2026-07-13T12:01:00Z".into(),
-            listened_seconds: 60.0,
-            library_listened_seconds: 60.0,
-            skin_listened_seconds: 0.0,
-            track_duration_seconds: Some(180.0),
-            completion: completion.into(),
-            source: "library".into(),
-            ui_mode: "library".into(),
-            theme_id: None,
-            theme_name: None,
-            skin_id: None,
-            skin_name: None,
-            visualizer_id: None,
-            visualizer_name: None,
-        }
-    }
-
     fn listen_event_count(conn: &Connection, track_id: &TrackId) -> i64 {
         conn.query_row(
             "SELECT COUNT(*) FROM listen_events WHERE track_id = ?1",
@@ -1448,181 +1296,10 @@ mod tests {
     }
 
     #[test]
-    fn record_listen_event_inserts_and_updates_counters() {
-        let mut conn = test_conn();
-        let id = save_track(&conn, &sample_input("/music/a.mp3"), MUSIC_SOURCE_ID).unwrap();
-
-        let mut event = sample_listen(&id, "natural_end");
-        event.ended_at = "2026-07-13T12:03:00Z".into();
-        event.listened_seconds = 180.0;
-        event.library_listened_seconds = 40.0;
-        event.skin_listened_seconds = 140.0;
-        event.ui_mode = "skin".into();
-        event.theme_id = Some("obsidian".into());
-        event.theme_name = Some("Obsidian".into());
-        event.skin_id = Some("vanilla".into());
-        event.skin_name = Some("Spiral Default".into());
-        event.visualizer_id = Some("bars".into());
-        event.visualizer_name = Some("Bars".into());
-
-        let result = record_listen_event(&mut conn, &event).unwrap();
-
-        assert_eq!(
-            uuid::Uuid::parse_str(result.event_id.as_str())
-                .unwrap()
-                .get_version_num(),
-            7
-        );
-        assert_eq!(result.play_count, 1);
-        assert!(result.counted);
-        assert!(result.recorded);
-        assert_eq!(result.last_played_at, "2026-07-13T12:03:00Z");
-
-        let track = get_track_by_id(&conn, &id).unwrap().unwrap();
-        assert_eq!(track.play_count, 1);
-        assert_eq!(
-            track.last_played_at.as_deref(),
-            Some("2026-07-13T12:03:00Z")
-        );
-
-        assert_eq!(listen_event_count(&conn, &id), 1);
-
-        let (completion, theme_id, theme_name, skin_name, ui_mode, lib_s, skin_s): (
-            String,
-            String,
-            String,
-            String,
-            String,
-            f64,
-            f64,
-        ) = conn
-            .query_row(
-                "SELECT completion, theme_id, theme_name, skin_name, ui_mode,
-                        library_listened_seconds, skin_listened_seconds
-                 FROM listen_events WHERE id = ?1",
-                params![result.event_id],
-                |row| {
-                    Ok((
-                        row.get(0)?,
-                        row.get(1)?,
-                        row.get(2)?,
-                        row.get(3)?,
-                        row.get(4)?,
-                        row.get(5)?,
-                        row.get(6)?,
-                    ))
-                },
-            )
-            .unwrap();
-        assert_eq!(completion, "natural_end");
-        assert_eq!(theme_id, "obsidian");
-        assert_eq!(theme_name, "Obsidian");
-        assert_eq!(skin_name, "Spiral Default");
-        assert_eq!(ui_mode, "skin");
-        assert_eq!(lib_s, 40.0);
-        assert_eq!(skin_s, 140.0);
-    }
-
-    #[test]
-    fn record_listen_event_short_skip_does_not_count() {
-        let mut conn = test_conn();
-        let id = save_track(&conn, &sample_input("/music/a.mp3"), MUSIC_SOURCE_ID).unwrap();
-
-        let mut event = sample_listen(&id, "skipped");
-        event.ended_at = "2026-07-13T12:00:10Z".into();
-        event.listened_seconds = 10.0;
-        event.track_duration_seconds = Some(180.0);
-
-        let result = record_listen_event(&mut conn, &event).unwrap();
-
-        assert!(result.recorded);
-        assert!(!result.counted);
-        assert_eq!(result.play_count, 0);
-        assert_eq!(result.last_played_at, "");
-        assert_eq!(listen_event_count(&conn, &id), 1);
-
-        let last_played_at: Option<String> = conn
-            .query_row(
-                "SELECT last_played_at FROM tracks WHERE id = ?1",
-                params![id],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert!(last_played_at.is_none());
-    }
-
-    #[test]
-    fn skip_listen_event_recording_leaves_history_untouched() {
-        let mut conn = test_conn();
-        let id = save_track(&conn, &sample_input("/music/a.mp3"), MUSIC_SOURCE_ID).unwrap();
-        record_listen_event(&mut conn, &sample_listen(&id, "natural_end")).unwrap();
-
-        let result = skip_listen_event_recording(&conn, &id).unwrap();
-        assert!(!result.recorded);
-        assert!(!result.counted);
-        assert_eq!(result.event_id, EventId::default());
-        assert_eq!(result.play_count, 1);
-        assert_eq!(listen_event_count(&conn, &id), 1);
-    }
-
-    #[test]
-    fn clear_listen_events_all_resets_counters() {
-        let mut conn = test_conn();
-        let a = save_track(&conn, &sample_input("/music/a.mp3"), MUSIC_SOURCE_ID).unwrap();
-        let b = save_track(&conn, &sample_input("/music/b.mp3"), MUSIC_SOURCE_ID).unwrap();
-        record_listen_event(&mut conn, &sample_listen(&a, "natural_end")).unwrap();
-        record_listen_event(&mut conn, &sample_listen(&b, "natural_end")).unwrap();
-
-        let cleared = clear_listen_events(&conn, None).unwrap();
-        assert_eq!(cleared.deleted_events, 2);
-        assert!(cleared.reset_counters);
-        assert_eq!(listen_event_count(&conn, &a), 0);
-        assert_eq!(get_track_by_id(&conn, &a).unwrap().unwrap().play_count, 0);
-        let last_played_at: Option<String> = conn
-            .query_row(
-                "SELECT last_played_at FROM tracks WHERE id = ?1",
-                params![a],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert!(last_played_at.is_none());
-    }
-
-    #[test]
-    fn clear_listen_events_within_hours_keeps_older_rows() {
-        let mut conn = test_conn();
-        let id = save_track(&conn, &sample_input("/music/a.mp3"), MUSIC_SOURCE_ID).unwrap();
-
-        let mut old = sample_listen(&id, "natural_end");
-        old.ended_at = "2020-01-01T00:00:00.000Z".into();
-        record_listen_event(&mut conn, &old).unwrap();
-
-        let mut recent = sample_listen(&id, "natural_end");
-        recent.ended_at = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        record_listen_event(&mut conn, &recent).unwrap();
-
-        assert_eq!(listen_event_count(&conn, &id), 2);
-        let cleared = clear_listen_events(&conn, Some(24)).unwrap();
-        assert_eq!(cleared.deleted_events, 1);
-        assert!(!cleared.reset_counters);
-        assert_eq!(listen_event_count(&conn, &id), 1);
-        assert_eq!(get_track_by_id(&conn, &id).unwrap().unwrap().play_count, 2);
-
-        let ended_at: String = conn
-            .query_row(
-                "SELECT ended_at FROM listen_events WHERE track_id = ?1",
-                params![id],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(ended_at, "2020-01-01T00:00:00.000Z");
-    }
-
-    #[test]
     fn delete_track_cascades_listen_events() {
-        let mut conn = test_conn();
+        let conn = test_conn();
         let id = save_track(&conn, &sample_input("/music/a.mp3"), MUSIC_SOURCE_ID).unwrap();
-        record_listen_event(&mut conn, &sample_listen(&id, "natural_end")).unwrap();
+        crate::listens::add_test_plays(&conn, &id, 1);
 
         assert_eq!(listen_event_count(&conn, &id), 1);
         delete_track(&conn, &id).unwrap();
@@ -1696,12 +1373,11 @@ mod tests {
 
     #[test]
     fn save_track_refresh_preserves_library_fields() {
-        let mut conn = test_conn();
+        let conn = test_conn();
         let path = "/music/refresh.mp3";
 
         let id = save_track(&conn, &sample_input(path), MUSIC_SOURCE_ID).unwrap();
-        record_listen_event(&mut conn, &sample_listen(&id, "natural_end")).unwrap();
-        record_listen_event(&mut conn, &sample_listen(&id, "natural_end")).unwrap();
+        crate::listens::add_test_plays(&conn, &id, 2);
         set_track_rating(&conn, &id, 128).unwrap();
 
         let before = get_track_by_id(&conn, &id).unwrap().unwrap();

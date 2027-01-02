@@ -1136,7 +1136,7 @@ pub fn shutdown_on_exit(app: &AppHandle) {
 }
 
 /// The name devices are told the host goes by: the computer's name.
-fn computer_name() -> String {
+pub(crate) fn computer_name() -> String {
     #[cfg(target_os = "macos")]
     {
         // The name in System Settings › General › Sharing, such as "Studio Mac".

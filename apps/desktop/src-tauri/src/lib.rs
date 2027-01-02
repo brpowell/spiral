@@ -49,6 +49,7 @@ mod linux_webgl_workers;
 mod linux_webkit_env;
 #[cfg(target_os = "linux")]
 mod linux_window_frame;
+mod listens;
 mod locale_country;
 mod lyrics_fetch;
 mod lyrics_fetch_cache;
@@ -119,7 +120,7 @@ pub(crate) const USER_AGENT: &str = concat!(
     " (https://spiralpowered.com)"
 );
 
-use commands::library::DbState;
+use commands::library::{DbState, ThisComputerState};
 use rating_sync::RatingSync;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -200,6 +201,14 @@ pub fn run() {
                 .expect("failed to init library");
             let conn = db::open_library(&db_path).expect("failed to open database");
             app.manage(DbState(Mutex::new(conn)));
+            let computer = settings::app_data_dir(app.handle()).and_then(|dir| {
+                listens::ThisComputer::load(&dir, library_host::computer_name())
+                    .map_err(|e| e.to_string())
+            });
+            if let Err(err) = &computer {
+                eprintln!("this computer's id for listening history: {err}");
+            }
+            app.manage(ThisComputerState(computer.ok()));
             app.manage(RatingSync::new());
             // Off by default; when on, it serves the library just opened.
             if let Err(err) = library_host::init(app.handle()) {
