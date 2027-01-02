@@ -1,0 +1,20 @@
+[package]
+name = "spiral-listening"
+version = "0.1.0"
+edition = "2021"
+description = "Spiral listening rules: what counts as a play, play counts and popularity scores"
+license = "FSL-1.1-Apache-2.0"
+repository = "https://github.com/brpowell/spiral"
+publish = false
+
+[dependencies]
+# Parses and writes timestamps. No clock: callers pass the time in.
+chrono = { version = "0.4", default-features = false, features = ["alloc"] }
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1"
+
+[lib]
+name = "spiral_listening"
+path = "src/lib.rs"

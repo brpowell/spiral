@@ -65,6 +65,7 @@ const IGNORE_PACKAGES = [
   "cargo:spiral-analyser",
   "cargo:spiral-appearance",
   "cargo:spiral-grouping",
+  "cargo:spiral-listening",
   "cargo:spiral-host-api",
   "cargo:spiral-sync",
 ];

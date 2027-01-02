@@ -55,6 +55,7 @@ dependencies = [
  "spiral-appearance",
  "spiral-grouping",
  "spiral-host-api",
+ "spiral-listening",
  "spiral-sync",
  "spk-format",
  "symphonia",
@@ -6126,6 +6127,15 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "spiral-listening"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
