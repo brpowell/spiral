@@ -60,6 +60,7 @@ import {
   ITEM_UPDATES_CHANGED_EVENT,
 } from "./lib/windows/appearanceWindow";
 import { openAboutWindow } from "./lib/windows/aboutWindow";
+import { startDeviceListens } from "@/lib/devices/deviceListens";
 import { startDeviceSyncToasts } from "./lib/devices/deviceSyncToast";
 import { startSourceScanTracking } from "./lib/files/sourceScanTracker";
 import { LIBRARY_TRACKS_CHANGED_EVENT } from "./lib/tauri";
@@ -256,6 +257,10 @@ function App() {
 
   useEffect(() => {
     if (devicesAvailable) return startDeviceSyncToasts();
+  }, [devicesAvailable]);
+
+  useEffect(() => {
+    if (devicesAvailable) return startDeviceListens();
   }, [devicesAvailable]);
 
   useEffect(() => {

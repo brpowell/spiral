@@ -4,11 +4,11 @@
 //! module reads the log. Nothing is stored, so any half-life works without a migration, and
 //! clearing listen history is reflected immediately.
 
-use crate::listens::read_listens;
 use chrono::{DateTime, Utc};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use spiral_listening::popularity;
+use spiral_sync::host_listens::read_listens;
 
 pub use spiral_listening::PopularityParams;
 

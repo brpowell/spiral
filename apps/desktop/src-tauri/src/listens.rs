@@ -11,8 +11,9 @@
 use crate::ids::{EventId, TrackId};
 use crate::models::{ClearListenHistoryResult, ListenEventInput, RecordListenEventResult};
 use chrono::Utc;
-use rusqlite::{params, Connection, OptionalExtension};
-use spiral_listening::{format_time_ms, parse_time_ms, play_stats, Listen};
+use rusqlite::{params, Connection};
+use spiral_listening::format_time_ms;
+use spiral_sync::host_listens::{self, upsert_device, ListeningDevice};
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -57,94 +58,25 @@ impl ThisComputer {
 /// The library's device row for this computer, added on first use. The entry the upgrade made for
 /// plays recorded before devices had names goes to the first computer that asks.
 fn computer_device(conn: &Connection, computer: &ThisComputer) -> rusqlite::Result<String> {
-    let known: Option<(String, String)> = conn
-        .query_row(
-            "SELECT id, name FROM devices WHERE install_id = ?1",
-            [&computer.install_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()?;
-    if let Some((id, name)) = known {
-        if name != computer.name {
-            conn.execute(
-                "UPDATE devices SET name = ?1 WHERE id = ?2",
-                params![computer.name, id],
-            )?;
-        }
-        return Ok(id);
-    }
-    let unclaimed: Option<String> = conn
-        .query_row(
-            "SELECT id FROM devices WHERE kind = ?1 AND install_id IS NULL",
-            [KIND_COMPUTER],
-            |row| row.get(0),
-        )
-        .optional()?;
-    if let Some(id) = unclaimed {
-        conn.execute(
-            "UPDATE devices SET install_id = ?1, name = ?2 WHERE id = ?3",
-            params![computer.install_id, computer.name, id],
-        )?;
-        return Ok(id);
-    }
-    let id = uuid::Uuid::now_v7().to_string();
     conn.execute(
-        "INSERT INTO devices (id, kind, name, install_id) VALUES (?1, ?2, ?3, ?4)",
-        params![id, KIND_COMPUTER, computer.name, computer.install_id],
+        "UPDATE devices SET install_id = ?1
+         WHERE kind = ?2 AND install_id IS NULL
+           AND NOT EXISTS (SELECT 1 FROM devices WHERE install_id = ?1)",
+        params![computer.install_id, KIND_COMPUTER],
     )?;
-    Ok(id)
-}
-
-/// The stored listens whose end time can be read, of one track or of all.
-pub fn read_listens(
-    conn: &Connection,
-    track_id: Option<&TrackId>,
-) -> rusqlite::Result<Vec<Listen>> {
-    const SELECT: &str = "SELECT id, track_id, ended_at, listened_seconds,
-                                 track_duration_seconds, completion
-                          FROM listen_events";
-    let read = |row: &rusqlite::Row| {
-        let ended_at: String = row.get(2)?;
-        let Some(ended_at_ms) = parse_time_ms(&ended_at) else {
-            return Ok(None);
-        };
-        Ok(Some(Listen {
-            id: row.get(0)?,
-            track_id: row.get(1)?,
-            ended_at_ms,
-            listened_seconds: row.get(3)?,
-            track_duration_seconds: row.get(4)?,
-            completion: row.get(5)?,
-        }))
-    };
-    match track_id {
-        Some(id) => conn
-            .prepare_cached(&format!("{SELECT} WHERE track_id = ?1"))?
-            .query_map([id], read)?
-            .filter_map(Result::transpose)
-            .collect(),
-        None => conn
-            .prepare(SELECT)?
-            .query_map([], read)?
-            .filter_map(Result::transpose)
-            .collect(),
-    }
+    upsert_device(
+        conn,
+        &ListeningDevice {
+            install_id: computer.install_id.clone(),
+            kind: KIND_COMPUTER.into(),
+            name: computer.name.clone(),
+        },
+    )
 }
 
 /// Recompute a track's play count and last played from its events.
 pub fn refresh_counters(conn: &Connection, track_id: &TrackId) -> rusqlite::Result<()> {
-    let stats = play_stats(&read_listens(conn, Some(track_id))?).remove(track_id.as_str());
-    conn.execute(
-        "UPDATE tracks SET play_count = ?1, last_played_at = ?2 WHERE id = ?3",
-        params![
-            stats.as_ref().map_or(0, |s| s.play_count),
-            stats
-                .as_ref()
-                .and_then(|s| format_time_ms(s.last_played_at_ms)),
-            track_id
-        ],
-    )?;
-    Ok(())
+    host_listens::refresh_counters(conn, track_id.as_str())
 }
 
 fn counters(conn: &Connection, track_id: &TrackId) -> rusqlite::Result<(u32, String)> {

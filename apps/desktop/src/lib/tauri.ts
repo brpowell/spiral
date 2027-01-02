@@ -1899,6 +1899,18 @@ export async function answerPairingRequest(
 export const LIBRARY_HOST_DOWNLOADS_EVENT = "library-host://downloads";
 
 /**
+ * Emitted with `DeviceListenCounters[]` when a device's plays were added to
+ * the history: every track that gained listens, with its counters now.
+ */
+export const LIBRARY_HOST_LISTENS_EVENT = "library-host://listens";
+
+export interface DeviceListenCounters {
+  trackId: string;
+  playCount: number;
+  lastPlayedAt: string | null;
+}
+
+/**
  * Pages of a device's tracks with their download status, from one read of
  * the library. Null for a device that isn't paired. Rejects with a
  * `LibraryHostError`.

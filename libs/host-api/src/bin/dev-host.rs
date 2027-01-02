@@ -3,7 +3,7 @@
 //! ```text
 //! dev-host --db <Library.db> [--spiral-folder <dir>] [--cache-dir <dir>]
 //!          [--identity-dir <dir>] [--addr 127.0.0.1:7878] [--token-file <file>]
-//!          [--pair] [--advertise] [--theme <theme.json>]
+//!          [--pair] [--advertise] [--theme <theme.json>] [--share-listens]
 //! ```
 //!
 //! The token comes from `--token-file` or else `SPIRAL_DEV_TOKEN`, never from
@@ -32,16 +32,21 @@
 //! active theme. It is read again whenever it changes, and devices subscribed
 //! to `customization_changed` hear of it. Its tokens go out unchecked, so a
 //! broken file tests the device's fallback.
+//!
+//! With `--share-listens`, devices read the library's listening history and
+//! add their own plays to it. It is the only thing that makes dev-host write
+//! to the database, so use a copy.
 
 use spiral_host_api::{
     router, serve_tls, AdvertiseConfig, Advertiser, AuthFuture, Authenticator, ConfirmFuture,
     CustomizationFile, CustomizationSource, DevTokenAuth, DeviceAuth, DeviceStore, HostApi,
-    HostFuture, HostIdentity, Pairing, PairingConfig, PairingConfirm, PairingWindow, ServeConfig,
-    SqliteHostLibrary,
+    HostFuture, HostIdentity, HostLibraryError, ListenLog, Pairing, PairingConfig, PairingConfirm,
+    PairingWindow, ServeConfig, SqliteHostLibrary,
 };
+use spiral_sync::host_listens::{merge_listens, ListeningDevice, Merged};
 use spiral_sync::{
-    Capabilities, CustomizationResponse, CustomizationRevision, FileHash, ItemId, PairingInvite,
-    Slot, SlotItem, SlotKind, APPEARANCE_SLOT,
+    Capabilities, CustomizationResponse, CustomizationRevision, FileHash, ItemId, ListenUpload,
+    PairingInvite, Slot, SlotItem, SlotKind, APPEARANCE_SLOT,
 };
 use std::ffi::OsString;
 use std::io::Write;
@@ -53,7 +58,8 @@ use tokio::sync::{mpsc, Mutex};
 
 const USAGE: &str = "usage: dev-host --db <Library.db> [--spiral-folder <dir>] \
                      [--cache-dir <dir>] [--identity-dir <dir>] [--addr <ip:port>] \
-                     [--token-file <file>] [--pair] [--advertise] [--theme <theme.json>]\n\
+                     [--token-file <file>] [--pair] [--advertise] [--theme <theme.json>] \
+                     [--share-listens]\n\
                      The token comes from --token-file or SPIRAL_DEV_TOKEN; with --pair it \
                      is optional.";
 
@@ -76,6 +82,7 @@ struct Args {
     pair: bool,
     advertise: bool,
     theme: Option<PathBuf>,
+    share_listens: bool,
 }
 
 /// Parses the arguments after the program name. `state_dir` is where the
@@ -94,6 +101,7 @@ fn parse_args(
     let mut pair = false;
     let mut advertise = false;
     let mut theme = None;
+    let mut share_listens = false;
     let mut args = args.into_iter();
     while let Some(flag) = args.next() {
         let flag = flag.to_string_lossy().into_owned();
@@ -106,6 +114,10 @@ fn parse_args(
         }
         if flag == "--advertise" {
             advertise = true;
+            continue;
+        }
+        if flag == "--share-listens" {
+            share_listens = true;
             continue;
         }
         let mut value = || args.next().ok_or_else(|| format!("{flag} needs a value"));
@@ -155,6 +167,7 @@ fn parse_args(
         pair,
         advertise,
         theme,
+        share_listens,
     })
 }
 
@@ -270,6 +283,32 @@ fn resolve(path: &Path) -> std::io::Result<PathBuf> {
                 existing = parent;
             }
         }
+    }
+}
+
+/// Adds devices' plays straight to the database.
+struct DevListenLog(PathBuf);
+
+impl ListenLog for DevListenLog {
+    fn recording(&self) -> bool {
+        true
+    }
+
+    fn merge(
+        &self,
+        device: &ListeningDevice,
+        upload: &ListenUpload,
+    ) -> Result<Merged, HostLibraryError> {
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(HostLibraryError::storage)?
+            .as_millis() as i64;
+        let conn = rusqlite::Connection::open_with_flags(
+            &self.0,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_err(HostLibraryError::storage)?;
+        merge_listens(&conn, device, upload, now_ms).map_err(HostLibraryError::storage)
     }
 }
 
@@ -598,6 +637,12 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let library = if args.share_listens {
+        println!("adding devices' plays to {}", args.db.display());
+        library.with_listen_log(DevListenLog(args.db.clone()))
+    } else {
+        library
+    };
     let listener = match tokio::net::TcpListener::bind(args.addr).await {
         Ok(listener) => listener,
         Err(e) => {
@@ -701,6 +746,7 @@ mod tests {
                 pair: false,
                 advertise: false,
                 theme: None,
+                share_listens: false,
             }
         );
         // A bare file name lives in the current folder.

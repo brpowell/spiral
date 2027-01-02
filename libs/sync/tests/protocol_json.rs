@@ -1119,3 +1119,83 @@ fn slots_are_checked_against_their_kind_limits() {
     unknown.kind = SlotKind::new("visualizer@2");
     assert_eq!(unknown.check_limits(), Err(LimitError::UnknownKind));
 }
+
+#[test]
+fn listens() {
+    pins(
+        &ListensPage {
+            library_id: LibraryId::new("lib"),
+            epoch: "e1".into(),
+            reset: true,
+            seq: 7,
+            more: false,
+            recording: true,
+            listens: vec![ListenRecord {
+                id: "l1".into(),
+                track_id: "t1".into(),
+                started_at: "2026-07-13T12:00:00.000Z".into(),
+                ended_at: "2026-07-13T12:03:00.000Z".into(),
+                listened_seconds: 180.0,
+                track_duration_seconds: Some(200.5),
+                completion: "natural_end".into(),
+                device_id: Some("d1".into()),
+                profile_id: None,
+            }],
+            devices: vec![ListenDevice {
+                id: "d1".into(),
+                kind: "phone".into(),
+                name: "iPhone".into(),
+            }],
+        },
+        json!({
+            "library_id": "lib",
+            "epoch": "e1",
+            "reset": true,
+            "seq": 7,
+            "more": false,
+            "recording": true,
+            "listens": [{
+                "id": "l1",
+                "track_id": "t1",
+                "started_at": "2026-07-13T12:00:00.000Z",
+                "ended_at": "2026-07-13T12:03:00.000Z",
+                "listened_seconds": 180.0,
+                "track_duration_seconds": 200.5,
+                "completion": "natural_end",
+                "device_id": "d1",
+                "profile_id": null,
+            }],
+            "devices": [{ "id": "d1", "kind": "phone", "name": "iPhone" }],
+        }),
+    );
+    pins(
+        &ListenUpload {
+            library_id: LibraryId::new("lib"),
+            listens: vec![NewListen {
+                id: "l1".into(),
+                track_id: "t1".into(),
+                started_at: "2026-07-13T12:00:00.000Z".into(),
+                ended_at: "2026-07-13T12:00:09.000Z".into(),
+                listened_seconds: 9.0,
+                track_duration_seconds: None,
+                completion: "skipped".into(),
+            }],
+        },
+        json!({
+            "library_id": "lib",
+            "listens": [{
+                "id": "l1",
+                "track_id": "t1",
+                "started_at": "2026-07-13T12:00:00.000Z",
+                "ended_at": "2026-07-13T12:00:09.000Z",
+                "listened_seconds": 9.0,
+                "track_duration_seconds": null,
+                "completion": "skipped",
+            }],
+        }),
+    );
+    pins(
+        &ListenUploadResponse { recording: false },
+        json!({ "recording": false }),
+    );
+}

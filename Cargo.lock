@@ -6147,11 +6147,13 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "spiral-listening",
  "spk-format",
  "tempfile",
  "unicode-general-category",
  "unicode-normalization",
  "unicode-segmentation",
+ "uuid",
 ]
 
 [[package]]

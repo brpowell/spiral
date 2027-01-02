@@ -34,7 +34,8 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use ring::rand::{SecureRandom, SystemRandom};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
-use spiral_sync::{Capabilities, CustomizationStatus, DeviceInstallId, DeviceShape};
+use spiral_sync::host_listens::ListeningDevice;
+use spiral_sync::{Capabilities, CustomizationStatus, DeviceInstallId, DeviceKind, DeviceShape};
 use std::collections::HashMap;
 use std::fmt;
 use std::fs::{File, TryLockError};
@@ -603,6 +604,37 @@ impl DeviceStore {
             })?
             .collect::<Result<_, _>>()?;
         Ok(devices)
+    }
+
+    /// A device as the listening history knows it, or `None` when it isn't
+    /// paired. Known there by its install id, so it is the same device after
+    /// it unpairs and pairs again; one that has none is known by its id.
+    pub fn listening_device(
+        &self,
+        device_id: &str,
+    ) -> Result<Option<ListeningDevice>, DeviceStoreError> {
+        let conn = self.conn();
+        let device = conn
+            .query_row(
+                "SELECT name, install_id, shape FROM devices WHERE id = ?1",
+                [device_id],
+                |row| {
+                    let shape: Option<DeviceShape> = json_column(row, 2)?;
+                    let kind = match shape.map(|s| s.kind) {
+                        Some(DeviceKind::Tablet) => "tablet",
+                        Some(DeviceKind::Phone) | None => "phone",
+                    };
+                    Ok(ListeningDevice {
+                        install_id: row
+                            .get::<_, Option<String>>(1)?
+                            .unwrap_or_else(|| format!("device:{device_id}")),
+                        kind: kind.into(),
+                        name: row.get(0)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(device)
     }
 
     /// Removes a device, with its download plan and held set, so its token
