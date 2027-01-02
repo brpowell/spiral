@@ -63,6 +63,12 @@
 //!   whose hash doesn't match the host's copy after it is
 //!   `inventory_needed`, and changes nothing.
 //!
+//! - `GET /v1/listens?epoch=&after=&last=`: the next
+//!   [`ListensPage`](spiral_sync::ListensPage) of the listening history.
+//! - `POST /v1/listens`: a [`ListenUpload`](spiral_sync::ListenUpload) in,
+//!   a [`ListenUploadResponse`](spiral_sync::ListenUploadResponse) out. Both
+//!   answer 501 for a library that doesn't share its history.
+//!
 //! - `GET /v1/customization`: the
 //!   [`CustomizationResponse`](spiral_sync::CustomizationResponse) for the
 //!   calling device: the slots its hello's
@@ -81,7 +87,8 @@
 //!
 //! The device routes answer 404 on a host without [`Pairing`]. The download
 //! routes take bodies up to [`HostLimits::max_downloads_body_bytes`], read
-//! only once the request has authenticated; every other route takes
+//! only once the request has authenticated; `POST /v1/listens` takes
+//! [`HostLimits::max_listens_body_bytes`] likewise; every other route takes
 //! [`HostLimits::max_body_bytes`].
 //!
 //! [`HostLimits`] bounds how long a request may take to answer, how many run
@@ -128,6 +135,6 @@ pub use pairing::{
 pub use presence::{DevicePresence, PresenceHold, IDLE_WINDOW};
 pub use routes::{router, HostApi};
 pub use serve::{serve_connection, serve_tls, InvalidServeConfig, PeerIp, ServeConfig};
-pub use sqlite::{SqliteHostLibrary, AUDIO_EXTENSIONS};
+pub use sqlite::{ListenLog, SqliteHostLibrary, AUDIO_EXTENSIONS};
 pub use sync_progress::{SyncProgress, SyncReport};
 pub use transfers::{DeviceTransfers, Transfers};

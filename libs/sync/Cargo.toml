@@ -10,9 +10,9 @@ publish = false
 [features]
 # Reading snapshots and change sets from a host's SQLite library. Hosts only:
 # clients (iOS links this crate) keep the default, serde-only build.
-host = ["dep:rusqlite"]
+host = ["dep:rusqlite", "dep:spiral-listening", "dep:uuid"]
 # The client's replica of a host's catalog, in its own SQLite file. Clients only.
-client = ["dep:rusqlite"]
+client = ["dep:rusqlite", "dep:spiral-listening", "dep:uuid"]
 
 [dependencies]
 # Pairing invites and secrets are unpadded base64url.
@@ -28,6 +28,10 @@ sha2 = "0.10"
 serde = { version = "1", features = ["derive"] }
 # Must match the desktop crate's version: two bundled `libsqlite3-sys` can't link in one workspace.
 rusqlite = { version = "0.32", features = ["bundled"], optional = true }
+# What counts as a play and how tracks score, from a history of listens.
+spiral-listening = { path = "../listening", optional = true }
+# Ids of listens, and of the devices in a host's history.
+uuid = { version = "1", features = ["v7"], optional = true }
 # Slot payloads are JSON whose shape depends on the slot's kind.
 serde_json = "1"
 # Item ids and kind strings. Archives stay out: phones link this crate.
@@ -39,6 +43,15 @@ tempfile = "3"
 [lib]
 name = "spiral_sync"
 path = "src/lib.rs"
+
+# Two phones and a host with one history between them.
+[[test]]
+name = "replica_listens"
+required-features = ["client", "host"]
+
+[[test]]
+name = "host_listens"
+required-features = ["host"]
 
 [[test]]
 name = "host_db"

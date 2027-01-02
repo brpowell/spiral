@@ -55,6 +55,7 @@ dependencies = [
  "spiral-appearance",
  "spiral-grouping",
  "spiral-host-api",
+ "spiral-listening",
  "spiral-sync",
  "spk-format",
  "symphonia",
@@ -6075,6 +6076,7 @@ dependencies = [
  "spiral-analyser",
  "spiral-appearance",
  "spiral-grouping",
+ "spiral-listening",
  "spiral-sync",
  "spk-format",
  "tempfile",
@@ -6129,6 +6131,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "spiral-listening"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "spiral-sync"
 version = "0.1.0"
 dependencies = [
@@ -6137,11 +6148,13 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "spiral-listening",
  "spk-format",
  "tempfile",
  "unicode-general-category",
  "unicode-normalization",
  "unicode-segmentation",
+ "uuid",
 ]
 
 [[package]]

@@ -1,0 +1,117 @@
+{
+  "about": [
+    "Spiral's listening rules as cases, run by spec.rs. Every device must give these answers.",
+    "Each listen is [id, track, ended_at, listened_seconds, track_duration_seconds, completion].",
+    "Listens are also scored in reverse order: the order they arrive in must not matter.",
+    "`scores` leaves out tracks that score 0. `plays` is [play_count, last_played_at]."
+  ],
+  "now": "2026-11-16T12:00:00.000Z",
+  "qualifies": [
+    { "listened": 200, "duration": 200, "completion": "natural_end", "expect": true, "why": "it reached the end" },
+    { "listened": 0, "duration": null, "completion": "natural_end", "expect": true, "why": "reaching the end is enough" },
+    { "listened": 30, "duration": 200, "completion": "skipped", "expect": true, "why": "30 seconds" },
+    { "listened": 29.9, "duration": 200, "completion": "skipped", "expect": false, "why": "under 30 seconds and under half" },
+    { "listened": 10, "duration": 20, "completion": "interrupted", "expect": true, "why": "half of a short track" },
+    { "listened": 9.9, "duration": 20, "completion": "interrupted", "expect": false, "why": "under half of a short track" },
+    { "listened": 5, "duration": 0, "completion": "skipped", "expect": false, "why": "a zero duration is unknown" },
+    { "listened": 5, "duration": null, "completion": "skipped", "expect": false, "why": "no duration to take half of" }
+  ],
+  "cases": [
+    {
+      "name": "weights follow how the listen ended",
+      "params": { "halfLifeDays": null, "repeatFalloff": 1 },
+      "listens": [
+        ["01", "full", "2026-11-16T10:00:00.000Z", 200, 200, "natural_end"],
+        ["02", "most", "2026-11-16T10:00:00.000Z", 150, 200, "skipped"],
+        ["03", "some", "2026-11-16T10:00:00.000Z", 40, 200, "skipped"],
+        ["04", "no-duration", "2026-11-16T10:00:00.000Z", 45, null, "interrupted"],
+        ["05", "skip", "2026-11-16T10:00:00.000Z", 5, 200, "skipped"],
+        ["06", "interrupted", "2026-11-16T10:00:00.000Z", 5, 200, "interrupted"]
+      ],
+      "scores": { "full": 1, "most": 0.75, "some": 0.5, "no-duration": 0.5 },
+      "plays": {
+        "full": [1, "2026-11-16T10:00:00.000Z"],
+        "most": [1, "2026-11-16T10:00:00.000Z"],
+        "some": [1, "2026-11-16T10:00:00.000Z"],
+        "no-duration": [1, "2026-11-16T10:00:00.000Z"]
+      }
+    },
+    {
+      "name": "a half-life halves an old listen",
+      "params": { "halfLifeDays": 30 },
+      "listens": [
+        ["01", "today", "2026-11-16T12:00:00.000Z", 200, 200, "natural_end"],
+        ["02", "month", "2026-10-17T12:00:00.000Z", 200, 200, "natural_end"],
+        ["03", "two", "2026-09-17T12:00:00.000Z", 200, 200, "natural_end"]
+      ],
+      "scores": { "today": 1, "month": 0.5, "two": 0.25 },
+      "plays": {
+        "today": [1, "2026-11-16T12:00:00.000Z"],
+        "month": [1, "2026-10-17T12:00:00.000Z"],
+        "two": [1, "2026-09-17T12:00:00.000Z"]
+      }
+    },
+    {
+      "name": "a window drops old listens from scores, not from play counts",
+      "params": { "halfLifeDays": null, "windowDays": 7 },
+      "listens": [
+        ["01", "a", "2026-11-14T12:00:00.000Z", 200, 200, "natural_end"],
+        ["02", "a", "2026-10-01T12:00:00.000Z", 200, 200, "natural_end"],
+        ["03", "b", "2026-10-01T12:00:00.000Z", 200, 200, "natural_end"]
+      ],
+      "scores": { "a": 1 },
+      "plays": { "a": [2, "2026-11-14T12:00:00.000Z"], "b": [1, "2026-10-01T12:00:00.000Z"] }
+    },
+    {
+      "name": "repeats in one UTC day are damped, whichever device played them",
+      "params": { "halfLifeDays": null },
+      "listens": [
+        ["01", "a", "2026-11-15T01:00:00.000Z", 200, 200, "natural_end"],
+        ["02", "a", "2026-11-15T02:00:00.000Z", 200, 200, "natural_end"],
+        ["03", "a", "2026-11-15T23:59:59.999Z", 200, 200, "natural_end"],
+        ["04", "a", "2026-11-16T00:00:00.000Z", 200, 200, "natural_end"]
+      ],
+      "scores": { "a": 2.75 },
+      "plays": { "a": [4, "2026-11-16T00:00:00.000Z"] }
+    },
+    {
+      "name": "listens that end together are ordered by id",
+      "params": { "halfLifeDays": null },
+      "listens": [
+        ["02", "a", "2026-11-15T01:00:00.000Z", 100, 200, "skipped"],
+        ["01", "a", "2026-11-15T01:00:00.000Z", 200, 200, "natural_end"]
+      ],
+      "scores": { "a": 1.25 },
+      "plays": { "a": [2, "2026-11-15T01:00:00.000Z"] }
+    },
+    {
+      "name": "skips subtract, and a score never goes below zero",
+      "params": { "halfLifeDays": null },
+      "listens": [
+        ["01", "a", "2026-11-15T01:00:00.000Z", 200, 200, "natural_end"],
+        ["02", "a", "2026-11-15T02:00:00.000Z", 3, 200, "skipped"],
+        ["03", "b", "2026-11-15T03:00:00.000Z", 3, 200, "skipped"]
+      ],
+      "scores": { "a": 0.75 },
+      "plays": { "a": [1, "2026-11-15T01:00:00.000Z"] }
+    },
+    {
+      "name": "a listen from the future counts as new",
+      "params": { "halfLifeDays": 30 },
+      "listens": [["01", "a", "2026-12-16T12:00:00.000Z", 200, 200, "natural_end"]],
+      "scores": { "a": 1 },
+      "plays": { "a": [1, "2026-12-16T12:00:00.000Z"] }
+    },
+    {
+      "name": "the default params",
+      "params": {},
+      "listens": [
+        ["01", "a", "2026-08-18T12:00:00.000Z", 200, 200, "natural_end"],
+        ["02", "a", "2026-08-18T11:00:00.000Z", 200, 200, "natural_end"],
+        ["03", "a", "2026-11-16T12:00:00.000Z", 1, 200, "skipped"]
+      ],
+      "scores": { "a": 0.49983957 },
+      "plays": { "a": [2, "2026-08-18T12:00:00.000Z"] }
+    }
+  ]
+}

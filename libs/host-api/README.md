@@ -334,7 +334,8 @@ never takes a slot.
 | Audio responses at once | 64 | Each counts until its body is sent or dropped. |
 | Request body | 4 KiB | Larger is 413, checked before auth. |
 | Download request body | 16 MiB | `PUT /v1/devices/self/downloads` and `PATCH /v1/devices/self/downloads/plan` only (see below). |
-| Download requests at once | 2 | The two routes above, across all devices. One more is 503 before its body is read. |
+| Listens request body | 512 KiB | `POST /v1/listens` only, which takes at most 500 listens. |
+| Download requests at once | 2 | The two download routes, across all devices. One more is 503 before its body is read. |
 | Name changes | 1 per 10 s per device | `PUT /v1/devices/self` with a new name sooner is 429 with `Retry-After`. |
 
 A request over a count limit gets 503 `busy` with `Retry-After` at once. It is never queued.
@@ -366,6 +367,8 @@ Sync routes (`/v1/sync/*`) let a client mirror the catalog. Content routes serve
 | `GET /v1/devices/self/downloads/plan` | The calling device's download plan, with an `ETag` (see below) |
 | `PATCH /v1/devices/self/downloads/plan` | The whole plan, after the device's edits |
 | `PUT /v1/devices/self/downloads` | `ok`, or `inventory_needed`: what the calling device holds |
+| `GET /v1/listens?epoch=&after=&last=` | A page of the listening history (see below) |
+| `POST /v1/listens` | Whether the host records history, after adding the calling device's listens |
 | `GET /v1/customization` | What the calling device should show, with an `ETag` (see below) |
 | `GET /v1/files/{sha256}` | A file a current customization slot names. Immutable. |
 | `PUT /v1/devices/self/customization/status` | 204: how showing its customization went, as the device reports it |
@@ -493,6 +496,27 @@ The host's own UI reads and edits plans through `DeviceStore` (`download_plan`, 
 `edit_download_plan_as_host`, whose edits carry the host's clock now) and hears of changes with
 `DeviceStore::subscribe_downloads`. `spiral_sync::download_status` says where one track stands.
 
+### Listening history
+
+The library has one history, kept by the host. Devices send the listens they recorded and read
+everyone's back, then work out play counts and scores themselves with `spiral-listening`. Counts
+are never sent. Every paired device can read the whole history.
+
+- `POST /v1/listens` takes a `ListenUpload`. A 200 means the device is done with all of them: each
+  is stored, was stored before, or never will be (its track is gone, its values make no sense, or
+  history is off). Sending again after a lost answer is safe, since the host keeps one of each id.
+  The host works out the device from the token. 409 is another library's upload.
+- `GET /v1/listens` answers up to 1,000 listens after the device's place, and the place to read on
+  from. `last` is the id of the last listen the device was sent. `reset` says to start over: the
+  history was cleared, or the library restored, which the host can tell from `last` even once it
+  has as many plays as before.
+- `recording: false` in either answer means history is off on the host. Devices then record nothing
+  and drop what they haven't sent.
+
+Streaming a track adds nothing to the history. The device that plays it says so, as it does for a
+downloaded one. A host that doesn't share its history (`SqliteHostLibrary` without
+`with_listen_log`) answers 501.
+
 ### Unpairing
 
 A device that forgets its host calls `DELETE /v1/devices/self` with its bearer token, so the
@@ -544,6 +568,7 @@ cargo run -p spiral-host-api --features dev-host --bin dev-host -- --db /path/to
 | `--token-file` | None. Read instead of `SPIRAL_DEV_TOKEN`. |
 | `--pair` | Off. Lets devices pair (see below). |
 | `--advertise` | Off. Advertises over Bonjour while it runs. Needs a LAN `--addr`, such as `0.0.0.0:7878`. |
+| `--share-listens` | Off. Devices read the listening history and add to it. It writes to `--db`. |
 | `--theme` | None. A theme pack's `theme.json` to show devices in their `appearance` slot (see below). |
 
 - The per-user data folder is `spiral-dev-host` in `~/Library/Application Support` (macOS),

@@ -188,6 +188,14 @@ fn lock<T: ?Sized>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Replica {
+    fn opened(replica: sync_replica::Replica) -> Arc<Replica> {
+        Arc::new(Replica {
+            inner: Mutex::new(replica),
+            observer: Mutex::new(None),
+            applying: Mutex::new(()),
+        })
+    }
+
     /// Runs `f` with the replica locked.
     pub(crate) fn with<T>(
         &self,
@@ -197,7 +205,7 @@ impl Replica {
     }
 
     /// Runs `f` with the replica locked for writing. Download bookkeeping
-    /// only: catalog applies go through `apply`, which tells the observer.
+    /// and listens only: catalog applies go through `apply`, which tells the observer.
     pub(crate) fn with_mut<T>(
         &self,
         f: impl FnOnce(&mut sync_replica::Replica) -> Result<T, ReplicaError>,
@@ -229,13 +237,24 @@ impl Replica {
 #[uniffi::export]
 impl Replica {
     /// Opens the replica at `path`, creating and migrating it as needed.
+    /// Plays recorded on it are lost when it closes: an app that plays uses
+    /// `open_with_unsent`.
     #[uniffi::constructor]
     pub fn open(path: String) -> Result<Arc<Replica>, SpiralError> {
-        Ok(Arc::new(Replica {
-            inner: Mutex::new(sync_replica::Replica::open(path)?),
-            observer: Mutex::new(None),
-            applying: Mutex::new(()),
-        }))
+        Ok(Self::opened(sync_replica::Replica::open(path)?))
+    }
+
+    /// `open`, keeping plays the host doesn't have yet in the file at
+    /// `unsent_path`. Use one such file for every replica, and keep it when a
+    /// replica is deleted: after pairing again, its plays still go to the
+    /// library they are from.
+    #[uniffi::constructor]
+    pub fn open_with_unsent(
+        path: String,
+        unsent_path: String,
+    ) -> Result<Arc<Replica>, SpiralError> {
+        let replica = sync_replica::Replica::open_with_unsent(path, unsent_path)?;
+        Ok(Self::opened(replica))
     }
 
     /// Sets (or with `None` removes) the observer.

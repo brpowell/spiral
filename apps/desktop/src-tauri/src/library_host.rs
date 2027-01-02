@@ -27,7 +27,7 @@ use socket2::{Domain, Protocol, Socket, Type};
 use spiral_host_api::advertise::{self as lan, InterfaceAddress};
 use spiral_host_api::{
     router, serve_tls, DeviceAuth, DeviceStore, DeviceStoreError, HostApi, HostIdentity,
-    IdentityError, PairedDevice, Pairing, PairingConfig, PairingConfirm, PairingWindow,
+    IdentityError, ListenLog, PairedDevice, Pairing, PairingConfig, PairingConfirm, PairingWindow,
     ServeConfig, SqliteHostLibrary, DEVICES_FILE,
 };
 use spiral_sync::{DownloadPlan, HeldSet, PlanEdit};
@@ -47,6 +47,7 @@ mod add_device;
 pub mod customization;
 pub mod downloads;
 mod gate;
+mod listens;
 pub use add_device::{ConfirmBridge, PairingInviteInfo, PAIRING_EVENT, PAIRING_REQUEST_EVENT};
 pub use downloads::DOWNLOADS_EVENT;
 pub use gate::devices_available;
@@ -325,6 +326,8 @@ pub struct LibraryHost {
     on_downloads: Option<Arc<dyn Fn() + Send + Sync>>,
     /// What devices show, if set. Kept across restarts of the server.
     customization: Option<Arc<customization::DesktopCustomization>>,
+    /// Shares listening history with devices, if set.
+    listen_log: Option<Arc<dyn ListenLog>>,
     /// Whether this build ships devices. When not, the host never starts
     /// and touches no files.
     available: bool,
@@ -358,6 +361,7 @@ impl LibraryHost {
             on_downloads: None,
             advertiser: None,
             customization: None,
+            listen_log: None,
             available: devices_available(),
         }
     }
@@ -413,6 +417,12 @@ impl LibraryHost {
     /// Serves `source` to devices as what they show.
     pub fn with_customization(mut self, source: customization::DesktopCustomization) -> Self {
         self.customization = Some(Arc::new(source));
+        self
+    }
+
+    /// Shares the listening history with devices, adding theirs through `log`.
+    pub fn with_listen_log(mut self, log: impl ListenLog) -> Self {
+        self.listen_log = Some(Arc::new(log));
         self
     }
 
@@ -722,6 +732,10 @@ impl LibraryHost {
             .await
             .map_err(|e| HostError::other(format!("{}: {e}", db.display())))?
             .with_private_dirs(self.config.private_dirs.clone());
+        let library = match &self.listen_log {
+            Some(log) => library.with_listen_log(Arc::clone(log)),
+            None => library,
+        };
         std::fs::create_dir_all(&self.config.cache_dir)
             .map_err(|e| HostError::other(format!("{}: {e}", self.config.cache_dir.display())))?;
 
@@ -1048,6 +1062,7 @@ pub fn init(app: &AppHandle) -> Result<(), String> {
             let app = app.clone();
             move || customization::app_active_items(&app)
         }))
+        .with_listen_log(listens::AppListenLog(app.clone()))
         .with_devices_listener({
             let emitter = app.clone();
             move || {
@@ -1136,7 +1151,7 @@ pub fn shutdown_on_exit(app: &AppHandle) {
 }
 
 /// The name devices are told the host goes by: the computer's name.
-fn computer_name() -> String {
+pub(crate) fn computer_name() -> String {
     #[cfg(target_os = "macos")]
     {
         // The name in System Settings › General › Sharing, such as "Studio Mac".

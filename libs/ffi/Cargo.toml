@@ -20,6 +20,8 @@ spiral-appearance = { path = "../appearance" }
 # The theme font ids a theme may name.
 spk-format = { path = "../spk-format", default-features = false }
 spiral-grouping = { path = "../grouping" }
+# What counts as a play and how tracks score, the same as on the desktop.
+spiral-listening = { path = "../listening" }
 # Clients link the protocol and the replica only, never the host readers.
 spiral-sync = { path = "../sync", features = ["client"] }
 # The customization cache's state file.
