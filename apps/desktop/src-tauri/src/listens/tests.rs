@@ -26,7 +26,7 @@ fn computer(install: &str, name: &str) -> ThisComputer {
 
 /// `(kind, name, install_id)` of every device, oldest first.
 fn devices(conn: &Connection) -> Vec<(String, String, Option<String>)> {
-    conn.prepare("SELECT kind, name, install_id FROM listen_devices ORDER BY id")
+    conn.prepare("SELECT kind, name, install_id FROM devices ORDER BY id")
         .unwrap()
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
         .unwrap()
@@ -275,7 +275,7 @@ fn listens_name_the_computer_and_profile_they_came_from() {
     let per_device: Vec<(String, i64)> = conn
         .prepare(
             "SELECT d.name, COUNT(*) FROM listen_events e
-             JOIN listen_devices d ON d.id = e.device_id GROUP BY d.id ORDER BY d.id",
+             JOIN devices d ON d.id = e.device_id GROUP BY d.id ORDER BY d.id",
         )
         .unwrap()
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
@@ -299,7 +299,7 @@ fn the_first_computer_takes_over_the_upgrades_device() {
     let mut conn = library();
     let id = insert_track(&conn, "a.mp3", 1);
     conn.execute(
-        "INSERT INTO listen_devices (id, kind, name) VALUES ('old', 'computer', 'Computer')",
+        "INSERT INTO devices (id, kind, name) VALUES ('old', 'computer', 'Computer')",
         [],
     )
     .unwrap();
@@ -313,7 +313,7 @@ fn the_first_computer_takes_over_the_upgrades_device() {
     .unwrap();
     assert_eq!(devices(&conn).len(), 2);
     assert_eq!(
-        text(&conn, "SELECT name FROM listen_devices WHERE id = 'old'"),
+        text(&conn, "SELECT name FROM devices WHERE id = 'old'"),
         "Studio Mac"
     );
 }

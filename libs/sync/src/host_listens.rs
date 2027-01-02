@@ -77,7 +77,7 @@ pub fn read_listens_page(
         _ => last_seq,
     };
     let devices = tx
-        .prepare("SELECT id, kind, name FROM listen_devices ORDER BY id")?
+        .prepare("SELECT id, kind, name FROM devices ORDER BY id")?
         .query_map([], |row| {
             Ok(ListenDevice {
                 id: row.get(0)?,
@@ -232,7 +232,7 @@ fn usable(listen: &NewListen, now_ms: i64) -> Option<Times> {
 pub fn upsert_device(conn: &Connection, device: &ListeningDevice) -> rusqlite::Result<String> {
     let known: Option<(String, String, String)> = conn
         .query_row(
-            "SELECT id, kind, name FROM listen_devices WHERE install_id = ?1",
+            "SELECT id, kind, name FROM devices WHERE install_id = ?1",
             [&device.install_id],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
@@ -240,7 +240,7 @@ pub fn upsert_device(conn: &Connection, device: &ListeningDevice) -> rusqlite::R
     if let Some((id, kind, name)) = known {
         if (&kind, &name) != (&device.kind, &device.name) {
             conn.execute(
-                "UPDATE listen_devices SET kind = ?1, name = ?2 WHERE id = ?3",
+                "UPDATE devices SET kind = ?1, name = ?2 WHERE id = ?3",
                 params![device.kind, device.name, id],
             )?;
         }
@@ -248,7 +248,7 @@ pub fn upsert_device(conn: &Connection, device: &ListeningDevice) -> rusqlite::R
     }
     let id = uuid::Uuid::now_v7().to_string();
     conn.execute(
-        "INSERT INTO listen_devices (id, kind, name, install_id) VALUES (?1, ?2, ?3, ?4)",
+        "INSERT INTO devices (id, kind, name, install_id) VALUES (?1, ?2, ?3, ?4)",
         params![id, device.kind, device.name, device.install_id],
     )?;
     Ok(id)

@@ -57,7 +57,7 @@ CREATE TABLE "listen_events" (
             skin_name TEXT,
             visualizer_id TEXT,
             visualizer_name TEXT
-        , device_id TEXT REFERENCES listen_devices(id), profile_id TEXT, seq INTEGER);
+        , device_id TEXT REFERENCES devices(id), profile_id TEXT, seq INTEGER);
 CREATE TABLE "playlist_tracks" (
             playlist_id TEXT NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
             track_id TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
@@ -320,7 +320,7 @@ CREATE TRIGGER change_log_tracks_update AFTER UPDATE ON tracks
                 INSERT INTO change_log (rev, entity, entity_id, op)
                     SELECT rev, 'track', NEW.id, 'upsert' FROM library_meta;
             END;
-CREATE TABLE listen_devices (
+CREATE TABLE devices (
             id TEXT PRIMARY KEY NOT NULL,
             kind TEXT NOT NULL,
             name TEXT NOT NULL,

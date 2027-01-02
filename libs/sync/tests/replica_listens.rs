@@ -266,7 +266,7 @@ fn assert_same(host: &Host, phone: &Phone) {
     scores.retain(|_, score| *score > 0.0);
     assert_eq!(phone.replica.popularity(NOW, &params).unwrap(), scores);
 
-    let names = phone.replica.listen_devices().unwrap();
+    let names = phone.replica.devices().unwrap();
     let names = names.into_iter().map(|d| (d.id, d.name)).collect();
     assert_eq!(
         listened(&phone.replica.listens().unwrap(), &names),
@@ -340,7 +340,7 @@ fn everyone_ends_up_with_the_same_history() {
             assert_same(&host, phone);
             assert!(phone.replica.pending_listens().unwrap().is_none());
         }
-        let names = phones[0].replica.listen_devices().unwrap();
+        let names = phones[0].replica.devices().unwrap();
         let names = names.into_iter().map(|d| (d.id, d.name)).collect();
         let heard = listened(&host.history(), &names);
         let heard: BTreeMap<&str, i64> = heard.iter().map(|(k, v)| (k.as_str(), *v)).collect();

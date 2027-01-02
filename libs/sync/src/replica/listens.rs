@@ -396,9 +396,9 @@ impl Replica {
         if !page.more {
             changed |= tx.execute("DELETE FROM listen_events WHERE unconfirmed = 1", [])? > 0;
         }
-        tx.execute("DELETE FROM listen_devices", [])?;
+        tx.execute("DELETE FROM devices", [])?;
         for device in &page.devices {
-            tx.prepare_cached("INSERT INTO listen_devices (id, kind, name) VALUES (?1, ?2, ?3)")?
+            tx.prepare_cached("INSERT INTO devices (id, kind, name) VALUES (?1, ?2, ?3)")?
                 .execute([&device.id, &device.kind, &device.name])?;
         }
         tx.execute(
@@ -445,10 +445,10 @@ impl Replica {
     }
 
     /// Every device in the host's history.
-    pub fn listen_devices(&self) -> Result<Vec<ListenDevice>> {
+    pub fn devices(&self) -> Result<Vec<ListenDevice>> {
         Ok(self
             .conn
-            .prepare("SELECT id, kind, name FROM listen_devices ORDER BY id")?
+            .prepare("SELECT id, kind, name FROM devices ORDER BY id")?
             .query_map([], |row| {
                 Ok(ListenDevice {
                     id: row.get(0)?,
@@ -529,7 +529,7 @@ pub(super) fn before_snapshot(tx: &Transaction, library_id: &str) -> Result<()> 
     let same = read_cursor(tx)?.is_none_or(|cursor| cursor.library_id.as_str() == library_id);
     if !same {
         tx.execute_batch(
-            "DELETE FROM listen_events; DELETE FROM listen_devices;
+            "DELETE FROM listen_events; DELETE FROM devices;
              UPDATE listen_state SET recording = 1;",
         )?;
     }

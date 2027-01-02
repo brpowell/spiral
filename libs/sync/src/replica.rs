@@ -72,7 +72,7 @@
 //! - `listen_events`: the host's listens, by id. `unconfirmed` marks those the
 //!   host hasn't sent since they were uploaded or since it said to start over;
 //!   count them like the rest.
-//! - `listen_devices`: the devices they were heard on.
+//! - `devices`: the devices they were heard on.
 //! - `listen_state`: one row (`id = 1`): the place in the host's feed (`epoch`
 //!   is `NULL` before the first page; `last_id` is the last listen it sent), and whether the host records history.
 //!
@@ -233,7 +233,7 @@ const MIGRATIONS: &[&str] = &[
          unconfirmed INTEGER NOT NULL DEFAULT 0
      );
      CREATE INDEX listen_events_by_track ON listen_events(track_id);
-     CREATE TABLE listen_devices (
+     CREATE TABLE devices (
          id TEXT PRIMARY KEY NOT NULL,
          kind TEXT NOT NULL,
          name TEXT NOT NULL

@@ -189,7 +189,7 @@ fn unusable_listens_are_skipped_and_the_rest_kept() {
 fn nothing_usable_adds_no_device() {
     let conn = host();
     assert!(merge(&conn, "a", vec![play(1, "gone", "2026-07-13T12:03:00Z")]).is_empty());
-    assert_eq!(count(&conn, "listen_devices"), 0);
+    assert_eq!(count(&conn, "devices"), 0);
 }
 
 #[test]
