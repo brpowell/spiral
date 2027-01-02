@@ -747,7 +747,7 @@ fn a_replica_from_before_audio_versions_takes_a_snapshot() {
              DROP TABLE download_state;
              DROP TABLE plan_outbox;
              DROP TABLE listen_events;
-             DROP TABLE listen_devices;
+             DROP TABLE devices;
              DROP TABLE listen_state;
              PRAGMA user_version = 1;",
         )
