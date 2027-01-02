@@ -18,7 +18,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-/// `listen_devices.kind` of a computer running this app.
+/// `devices.kind` of a computer running this app.
 const KIND_COMPUTER: &str = "computer";
 
 const MACHINE_ID_FILE: &str = "listen-device-id";
