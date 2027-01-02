@@ -14,9 +14,14 @@ import SpiralCore
 /// them, so a replica still open on them carries on and closes cleanly.
 struct ReplicaFiles: Sendable {
     let folder: URL
+    /// Plays the host doesn't have yet, from every pairing. Nothing else has
+    /// them, so they stay when the host is forgotten or paired again (they go
+    /// back to the library they are from), and are backed up.
+    let unsentListens: URL
 
     static let standard = ReplicaFiles(
-        folder: URL.applicationSupportDirectory.appending(path: "Replica", directoryHint: .isDirectory))
+        folder: URL.applicationSupportDirectory.appending(path: "Replica", directoryHint: .isDirectory),
+        unsentListens: URL.applicationSupportDirectory.appending(path: "UnsentListens.sqlite"))
 
     /// The replica of the pairing with this `replicaId`.
     func database(for replicaId: String) -> URL {
@@ -33,10 +38,12 @@ struct ReplicaFiles: Sendable {
         try folder.setResourceValues(excluded)
         let database = database(for: replicaId)
         removeAll(except: database.lastPathComponent)
-        return try Replica.open(path: database.path(percentEncoded: false))
+        return try Replica.openWithUnsent(
+            path: database.path(percentEncoded: false), unsentPath: unsentListens.path(percentEncoded: false))
     }
 
-    /// Deletes every replica and the folder: the user forgot the host.
+    /// Deletes every replica and the folder: the user forgot the host. Plays
+    /// it doesn't have yet stay.
     func delete() {
         try? FileManager.default.removeItem(at: folder)
     }

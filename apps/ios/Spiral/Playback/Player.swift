@@ -44,6 +44,11 @@ final class Player {
     var onEnded: (() -> Void)?
     /// Called when a held file was missing from disk (and recorded so).
     var onMissingFile: (() -> Void)?
+    /// Called when a play of a track that was heard at all is over.
+    var onListen: ((LocalListen, ListenEnd) -> Void)?
+    /// Called on each pause and every 15 seconds of playing, with the play so
+    /// far.
+    var onListenProgress: ((LocalListen) -> Void)?
 
     private let transport: HostTransport
     private let files: HeldFiles?
@@ -73,6 +78,12 @@ final class Player {
     private var generation = 0
     private var loading: Task<Void, Never>?
     private var resumeAfterInterruption = false
+    /// Times the play of the current track, until it's over.
+    private var listen: ListenTimer?
+    /// Ticks until the next `onListenProgress`.
+    private var ticksToProgress = Player.progressTicks
+    /// 15 seconds of them.
+    private static let progressTicks = 30
     private var observations: [NSKeyValueObservation] = []
     private var itemObservations: [ObjectIdentifier: NSKeyValueObservation] = [:]
     private var timeObserver: Any?
@@ -125,7 +136,7 @@ final class Player {
             // After a failure or the end of the queue: start the current track
             // again from where it stopped. Only the user's tap gets here, so
             // there is never more than one try per tap.
-            load(at: failure != nil ? playhead : 0, autoplay: true)
+            load(at: failure != nil ? playhead : 0, autoplay: true, resuming: failure != nil)
             return
         }
         activateSession()
@@ -147,6 +158,7 @@ final class Player {
         if failure == nil, let second = player.items().dropFirst().first,
            positions[ObjectIdentifier(second)] == target {
             // Already queued (and likely buffered): move on to it.
+            closeListen(.skipped)
             player.advanceToNextItem()
             syncToCurrentItem()
             return
@@ -191,6 +203,7 @@ final class Player {
         closed = true
         loading?.cancel()
         artTask?.cancel()
+        closeListen(.interrupted)
         stopItems()
         queue = nil
         for (command, target) in commandTargets { command.removeTarget(target) }
@@ -208,12 +221,15 @@ final class Player {
 
     /// Replaces the player's items with the queue's current track (and the one
     /// after, so it buffers before it's needed), starting `seconds` in.
-    private func load(at seconds: Double, autoplay: Bool) {
+    /// `resuming` carries on the same play of the same track.
+    private func load(at seconds: Double, autoplay: Bool, resuming: Bool = false) {
         guard let queue else { return }
         generation += 1
         let generation = generation
         loading?.cancel()
+        if !resuming { closeListen(failure == nil ? .skipped : .interrupted) }
         stopItems()
+        if listen == nil { openListen() }
         failure = nil
         playhead = seconds
         duration = queue.current.durationSeconds ?? 0
@@ -371,6 +387,7 @@ final class Player {
 
     /// Empties the player and lets go of the loader, which cancels its requests.
     private func stopItems() {
+        listenHeard(false)
         player.pause()
         player.removeAllItems()
         positions.removeAll()
@@ -403,8 +420,11 @@ final class Player {
             return
         }
         if position != queue.position {
+            // `next()` has closed the play it cut short.
+            closeListen(.finished)
             queue.move(to: position)
             self.queue = queue
+            openListen()
             playhead = 0
             duration = queue.current.durationSeconds ?? 0
         }
@@ -419,6 +439,7 @@ final class Player {
     }
 
     private func ended() {
+        closeListen(.finished)
         positions.removeAll()
         itemObservations.removeAll()
         localItems.removeAll()
@@ -428,6 +449,36 @@ final class Player {
         playhead = 0
         updateNowPlaying()
         onEnded?()
+    }
+
+    // MARK: Listens
+
+    private func openListen() {
+        guard let track = current else { return }
+        listen = ListenTimer(trackId: track.id, duration: track.durationSeconds)
+        ticksToProgress = Self.progressTicks
+        listenHeard(isHeard)
+    }
+
+    private func closeListen(_ end: ListenEnd) {
+        guard let listen else { return }
+        self.listen = nil
+        if let listen = listen.listen() { onListen?(listen, end) }
+    }
+
+    /// Whether the current item is making sound, as the player says now.
+    private var isHeard: Bool {
+        player.currentItem != nil && player.timeControlStatus == .playing
+    }
+
+    private func listenHeard(_ heard: Bool) {
+        guard listen?.setHeard(heard) == true, !heard else { return }
+        reportListenProgress()
+    }
+
+    private func reportListenProgress() {
+        ticksToProgress = Self.progressTicks
+        if let listen = listen?.listen() { onListenProgress?(listen) }
     }
 
     // MARK: Failures
@@ -467,7 +518,7 @@ final class Player {
             Self.log.error("downloaded file failed, streaming: \(error, privacy: .public)")
             streamOnly.insert(trackId)
             if position == queue.position {
-                load(at: playhead, autoplay: isPlaying)
+                load(at: playhead, autoplay: isPlaying, resuming: true)
             } else if let item = player.items().first(where: { ObjectIdentifier($0) == id }) {
                 player.remove(item)
                 positions[id] = nil
@@ -525,11 +576,19 @@ final class Player {
         }
         if let seconds = player.currentItem?.duration.seconds, seconds.isFinite, seconds > 0, seconds != duration {
             duration = seconds
+            if listen?.duration == nil { listen?.duration = seconds }
             updateNowPlaying()
+        }
+        if listen?.isHeard == true {
+            ticksToProgress -= 1
+            if ticksToProgress <= 0 { reportListenProgress() }
         }
     }
 
     private func statusChanged(_ status: AVPlayer.TimeControlStatus, waitingFor reason: String?) {
+        // The status now, not the one this call was made for: a track may
+        // have taken over since.
+        listenHeard(isHeard)
         guard player.currentItem != nil else { return }
         switch status {
         case .playing:
@@ -601,6 +660,7 @@ final class Player {
             // The system paused us; resume afterwards only if we were playing.
             resumeAfterInterruption = isPlaying
             isPlaying = false
+            listenHeard(false)
             updateNowPlaying()
         case .ended:
             if resumeAfterInterruption, options.contains(.shouldResume) { play() }

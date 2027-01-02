@@ -14,7 +14,8 @@ final class DownloadControlsTests: XCTestCase {
 
     override func setUp() async throws {
         root = URL.temporaryDirectory.appending(path: "controls-\(UUID().uuidString)")
-        replica = try ReplicaFiles(folder: root.appending(path: "Replica")).open(for: "pairing")
+        replica = try ReplicaFiles(
+            folder: root.appending(path: "Replica"), unsentListens: root.appending(path: "unsent.sqlite")).open(for: "pairing")
         _ = try replica.applySnapshotJson(json: snapshotFixture)
         try replica.storeDownloadPlanJson(json: Data(#"{"auto":false}"#.utf8))
         defaults = UserDefaults(suiteName: "DownloadControlsTests-\(UUID().uuidString)")

@@ -98,7 +98,7 @@ impl Replica {
     }
 
     /// Saves how far the play got, in case the app is killed. Call it on a
-    /// pause and every half minute of playing.
+    /// pause and every 15 seconds of playing.
     pub fn checkpoint_listen(&self, listen: LocalListen) -> Result<(), SpiralError> {
         let listen = listen.into();
         self.with_mut(|r| r.checkpoint_listen(&listen))

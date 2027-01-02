@@ -10,7 +10,8 @@ the phone and streams the rest from the host.
 
 The app links `SpiralCore`, the Rust in `libs/ffi`, as the local Swift package `libs/ffi/swift`.
 Its XCFramework and generated Swift are build output and aren't committed, so build them once
-after cloning, and again after changing `libs/ffi`, `libs/sync` or `libs/grouping`:
+after cloning, and again after changing `libs/ffi`, `libs/sync`, `libs/listening` or
+`libs/grouping`:
 
 ```bash
 libs/ffi/build-xcframework.sh
@@ -89,6 +90,25 @@ Audio plays in the background (`UIBackgroundModes` `audio`, the `.playback` cate
 when headphones are unplugged. If the host stops answering, refuses the token or presents another
 key, the loader fails every open request, refuses new ones without asking the host, and the
 player stops with the reason. Nothing retries on its own: Play tries again once per tap.
+
+## Listening history
+
+The library has one history, kept by the host, with every device's plays in it.
+
+- `Player` times each play (`ListenTimer`), streamed or downloaded alike. Pauses and waits for data
+  don't count, and a track nobody heard any of is no play. It ends as finished, skipped (the user
+  went to another track) or interrupted. A failure or a pause doesn't end it: playing on continues
+  the same play.
+- `ListenRecorder` writes it to the replica, and every 15 seconds how far the current one got. If
+  the app is killed, the next launch keeps that.
+- `ListenSync` sends plays after each track and with every sync, then reads what the host has from
+  everyone. Plays made away from the host wait on the phone. Sending twice is harmless.
+- Plays not sent yet are in `Application Support/UnsentListens.sqlite`, apart from the library copy
+  and backed up, so they outlive forgetting the host or pairing again. They only ever go to the
+  library they are from. A damaged one is renamed `.damaged` and a new one started.
+- With history off on the computer, the phone records nothing and drops what it hasn't sent.
+
+To try it with dev-host, add `--share-listens`. It writes to the database, so use a copy.
 
 ## Downloads
 

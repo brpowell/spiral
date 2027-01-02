@@ -209,7 +209,7 @@ impl Replica {
     }
 
     /// Saves how far the open listen got, replacing what was saved before.
-    /// Call it on a pause and every half minute of playing. Recording the
+    /// Call it on a pause and every 15 seconds of playing. Recording the
     /// listen removes it.
     pub fn checkpoint_listen(&mut self, listen: &LocalListen) -> Result<()> {
         let tx = self.immediate()?;

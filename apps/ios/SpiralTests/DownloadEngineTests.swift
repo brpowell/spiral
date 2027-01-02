@@ -134,7 +134,8 @@ final class DownloadEngineTests: XCTestCase {
 
     override func setUpWithError() throws {
         root = URL.temporaryDirectory.appending(path: "downloads-\(UUID().uuidString)")
-        replica = try ReplicaFiles(folder: root.appending(path: "Replica")).open(for: "pairing")
+        replica = try ReplicaFiles(
+            folder: root.appending(path: "Replica"), unsentListens: root.appending(path: "unsent.sqlite")).open(for: "pairing")
         _ = try replica.applySnapshotJson(json: snapshotFixture)
         folder = DownloadFolder(root: root.appending(path: "Downloads"))
         host = FakeDownloadHost()

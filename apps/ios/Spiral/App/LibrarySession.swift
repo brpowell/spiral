@@ -60,6 +60,7 @@ final class LibrarySession {
 
     private let transport: HostTransport
     private let engine: SyncEngine
+    private let listens: ListenSync
     let downloads: DownloadEngine
     private let replica: Replica
     private var retry: Task<Void, Never>?
@@ -86,6 +87,9 @@ final class LibrarySession {
         self.replica = replica
         transport = HostTransport(host: host)
         engine = SyncEngine(replica: replica, transport: transport)
+        let recorder = ListenRecorder(replica: replica)
+        let listens = ListenSync(replica: replica, recorder: recorder, transport: transport)
+        self.listens = listens
         let library = LibraryModel(replica: replica)
         self.library = library
         artwork = ArtworkStore(transport: transport)
@@ -149,11 +153,19 @@ final class LibrarySession {
             }
         }
         live.onStateChanged = { [weak self] in self?.keepAwake() }
-        live.onClosing = { Self.finishInBackground($0) }
+        live.onClosing = { Self.finishInBackground($0, named: "Close live channel") }
         paths.pathUpdateHandler = { _ in Task { @MainActor in live.nudge() } }
         paths.start(queue: .main)
         // Syncing after playback ends is one of the times the design asks for.
-        player.onEnded = { [weak self] in Task { await self?.sync() } }
+        // The app may be in the background, and nothing keeps it running now.
+        player.onEnded = { [weak self] in
+            Self.finishInBackground(Task { await self?.sync() }, named: "Sync after playback")
+        }
+        player.onListenProgress = { recorder.save($0) }
+        player.onListen = { listen, end in
+            recorder.record(listen, end)
+            Task { await listens.send() }
+        }
         // A held file was missing: download it again.
         player.onMissingFile = { Task { await downloads.run(.files) } }
         session.onEvent = { event in
@@ -219,13 +231,13 @@ final class LibrarySession {
     }
 
     /// Asks iOS to hold off suspending the app until `work` is done.
-    private static func finishInBackground(_ work: Task<Void, Never>) {
+    private static func finishInBackground(_ work: Task<Void, Never>, named name: String) {
         var id = UIBackgroundTaskIdentifier.invalid
         func end() {
             UIApplication.shared.endBackgroundTask(id)
             id = .invalid
         }
-        id = UIApplication.shared.beginBackgroundTask(withName: "Close live channel") { end() }
+        id = UIApplication.shared.beginBackgroundTask(withName: name) { end() }
         Task {
             await work.value
             end()
@@ -267,6 +279,7 @@ final class LibrarySession {
             status = .idle
             lastSynced = .now
             if case .upToDate = result, artworkComplete {} else { prefetchArtwork() }
+            await listens.sync()
             // After the downloads pass, whose hello carries the capabilities.
             await downloads.run(.full)
             await customization.refresh()
@@ -355,6 +368,7 @@ final class LibrarySession {
         let downloads = downloads
         return Task {
             await engine.cancel()
+            await listens.close()
             await downloads.close()
         }
     }
