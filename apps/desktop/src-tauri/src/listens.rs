@@ -17,7 +17,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-/// `listen_devices.kind` of a computer running this app.
+/// `devices.kind` of a computer running this app.
 const KIND_COMPUTER: &str = "computer";
 
 const MACHINE_ID_FILE: &str = "listen-device-id";
@@ -59,7 +59,7 @@ impl ThisComputer {
 fn computer_device(conn: &Connection, computer: &ThisComputer) -> rusqlite::Result<String> {
     let known: Option<(String, String)> = conn
         .query_row(
-            "SELECT id, name FROM listen_devices WHERE install_id = ?1",
+            "SELECT id, name FROM devices WHERE install_id = ?1",
             [&computer.install_id],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -67,7 +67,7 @@ fn computer_device(conn: &Connection, computer: &ThisComputer) -> rusqlite::Resu
     if let Some((id, name)) = known {
         if name != computer.name {
             conn.execute(
-                "UPDATE listen_devices SET name = ?1 WHERE id = ?2",
+                "UPDATE devices SET name = ?1 WHERE id = ?2",
                 params![computer.name, id],
             )?;
         }
@@ -75,21 +75,21 @@ fn computer_device(conn: &Connection, computer: &ThisComputer) -> rusqlite::Resu
     }
     let unclaimed: Option<String> = conn
         .query_row(
-            "SELECT id FROM listen_devices WHERE kind = ?1 AND install_id IS NULL",
+            "SELECT id FROM devices WHERE kind = ?1 AND install_id IS NULL",
             [KIND_COMPUTER],
             |row| row.get(0),
         )
         .optional()?;
     if let Some(id) = unclaimed {
         conn.execute(
-            "UPDATE listen_devices SET install_id = ?1, name = ?2 WHERE id = ?3",
+            "UPDATE devices SET install_id = ?1, name = ?2 WHERE id = ?3",
             params![computer.install_id, computer.name, id],
         )?;
         return Ok(id);
     }
     let id = uuid::Uuid::now_v7().to_string();
     conn.execute(
-        "INSERT INTO listen_devices (id, kind, name, install_id) VALUES (?1, ?2, ?3, ?4)",
+        "INSERT INTO devices (id, kind, name, install_id) VALUES (?1, ?2, ?3, ?4)",
         params![id, KIND_COMPUTER, computer.name, computer.install_id],
     )?;
     Ok(id)
