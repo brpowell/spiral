@@ -33,6 +33,8 @@ pub const QUALIFY_RATIO: f64 = 0.5;
 pub const NATURAL_END: &str = "natural_end";
 /// `completion` of a listen the user skipped out of.
 pub const SKIPPED: &str = "skipped";
+/// `completion` of a listen that stopped for another reason, such as the app closing.
+pub const INTERRUPTED: &str = "interrupted";
 
 const MS_PER_DAY: i64 = 86_400_000;
 

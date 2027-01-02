@@ -308,7 +308,7 @@ pub struct HeldSummary {
 }
 
 /// Encoding a request body only fails on a bug: report it, don't panic.
-fn body(encoded: serde_json::Result<Vec<u8>>) -> Result<Vec<u8>, SpiralError> {
+pub(crate) fn body(encoded: serde_json::Result<Vec<u8>>) -> Result<Vec<u8>, SpiralError> {
     encoded.map_err(|e| SpiralError::InvalidResponse {
         message: e.to_string(),
     })
