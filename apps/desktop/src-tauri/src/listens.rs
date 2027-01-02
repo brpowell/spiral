@@ -59,9 +59,9 @@ impl ThisComputer {
 /// plays recorded before devices had names goes to the first computer that asks.
 fn computer_device(conn: &Connection, computer: &ThisComputer) -> rusqlite::Result<String> {
     conn.execute(
-        "UPDATE listen_devices SET install_id = ?1
+        "UPDATE devices SET install_id = ?1
          WHERE kind = ?2 AND install_id IS NULL
-           AND NOT EXISTS (SELECT 1 FROM listen_devices WHERE install_id = ?1)",
+           AND NOT EXISTS (SELECT 1 FROM devices WHERE install_id = ?1)",
         params![computer.install_id, KIND_COMPUTER],
     )?;
     upsert_device(
