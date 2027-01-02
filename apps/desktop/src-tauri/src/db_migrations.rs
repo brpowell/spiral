@@ -1995,9 +1995,11 @@ fn track_audio_version(conn: &Connection) -> Result<(), rusqlite::Error> {
 /// v13: listens say where they came from and can be read as a feed, so the
 /// desktop and its phones can share one history.
 ///
-/// - `listen_devices` has a row for every device that has recorded a listen,
-///   this library's computers included. `install_id` recognises a device that
-///   comes back; rows are never deleted, so old listens keep their device.
+/// - `devices` is the library's record of the devices it is used on, its
+///   computers included. For now a device gets its row with its first listen.
+///   `install_id` recognises one that comes back; rows are never deleted, so
+///   old listens keep their device. Pairings and tokens are not here: they
+///   belong to one computer and stay in its `devices.db`.
 /// - `listen_events` gains `device_id`, `profile_id` and `seq`, its place in
 ///   the feed. `library_meta` gains `listen_seq` (the last place handed out),
 ///   `listen_epoch` (changes when history is cleared, so readers start over)
@@ -2014,7 +2016,7 @@ fn track_audio_version(conn: &Connection) -> Result<(), rusqlite::Error> {
 /// events. No release counted a play without storing its event.
 fn listen_origins_and_feed(conn: &Connection) -> Result<(), rusqlite::Error> {
     conn.execute_batch(
-        "CREATE TABLE listen_devices (
+        "CREATE TABLE devices (
             id TEXT PRIMARY KEY NOT NULL,
             kind TEXT NOT NULL,
             name TEXT NOT NULL,
@@ -2023,7 +2025,7 @@ fn listen_origins_and_feed(conn: &Connection) -> Result<(), rusqlite::Error> {
         ALTER TABLE library_meta ADD COLUMN listen_seq INTEGER NOT NULL DEFAULT 0;
         ALTER TABLE library_meta ADD COLUMN listen_epoch TEXT NOT NULL DEFAULT '';
         ALTER TABLE library_meta ADD COLUMN default_profile_id TEXT NOT NULL DEFAULT '';
-        ALTER TABLE listen_events ADD COLUMN device_id TEXT REFERENCES listen_devices(id);
+        ALTER TABLE listen_events ADD COLUMN device_id TEXT REFERENCES devices(id);
         ALTER TABLE listen_events ADD COLUMN profile_id TEXT;
         ALTER TABLE listen_events ADD COLUMN seq INTEGER;",
     )?;
@@ -2035,13 +2037,13 @@ fn listen_origins_and_feed(conn: &Connection) -> Result<(), rusqlite::Error> {
         ],
     )?;
     conn.execute(
-        "INSERT INTO listen_devices (id, kind, name)
+        "INSERT INTO devices (id, kind, name)
          SELECT ?1, 'computer', 'Computer' WHERE EXISTS (SELECT 1 FROM listen_events)",
         [uuid::Uuid::now_v7().to_string()],
     )?;
     conn.execute_batch(
         "UPDATE listen_events SET
-            device_id = (SELECT id FROM listen_devices),
+            device_id = (SELECT id FROM devices),
             profile_id = (SELECT default_profile_id FROM library_meta),
             seq = ordered.place
         FROM (SELECT id, ROW_NUMBER() OVER (ORDER BY ended_at, id) AS place
@@ -2661,7 +2663,7 @@ mod tests {
             }
             // v13 adds one device for the computer that recorded the events there are.
             if from < 13 {
-                expected.push(("listen_devices".to_string(), 1));
+                expected.push(("devices".to_string(), 1));
             }
             expected.sort();
 
@@ -3856,7 +3858,7 @@ mod tests {
         );
         let stamped: i64 = conn
             .query_row(
-                "SELECT COUNT(*) FROM listen_events e, library_meta m, listen_devices d
+                "SELECT COUNT(*) FROM listen_events e, library_meta m, devices d
                  WHERE e.device_id = d.id AND e.profile_id = m.default_profile_id
                    AND m.default_profile_id != '' AND m.listen_epoch != '' AND m.listen_seq = 4
                    AND d.install_id IS NULL",
@@ -3883,7 +3885,7 @@ mod tests {
         let conn = mem();
         run(&conn, None).unwrap();
         let devices: i64 = conn
-            .query_row("SELECT COUNT(*) FROM listen_devices", [], |r| r.get(0))
+            .query_row("SELECT COUNT(*) FROM devices", [], |r| r.get(0))
             .unwrap();
         assert_eq!(devices, 0);
     }
