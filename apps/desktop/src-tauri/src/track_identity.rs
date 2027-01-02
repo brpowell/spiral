@@ -197,8 +197,7 @@ pub fn merge_duplicate_tracks(conn: &Connection) -> rusqlite::Result<usize> {
     Ok(removed)
 }
 
-/// Move `drop`'s history to `keep` and delete `drop`. Its id is remembered, for
-/// plays a device made of it and hasn't sent yet.
+/// Move `drop`'s history to `keep` and delete `drop`.
 pub(crate) fn merge_into(
     conn: &Connection,
     keep: &TrackId,
@@ -227,14 +226,6 @@ pub(crate) fn merge_into(
         "UPDATE OR IGNORE track_lyrics SET track_id = ?1 WHERE track_id = ?2",
         params![keep, drop],
     )?;
-    conn.execute(
-        "UPDATE merged_tracks SET track_id = ?1 WHERE track_id = ?2",
-        params![keep, drop],
-    )?;
-    conn.execute(
-        "INSERT OR REPLACE INTO merged_tracks (old_id, track_id) VALUES (?2, ?1)",
-        params![keep, drop],
-    )?;
     conn.execute("DELETE FROM tracks WHERE id = ?1", params![drop])?;
     Ok(())
 }
@@ -243,30 +234,7 @@ pub(crate) fn merge_into(
 pub(crate) mod tests {
     use super::*;
     use crate::source_test_support::*;
-    use rusqlite::OptionalExtension;
     use std::fs;
-
-    #[test]
-    fn a_merged_tracks_id_leads_to_the_one_kept() {
-        let conn = conn();
-        let source = add_user_source(&conn, Path::new("/music"));
-        let [a, b, c] = ["a.mp3", "b.mp3", "c.mp3"].map(|p| insert_track(&conn, p, source));
-        merge_into(&conn, &b, &a).unwrap();
-        merge_into(&conn, &c, &b).unwrap();
-        let kept = |old: &TrackId| -> Option<String> {
-            conn.query_row(
-                "SELECT track_id FROM merged_tracks WHERE old_id = ?1",
-                params![old],
-                |r| r.get(0),
-            )
-            .optional()
-            .unwrap()
-        };
-        assert_eq!(kept(&a), Some(c.to_string()));
-        assert_eq!(kept(&b), Some(c.to_string()));
-        crate::db::delete_track(&conn, &c).unwrap();
-        assert_eq!(kept(&a), None);
-    }
 
     #[test]
     fn path_keys_ignore_case_and_normalization() {

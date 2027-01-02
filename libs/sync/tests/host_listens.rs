@@ -300,16 +300,3 @@ fn a_restored_history_that_has_caught_up_is_read_again_from_the_start() {
     assert!(restored.reset);
     assert_eq!(ids(&restored), [id(1), id(3), id(4)]);
 }
-
-#[test]
-fn a_listen_of_a_merged_track_goes_to_the_one_kept() {
-    let conn = host();
-    conn.execute(
-        "INSERT INTO merged_tracks (old_id, track_id) VALUES ('old', ?1)",
-        [TRACK_B],
-    )
-    .unwrap();
-    let listens = vec![play(1, "old", "2026-07-13T12:03:00Z")];
-    assert_eq!(merge(&conn, "a", listens), [TRACK_B]);
-    assert_eq!(counters(&conn, TRACK_B).0, 1);
-}

@@ -137,10 +137,9 @@ pub enum Merged {
 /// tracks up to date, all in one transaction. Merging an upload again, whole
 /// or in part, changes nothing.
 ///
-/// A listen of a track since merged into another goes to the one kept. A
-/// listen is skipped when its id is known, its track isn't in the library, or
-/// its values make no sense. An end after `now_ms` (a clock that runs
-/// ahead) counts as now.
+/// A listen is skipped when its id is known, its track isn't in the library
+/// (also when it was merged into another), or its values make no sense. An end
+/// after `now_ms` (a clock that runs ahead) counts as now.
 pub fn merge_listens(
     conn: &Connection,
     device: &ListeningDevice,
@@ -162,17 +161,15 @@ pub fn merge_listens(
         let Some(times) = usable(listen, now_ms) else {
             continue;
         };
-        let track_id: Option<String> = tx
+        let wanted: bool = tx
             .prepare_cached(
-                "SELECT id FROM tracks
-                 WHERE id = COALESCE((SELECT track_id FROM merged_tracks WHERE old_id = ?1), ?1)
+                "SELECT EXISTS (SELECT 1 FROM tracks WHERE id = ?1)
                     AND NOT EXISTS (SELECT 1 FROM listen_events WHERE id = ?2)",
             )?
-            .query_row([&listen.track_id, &listen.id], |row| row.get(0))
-            .optional()?;
-        let Some(track_id) = track_id else {
+            .query_row([&listen.track_id, &listen.id], |row| row.get(0))?;
+        if !wanted {
             continue;
-        };
+        }
         let device_id = match &device_id {
             Some(id) => id,
             None => device_id.insert(upsert_device(&tx, device)?),
@@ -185,7 +182,7 @@ pub fn merge_listens(
         )?
         .execute(params![
             listen.id,
-            track_id,
+            listen.track_id,
             times.started_at,
             times.ended_at,
             listen.listened_seconds,
@@ -196,7 +193,7 @@ pub fn merge_listens(
             device_id,
             profile_id,
         ])?;
-        tracks.insert(track_id);
+        tracks.insert(listen.track_id.clone());
     }
     for track in &tracks {
         refresh_counters(&tx, track)?;

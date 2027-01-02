@@ -326,11 +326,6 @@ CREATE TABLE listen_devices (
             name TEXT NOT NULL,
             install_id TEXT UNIQUE
         );
-CREATE TABLE merged_tracks (
-            old_id TEXT PRIMARY KEY NOT NULL,
-            track_id TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE
-        );
-CREATE INDEX idx_merged_tracks_track_id ON merged_tracks(track_id);
 CREATE UNIQUE INDEX idx_listen_events_seq ON listen_events(seq);
 CREATE TRIGGER listen_events_seq_insert AFTER INSERT ON listen_events
         BEGIN
